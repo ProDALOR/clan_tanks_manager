@@ -1,7 +1,7 @@
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
 import {icons,states,types,roman,paths,sample,modes} from './data'
-const demo=location.pathname==='/demo'
+const demo=location.pathname.endsWith('/demo')
 const norm=s=>s.toLowerCase().replace(/[-.\s]/g,'').replace(/ё/g,'е')
 const time=ts=>new Date(ts).toLocaleTimeString('ru')
 const pct=t=>t.progress==null?'—':t.progress+'%'
@@ -32,7 +32,7 @@ function useDirectory(clan){
     let revision=-1,latest=null,retry,attempt=0,request,online=false
     let members=''
     const tag=encodeURIComponent(clan)
-    const source=new EventSource('/v2/events?clan='+tag+'&delta=1')
+    const source=new EventSource('./v2/events?clan='+tag+'&delta=1')
     function stop(){
       online=false
       clearTimeout(retry)
@@ -49,7 +49,7 @@ function useDirectory(clan){
       const timeout=setTimeout(()=>current.abort(),10000)
       try{
         const partial=revision>=0&&members===cohort
-        const list=await get('/v1/hangars?teams=1&clan='+tag+(partial?'&since='+revision:''),current.signal)
+        const list=await get('./v1/hangars?teams=1&clan='+tag+(partial?'&since='+revision:''),current.signal)
         if(request!==current)return
         setLatency(Math.round(performance.now()-start))
         setPlayers(prev=>{
@@ -153,7 +153,7 @@ function Readiness({people}){
 }
 function Glyph({type}){return <i><svg viewBox="0 0 24 29"><path d={paths[[...types.keys()].indexOf(type)]||paths[2]} stroke="currentColor" strokeWidth="2" fill="none"/></svg></i>}
 function Picture({v,big=false}){
-  return v?.art?<img alt="" loading={big?'eager':'lazy'} src={'/art/'+(big?'large':'small')+'/'+encodeURIComponent(v.art)+'.png'} onError={e=>e.target.hidden=true} onLoad={e=>e.target.hidden=false}/>:null
+  return v?.art?<img alt="" loading={big?'eager':'lazy'} src={'./art/'+(big?'large':'small')+'/'+encodeURIComponent(v.art)+'.png'} onError={e=>e.target.hidden=true} onLoad={e=>e.target.hidden=false}/>:null
 }
 function Badge({p,t}){
   const key=status(p,t)
@@ -165,7 +165,7 @@ function SelectedStatus({ready}){
   </span>
 }
 function Art({group,code}){
-  return code?<img key={code} alt="" src={'/art/'+group+'/'+encodeURIComponent(code)+'.png'} onError={e=>e.target.hidden=true}/>:null
+  return code?<img key={code} alt="" src={'./art/'+group+'/'+encodeURIComponent(code)+'.png'} onError={e=>e.target.hidden=true}/>:null
 }
 function Slots({items,labels=false}){
   if(!items)return <span className="muted">Нет данных</span>
@@ -369,7 +369,7 @@ function Details({p,t,compact=false,inline=false}){
     let active=true
     update(null)
     const key=[p.id,t.cd,p.at,p.current,p.stale].join('/')
-    loadDetails(key,'/v2/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({body:'\nНет снимка машины.'})})
+    loadDetails(key,'./v2/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({body:'\nНет снимка машины.'})})
     return ()=>{active=false}
   },[p.id,t.cd,p.at,p.current,p.stale])
   const d=data?.details
@@ -412,7 +412,7 @@ function PlayerTip({p,t,rect}){
 const nations={A:['usa','США'],R:['ussr','СССР'],G:['germany','Германия'],GB:['uk','Великобритания'],F:['france','Франция'],Ch:['china','Китай'],J:['japan','Япония'],S:['sweden','Швеция'],Cz:['czech','Чехословакия'],It:['italy','Италия'],Pl:['poland','Польша'],Un:['intunion','Международный союз']}
 function Nation({t}){
   const n=nations[t.art?.match(/^[A-Za-z]+(?=\d)/)?.[0]]
-  return n?<span className="nation" title={n[1]}><img src={'/art/nation/'+n[0]+'.png'} alt={n[1]} onError={e=>e.target.hidden=true}/>{n[1]}</span>:null
+  return n?<span className="nation" title={n[1]}><img src={'./art/nation/'+n[0]+'.png'} alt={n[1]} onError={e=>e.target.hidden=true}/>{n[1]}</span>:null
 }
 function NoSelection({p,open}){
   const candidate=p.tanks.find(t=>t.cd===p.candidate)
@@ -484,7 +484,7 @@ function ClanPicker(){
     let timer
     async function load(){
       try{
-        const list=await get('/v1/clans',controller.signal)
+        const list=await get('./v1/clans',controller.signal)
         if(!controller.signal.aborted){setClans(list);fail(false)}
       }catch{if(!controller.signal.aborted)fail(true)}
       if(!controller.signal.aborted)timer=setTimeout(load,10000)
@@ -502,7 +502,7 @@ function ClanPicker(){
     return location.pathname+'?'+q
   }
   return <main className="entry">
-    <div className="entryTop"><Brand/><a className="modeLink" href={demo?'/':'/demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a></div>
+    <div className="entryTop"><Brand/><a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a></div>
     <section className="clanGate">
       <div className="gateArt"><Picture big v={{art:'R45_IS-7'}}/></div>
       <div className="gateCopy">
@@ -547,7 +547,7 @@ function Finder({rows,pick}){
 function History({player}){
   const [log,setLog]=useState(null)
   return <details className="history" onToggle={e=>{
-    if(e.currentTarget.open&&!log)get('/v2/history/'+player.id).then(setLog).catch(()=>setLog([]))
+    if(e.currentTarget.open&&!log)get('./v2/history/'+player.id).then(setLog).catch(()=>setLog([]))
   }}><summary>История обновлений</summary>{log?.length?log.map(row=><div key={row.at}>{new Date(row.at).toLocaleString('ru')} · Машин {row.count} · Пропущено {row.skipped}</div>):log?'Пока нет записей':'Загрузка…'}</details>
 }
 function App({clan}){
@@ -638,7 +638,7 @@ function App({clan}){
     <div className="title"><a className="changeClan" href={location.pathname} title="Сменить клан"><Icon name="shield"/>{clan?'['+clan+']':'Без клана'}<Icon name="right"/></a>
     <button id="source" aria-expanded={diagnostics} title="Диагностика подключения" onClick={()=>diagnose(!diagnostics)}>{demo?<Icon name="eye"/>:connection==='На связи'?<b className="light ready"/>:null}{connection==='На связи'?'Сервер на связи':connection}</button>
     <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={refresh}><Icon name="reset"/></button></div>
-    <a className="modeLink" href={demo?'/':'/demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>
+    <a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>
     <button id="help" title="Как подключить" aria-label="Как подключить" onClick={()=>setModal({})}><Icon name="help"/></button>
   </div></header>
   <main className={'wrap '+(room&&!garage?'inRoom ':'')+(offline?'offline':'')}>
@@ -648,7 +648,7 @@ function App({clan}){
     {diagnostics&&<section className="diagnostics"><button onClick={()=>diagnose(false)} aria-label="Закрыть диагностику"><Icon name="close"/></button>
       <strong>Сервер · {connection}</strong>{latency!=null&&' · Последний запрос ангаров '+latency+' мс'}
       <p>Ангары · {clanRows.length} · С активным клиентом {clanRows.filter(a=>a.liveAt).length}</p>
-      {clanRows.map(a=><div key={a.id}><b>{a.name}</b> · {a.liveAt?'Сигнал '+age(a.liveAt):'Нет сигнала'} · Ангар {age(a.at)} · {a.version?'v'+a.version:'Версия неизвестна'} {(!a.version||['0.6.0','0.6.1','0.6.2'].includes(a.version)||/^0\.[0-5]\./.test(a.version))&&!demo&&<span className="invalid"> · Обновите мод до 0.6.3</span>}{!demo&&<History key={a.at} player={a}/>}</div>)}
+      {clanRows.map(a=><div key={a.id}><b>{a.name}</b> · {a.liveAt?'Сигнал '+age(a.liveAt):'Нет сигнала'} · Ангар {age(a.at)} · {a.version?'v'+a.version:'Версия неизвестна'} {(!a.version||['0.6.0','0.6.1','0.6.2','0.6.3'].includes(a.version)||/^0\.[0-5]\./.test(a.version))&&!demo&&<span className="invalid"> · Обновите мод до 0.6.4</span>}{!demo&&<History key={a.at} player={a}/>}</div>)}
     </section>}
     {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Ангары участников</button></div>}
     {offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>

@@ -39,7 +39,7 @@ _start_timer = _batch_timer = None
 _events = []
 _metrics = {}
 _last_upload = None
-VERSION = '0.6.3'
+VERSION = '0.6.4'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1257,6 +1257,12 @@ def activate(epoch):
             traceback.print_exc()
 
 
+def server_base(url):
+    if not re.match(r'^(https://[a-zA-Z0-9.-]+|http://127\.0\.0\.1)(:\d+)?(?:/[a-zA-Z0-9_-]+)*/v1/sync\Z', url):
+        raise ValueError('invalid URL')
+    return str(url)[:-len('/v1/sync')]
+
+
 def configure():
     global _config, _base, _publishing
     try:
@@ -1264,9 +1270,7 @@ def configure():
             config = json.loads(f.read().decode('utf-8-sig'))
         from gui import InputHandler
         import BigWorld
-        if not re.match(r'^(https://[a-zA-Z0-9.-]+|http://127\.0\.0\.1)(:\d+)?/v1/sync\Z', config['url']):
-            raise ValueError('invalid URL')
-        _base = str(config['url'])[:-len('/v1/sync')]
+        _base = server_base(config['url'])
         if config.get('enabled') is not True and config.get('publishHangar') is not True:
             listen(InputHandler.g_instance.onKeyDown, key_down)
             _config = config

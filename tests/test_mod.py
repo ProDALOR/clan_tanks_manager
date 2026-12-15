@@ -8,6 +8,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import mod_clan_cards as mod
 
 
+for base in ('http://127.0.0.1:8787', 'https://example.org', 'https://example.org/ctm'):
+    assert mod.server_base(base + '/v1/sync') == base
+for url in ('http://example.org/ctm/v1/sync', 'https://example.org/../v1/sync',
+            'https://example.org/ctm//v1/sync', 'https://example.org/ctm/v1/sync?x=1'):
+    try:
+        mod.server_base(url)
+    except ValueError:
+        continue
+    raise AssertionError(url)
+
+
 class Obj(object):
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -163,7 +174,7 @@ try:
     with open('mods/configs/clan_cards_hangar.json', 'rb') as f:
         data = json.load(f)
         assert len(data) == 8 and u'Командир' in data[0]['body']
-    mod._base = sys.argv[1].split('/v1/')[0]
+    mod._base = mod.server_base(sys.argv[1])
     mod._publishing = True
     sys.modules['gui.clans'] = Obj(__path__=[])
     sys.modules['gui.clans.clan_cache'] = Obj(g_clanCache=Obj(clanAbbrev='[DEMO]'))
