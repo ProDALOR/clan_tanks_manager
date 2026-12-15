@@ -1,7 +1,7 @@
 name: clan-cards
 services:
   server:
-    image: clan-cards:0.6.3
+    image: ghcr.io/prodalor/clan_tanks_manager:latest
     build: .
     restart: unless-stopped
     ports:

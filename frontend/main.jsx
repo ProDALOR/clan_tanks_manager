@@ -164,22 +164,6 @@ function SelectedStatus({ready}){
     {ready===true?<Icon name="check"/>:<b/>}{ready===true?'Готов':ready===false?'Не готов':'Нет данных'}
   </span>
 }
-const legacyIcons=[
-  [/повышениямобильности/,'modernizedTurbochargerRotationMechanism'],[/улучшениявыживаемости/,'modernizedExtraHealthReserveAntifragmentationLining'],
-  [/системауправленияогнем/,'modernizedAimDrivesAimingStabilizer'],[/кареткадосылателя/,'modernizedTankRammerSights'],
-  [/системазаряжания/,'rammer'],[/стабилизационного/,'aimingStabilizer'],[/системавыхлопа/,'additionalInvisibilityDevice'],
-  [/командирскийобзорный/,'commandersView'],[/стереотруба/,'stereoscope'],[/грунтозацепы/,'grousers'],
-  [/радиооборудование/,'improvedRadioCommunication'],[/компоновка/,'improvedConfiguration'],[/снарядостойкость/,'extraHealthReserve'],
-  [/компрессор/,'turbocharger'],[/системаотвода/,'improvedVentilation'],[/большойогнетушитель/,'autoExtinguishers'],[/малыйогнетушитель/,'handExtinguishers'],
-  [/онигири/,'ration_japan'],[/пудинг/,'ration_uk'],[/спагетти/,'ration_italy'],[/смальцем/,'ration_poland'],[/бухты/,'Buchty'],
-  [/рациональнаябоеукладка/,'tank_ram'],
-  [/досылател/,'rammer'],[/вентиляц/,'improvedVentilation'],[/стабилизатор/,'aimingStabilizer'],
-  [/турбонагнетател/,'turbocharger'],[/закалк/,'extraHealthReserve'],[/оптик/,'coatedOptics'],
-  [/механизм.*поворота/,'improvedRotationMechanism'],[/прицел/,'improvedSights'],[/привод.*навод/,'enhancedAimDrives'],
-  [/больш.*ремкомплект/,'largeRepairkit'],[/ремкомплект/,'smallRepairkit'],[/больш.*аптечк/,'largeMedkit'],[/аптечк/,'smallMedkit'],
-  [/автоматич.*огнетушител/,'autoExtinguishers'],[/ручн.*огнетушител/,'handExtinguishers'],
-  [/доппаек/,'ration'],[/ящикколы/,'cocacola'],[/шоколад/,'chocolate'],[/крепкийкофе/,'hotCoffee']
-]
 function Art({group,code}){
   return code?<img key={code} alt="" src={'/art/'+group+'/'+encodeURIComponent(code)+'.png'} onError={e=>e.target.hidden=true}/>:null
 }
@@ -189,7 +173,7 @@ function Slots({items,labels=false}){
     const item=items[i]
     return <span className="slotWrap" key={i}>
       <span className={'slot '+(!item?'vacant':'')} title={item?.name||'Пустой слот'}>
-        <Art group="item" code={item?.icon||legacyIcons.find(([re])=>re.test(norm(item?.name||'')))?.[1]}/>
+        <Art group="item" code={item?.icon}/>
         <span>{item?.name?.slice(0,2)||'–'}</span>
       </span>{labels&&<small>{item?.name||'Пусто'}</small>}
     </span>

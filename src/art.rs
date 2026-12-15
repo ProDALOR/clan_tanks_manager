@@ -4,26 +4,13 @@ use std::io::Read;
 use std::path::PathBuf;
 use zip::ZipArchive;
 
-const GROUPS: &[(&str, &str)] = &[
-    ("small", "gui/maps/shop/vehicles/180x135/"),
-    ("large", "gui/maps/shop/vehicles/600x450/"),
-    ("nation", "gui/maps/icons/flags/60x40/"),
-    ("item", "gui/maps/icons/artefact/"),
-    ("shell", "gui/maps/icons/shell/big/"),
-    ("module", "gui/maps/icons/modules/"),
-    ("role", "gui/maps/icons/tankmen/roles/30x30/"),
+const GROUPS: &[&str] = &[
+    "small", "large", "nation", "item", "shell", "module", "role",
 ];
 const LIMIT: u64 = 4_000_000;
 
-struct Entry {
-    source: Arc<Mutex<ZipArchive<File>>>,
-    name: String,
-}
 #[derive(Default)]
-pub struct Catalog {
-    entries: Map<String, Entry>,
-    standalone: bool,
-}
+pub struct Catalog(Option<Mutex<ZipArchive<File>>>);
 
 fn valid_file(name: &str) -> bool {
     name.strip_suffix(".png").is_some_and(|stem| {
@@ -35,46 +22,13 @@ fn valid_file(name: &str) -> bool {
 }
 
 impl Catalog {
-    fn index(&mut self, archive: ZipArchive<File>) {
-        // Keep the index and its file together even if the archive is replaced.
-        let source = Arc::new(Mutex::new(archive));
-        let archive = source.lock().unwrap();
-        for name in archive.file_names() {
-            let Some((folder, file)) = name.rsplit_once('/') else {
-                continue;
-            };
-            if !valid_file(file) {
-                continue;
-            }
-            let Some((group, _)) = GROUPS.iter().find(|(group, dir)| {
-                if self.standalone {
-                    folder == *group
-                } else {
-                    folder == dir.trim_end_matches('/')
-                }
-            }) else {
-                continue;
-            };
-            self.entries.insert(
-                format!("{group}/{file}"),
-                Entry {
-                    source: source.clone(),
-                    name: name.into(),
-                },
-            );
-        }
-    }
-
     fn read(&self, group: &str, file: &str) -> Option<Vec<u8>> {
-        let entry = self.entries.get(&format!("{group}/{file}")).or_else(|| {
-            if group == "small" {
-                self.entries.get(&format!("large/{file}"))
-            } else {
-                None
-            }
-        })?;
-        let mut archive = entry.source.lock().ok()?;
-        let image = archive.by_name(&entry.name).ok()?;
+        let mut archive = self.0.as_ref()?.lock().ok()?;
+        let mut name = format!("{group}/{file}");
+        if group == "small" && archive.index_for_name(&name).is_none() {
+            name = format!("large/{file}");
+        }
+        let image = archive.by_name(&name).ok()?;
         if image.size() > LIMIT {
             return None;
         }
@@ -85,46 +39,37 @@ impl Catalog {
 }
 
 pub fn catalog() -> Catalog {
-    let mut index = Catalog::default();
-    let default = PathBuf::from("/data/clan-art.zip");
     let pack = std::env::var_os("CLAN_ART_PACK")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .or_else(|| default.is_file().then_some(default));
-    if let Some(path) = pack {
-        let f = File::open(&path)
-            .unwrap_or_else(|e| panic!("Cannot open image pack {}: {e}", path.display()));
-        index.standalone = true;
-        index.index(ZipArchive::new(f).expect("Invalid Clan Cards image pack"));
-        assert!(
-            index.entries.keys().any(|k| k.starts_with("large/")),
-            "No vehicle previews in Clan Cards image pack"
-        );
-        eprintln!("Clan Cards image pack: {} entries", index.entries.len());
-        return index;
-    }
-    let base =
-        PathBuf::from(std::env::var("TANKI_DIR").unwrap_or_else(|_| "C:/Games/Tanki".into()));
-    for n in 1..=2 {
-        let Ok(file) = File::open(base.join(format!("res/packages/gui-part{n}.pkg"))) else {
-            continue;
-        };
-        if let Ok(archive) = ZipArchive::new(file) {
-            index.index(archive)
-        }
-    }
-    index
+        .or_else(|| {
+            ["/data/clan-art.zip", "clan-art.zip", "dist/clan-art.zip"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|path| path.is_file())
+        });
+    let Some(path) = pack else {
+        eprintln!("No clan-art.zip found. Serving without images.");
+        return Catalog::default();
+    };
+    let file = File::open(&path)
+        .unwrap_or_else(|e| panic!("Cannot open image pack {}: {e}", path.display()));
+    let archive = ZipArchive::new(file).expect("Invalid Clan Cards image pack");
+    assert!(
+        archive
+            .file_names()
+            .any(|name| name.strip_prefix("large/").is_some_and(valid_file)),
+        "No vehicle previews in Clan Cards image pack"
+    );
+    eprintln!("Clan Cards image pack: {} entries", archive.len());
+    Catalog(Some(Mutex::new(archive)))
 }
 
 pub async fn image(
     State(app): State<Shared>,
     Path((group, file)): Path<(String, String)>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, Code> {
-    if (!app.art.standalone && headers.contains_key("x-forwarded-for"))
-        || !GROUPS.iter().any(|(id, _)| *id == group)
-        || !valid_file(&file)
-    {
+    if !GROUPS.contains(&group.as_str()) || !valid_file(&file) {
         return Err(Code::NOT_FOUND);
     }
     let data = tokio::task::spawn_blocking(move || app.art.read(&group, &file))

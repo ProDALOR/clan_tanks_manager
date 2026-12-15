@@ -1166,8 +1166,11 @@ async fn serve(port: u16) {
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| {
-            let path = std::env::var("CLAN_CONFIG")
-                .unwrap_or_else(|_| "C:/Games/Tanki/mods/configs/clan_cards.json".into());
+            let path = match std::env::var("CLAN_CONFIG") {
+                Ok(path) => path,
+                Err(_) if cfg!(windows) => "C:/Games/Tanki/mods/configs/clan_cards.json".into(),
+                Err(_) => return String::new(),
+            };
             let config = std::fs::read_to_string(path).unwrap_or_default();
             let data = serde_json::from_str::<V>(config.trim_start_matches('\u{feff}'))
                 .unwrap_or_default();

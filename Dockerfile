@@ -24,7 +24,7 @@ COPY --from=server /clan-cards /app/clan-cards
 COPY --from=ui /build/web/ /app/web/
 WORKDIR /app
 USER 10001:10001
-ENV CLAN_BIND=0.0.0.0 CLAN_PORT=8787 CLAN_DB=/data/hangars.sqlite3 TANKI_DIR=/game CLAN_CONFIG=/run/config/clan_cards.json
+ENV CLAN_BIND=0.0.0.0 CLAN_PORT=8787 CLAN_DB=/data/hangars.sqlite3 CLAN_CONFIG=/run/config/clan_cards.json
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 CMD ["/app/clan-cards", "--healthcheck"]
 ENTRYPOINT ["/app/clan-cards"]

@@ -66,7 +66,7 @@ def export(game, output):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--game', type=Path, default=Path(os.getenv('TANKI_DIR', 'C:/Games/Tanki')))
+    parser.add_argument('--game', type=Path, default=Path('C:/Games/Tanki'))
     parser.add_argument('--output', type=Path, default=Path('dist/clan-art.zip'))
     args = parser.parse_args()
     export(args.game, args.output)
