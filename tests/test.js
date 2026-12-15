@@ -365,3 +365,81 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.deepEqual(p.rooms.map(r=>r.kind),['clan'])
 })
 
+
+test('Mod installer, public configuration and browser ZIP',async t=>{
+  const site='https://example.org/ctm'
+  const child=spawn(path.resolve(process.env.CARDS_BIN||'target/release/clan-cards'),[],{
+    windowsHide:true,env:{...process.env,CLAN_PORT:'0',CLAN_KEY:key,CLAN_SITE_URL:site+'/'}
+  })
+  t.after(()=>child.kill())
+  const base=(await once(child.stdout,'data'))[0].toString().match(/http:\/\/[^\s]+/)[0]
+  const info=await (await fetch(base+'api/mod')).json()
+  assert.equal(info.site,site)
+  assert.equal(info.sync,true)
+  assert.ok(!JSON.stringify(info).includes(key))
+  const config=()=>fetch(base+'api/mod/config',{method:'POST'})
+  const r=await config()
+  assert.match(r.headers.get('cache-control'),/no-store/)
+  const settings=await r.json()
+  const checkConfig=c=>{
+    assert.deepEqual(c,{enabled:true,publishHangar:true,url:site+'/v1/sync',key:c.key})
+    assert.match(c.key,/^[a-f0-9]{96}$/)
+    assert.notEqual(c.key,key)
+  }
+  checkConfig(settings)
+  assert.notEqual((await (await config()).json()).key,settings.key)
+  const upload=(token,tanks)=>fetch(base+'v1/hangars',{method:'POST',headers:{authorization:'Bearer '+token},
+    body:JSON.stringify({player:'12',name:'Tester',clan:'XX',tanks})})
+  const tanks=[{cd:1,name:'A',level:10,elite:true,type:'heavyTank',body:'test',crew:'3/3',state:'ready'}]
+  assert.equal((await upload(settings.key,tanks)).status,200)
+  assert.equal((await upload(settings.key,null)).status,403)
+  assert.equal((await upload(settings.key.slice(0,-1)+'x',tanks)).status,401)
+  assert.equal((await upload(key,null)).status,200)
+  if(!process.env.TEST_BROWSER)return
+  assert.ok(info.available,'Build the mod with Python 2.7 before running browser tests')
+  const browser=await require('playwright').chromium.launch({channel:'msedge',headless:true})
+  t.after(()=>browser.close())
+  const p=await browser.newPage()
+  p.setDefaultTimeout(5000)
+  await p.goto(base)
+  assert.equal((await p.locator('.portalBrand').innerText()).trim(),'CTM')
+  assert.doesNotMatch(await p.locator('header').innerText(),/Окно командира|Clan Tanks Manager/)
+  assert.equal(await p.locator('a[href*="github.com"]').count(),0)
+  await p.locator('.installButton').click()
+  assert.equal(await p.locator('.installer input').count(),0)
+  const zipButton=p.getByRole('button',{name:'Скачать ZIP'})
+  const readZip=async()=>{
+    const [download]=await Promise.all([p.waitForEvent('download'),zipButton.click()])
+    return require('fflate').unzipSync(require('node:fs').readFileSync(await download.path()))
+  }
+  const cfg='mods/configs/clan_cards.json'
+  const pkg='mods/'+info.game+'/clan.cards_'+info.version+'.mtmod'
+  const files=await readZip()
+  assert.deepEqual(Object.keys(files).sort(),[pkg,cfg].sort())
+  checkConfig(JSON.parse(new TextDecoder().decode(files[cfg])))
+  assert.deepEqual(Buffer.from(files[pkg]),require('node:fs').readFileSync('dist/'+path.basename(pkg)))
+  await p.getByRole('button',{name:'Назад',exact:true}).click()
+  await p.evaluate(async game=>{
+    const root=await navigator.storage.getDirectory()
+    await root.getFileHandle('Tanki.exe',{create:true})
+    const mods=await root.getDirectoryHandle('mods',{create:true})
+    const dir=await mods.getDirectoryHandle(game,{create:true})
+    await dir.getFileHandle('clan.cards_0.6.1.mtmod',{create:true})
+    window.showDirectoryPicker=async()=>root
+  },info.game)
+  p.on('dialog',d=>d.accept())
+  await p.getByRole('button',{name:'Выбрать папку игры'}).click()
+  await p.waitForFunction(()=>document.querySelector('.installer [role=status]').innerText.includes('установлен'))
+  const check=await p.evaluate(async game=>{
+    const mods=await (await navigator.storage.getDirectory()).getDirectoryHandle('mods')
+    const dir=await mods.getDirectoryHandle(game)
+    const files=[]
+    for await(const f of dir.values())files.push(f.name)
+    const handle=await (await mods.getDirectoryHandle('configs')).getFileHandle('clan_cards.json')
+    return {files,settings:JSON.parse(await (await handle.getFile()).text())}
+  },info.game)
+  checkConfig(check.settings)
+  assert.ok(check.files.includes(path.basename(pkg)))
+  assert.ok(check.files.some(f=>f.startsWith('clan.cards_0.6.1.mtmod.')&&f.endsWith('.bak')))
+  assert.ok(!check.files.includes('clan.cards_0.6.1.mtmod'))
+})

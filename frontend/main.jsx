@@ -1,3 +1,4 @@
+import {InstallButton} from './installer'
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
 import {icons,states,types,roman,paths,sample as demoPlayers,modes} from './data'
@@ -170,13 +171,11 @@ const portal=new URL('./',location.href).pathname!=='/'
 function PortalHeader({children,help}){
   return <header className="portalHeader"><div className="wrap portalBar">
     <a className="portalBrand" href={location.pathname} aria-label="Clan Tanks Manager · Выбор клана">
-      <b>CTM</b><span>Clan Tanks Manager</span>
+      <b>CTM</b>
     </a>
-    <nav className="portalNav" aria-label="Навигация по порталу">
-      {portal&&<a href="/">На портал</a>}
-      <a className="current" href={location.pathname} aria-current="page">Окно командира</a>
-    </nav>
+    {portal&&<a className="portalHome" href="/">На портал</a>}
     {children}
+    {!demo&&<InstallButton/>}
     {CTM_DEMO&&<a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>}
     {help&&<button id="help" title="Как подключить" aria-label="Как подключить" onClick={help}><Icon name="help"/></button>}
   </div></header>
@@ -187,8 +186,7 @@ function PortalFooter(){
       <span>Неофициальный проект для игроков «Мира танков»</span></div>
     <div className="footerLinks">
       {portal&&<a href="/">На портал</a>}
-      <a href="https://github.com/ProDALOR/clan_tanks_manager/releases/latest" target="_blank" rel="noopener noreferrer">Скачать мод</a>
-      <a href="https://github.com/ProDALOR/clan_tanks_manager#readme" target="_blank" rel="noopener noreferrer">Инструкция</a>
+      <InstallButton footer/>
     </div>
   </div></footer>
 }
@@ -556,7 +554,7 @@ function ClanPicker(){
     <section className="clanGate">
       <div className="gateArt"><Picture big v={{art:'R45_IS-7'}}/></div>
       <div className="gateCopy">
-        <div className="gateMode">{demo?'Предпросмотр':'Окно командира'}</div>
+        {demo&&<div className="gateMode">Предпросмотр</div>}
         <h1>Выберите клан</h1>
         <p>Введите тег, чтобы увидеть игроков и команды клана.</p>
         <form onSubmit={e=>{e.preventDefault();if(results[0])location.assign(link(results[0].tag))}}>

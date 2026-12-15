@@ -16,3 +16,9 @@ web/**
 !web/index.html
 !web/style.css
 !web/hero.png
+!scripts/
+scripts/**
+!scripts/build.py
+!client/
+client/**
+!client/mod_clan_cards.py

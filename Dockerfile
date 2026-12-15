@@ -1,4 +1,11 @@
 # syntax=docker/dockerfile:1
+FROM python:2.7.18-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS mod
+WORKDIR /build
+COPY Cargo.toml ./
+COPY scripts/build.py scripts/
+COPY client/mod_clan_cards.py client/
+RUN python scripts/build.py
+
 FROM node:22-alpine AS ui
 WORKDIR /build
 COPY package.json package-lock.json ./
@@ -22,6 +29,7 @@ FROM scratch
 COPY --from=server --chown=10001:10001 /state/ /
 COPY --from=server /clan-cards /app/clan-cards
 COPY --from=ui /build/web/ /app/web/
+COPY --from=mod /build/dist/ /app/dist/
 WORKDIR /app
 USER 10001:10001
 ENV CLAN_BIND=0.0.0.0 CLAN_PORT=8787 CLAN_DB=/data/hangars.sqlite3 CLAN_CONFIG=/run/config/clan_cards.json

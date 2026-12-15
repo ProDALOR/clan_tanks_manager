@@ -11,6 +11,7 @@ with ZipFile(Path('dist') / mod) as z:
     assert z.read('res/scripts/client/gui/mods/mod_clan_cards.pyc')[:4] == bytes.fromhex('03f30d0a')
 with ZipFile(archive, 'w', ZIP_DEFLATED) as z:
     z.write(Path('dist') / mod, 'mods/1.47.0.0/' + mod)
+    z.write(Path('dist') / mod, 'server/dist/' + mod)
     z.write('client/config.example.json', 'mods/configs/clan_cards.json')
     z.write('README.md')
     z.write('target/release/clan-cards.exe', 'server/clan-cards.exe')

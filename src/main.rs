@@ -1,4 +1,5 @@
 mod art;
+mod installer;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -562,6 +563,11 @@ struct App {
     updates: watch::Sender<u64>,
     key: String,
     art: art::Catalog,
+    installer: installer::Installer,
+}
+enum Access {
+    Owner,
+    Installer,
 }
 type Shared = Arc<App>;
 type Reply = Result<Json<V>, Code>;
@@ -569,7 +575,7 @@ impl App {
     fn signal(&self) {
         self.updates.send_modify(|n| *n += 1)
     }
-    fn authorize(&self, h: &HeaderMap) -> Result<(), Code> {
+    fn authorize(&self, h: &HeaderMap) -> Result<Access, Code> {
         if self.key.is_empty() {
             return Err(Code::FORBIDDEN);
         }
@@ -578,10 +584,13 @@ impl App {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .unwrap_or("");
-        if Sha256::digest(token) != Sha256::digest(&self.key) {
-            return Err(Code::UNAUTHORIZED);
+        if Sha256::digest(token) == Sha256::digest(&self.key) {
+            Ok(Access::Owner)
+        } else if self.installer.accepts(token) {
+            Ok(Access::Installer)
+        } else {
+            Err(Code::UNAUTHORIZED)
         }
-        Ok(())
     }
 }
 fn delta(old: &V, new: &V) -> V {
@@ -845,7 +854,7 @@ fn log_check(
 }
 
 async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::Bytes) -> Reply {
-    app.authorize(&headers)?;
+    let access = app.authorize(&headers)?;
     let compressed = match headers.get("content-encoding").map(|v| v.as_bytes()) {
         None | Some(b"identity") => false,
         Some(b"deflate") => true,
@@ -859,7 +868,7 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if !compressed {
-            return store_upload(&app, &bytes);
+            return store_upload(&app, &bytes, access);
         }
         let mut raw = Vec::new();
         let mut chunk = [0u8; 32768];
@@ -886,13 +895,13 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
                 return Err(Code::BAD_REQUEST);
             }
         }
-        store_upload(&app, &raw)
+        store_upload(&app, &raw, access)
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
 }
 
-fn store_upload(app: &Shared, bytes: &[u8]) -> Reply {
+fn store_upload(app: &Shared, bytes: &[u8], access: Access) -> Reply {
     let Upload {
         base,
         removed,
@@ -907,6 +916,9 @@ fn store_upload(app: &Shared, bytes: &[u8]) -> Reply {
         return Err(Code::BAD_REQUEST);
     }
     if tanks.is_null() {
+        if matches!(access, Access::Installer) {
+            return Err(Code::FORBIDDEN);
+        }
         if base.is_some() {
             return Err(Code::BAD_REQUEST);
         }
@@ -1325,6 +1337,7 @@ async fn serve(port: u16) {
         dir.join("hangars.sqlite3").to_string_lossy().into_owned()
     });
     let app = Arc::new(App {
+        installer: installer::Installer::load(&key),
         key,
         db: Mutex::new(Store::open(&path).expect("Cannot open Clan Tanks Manager SQLite database")),
         updates: watch::channel(0).0,
@@ -1341,6 +1354,9 @@ async fn serve(port: u16) {
     });
     let mut routes = Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/api/mod", get(installer::info))
+        .route("/api/mod/file", get(installer::file))
+        .route("/api/mod/config", post(installer::config))
         .route("/api/clans", get(clans))
         .route("/api/hangars", get(list))
         .route("/v1/hangars", post(upload))

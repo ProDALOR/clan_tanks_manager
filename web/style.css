@@ -536,17 +536,14 @@ main.wrap{padding-bottom:32px}
 #root{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 #root>main{flex:1;margin:0 auto}
 .portalHeader{background:#14171df2;border-bottom:1px solid var(--border)}
-.portalBar,.portalBrand,.portalNav,.portalFooter .wrap,.footerLinks{display:flex;align-items:center}
+.portalBar,.portalBrand,.portalFooter .wrap,.footerLinks{display:flex;align-items:center}
 .portalBar{min-height:68px;gap:16px;white-space:nowrap}
 .portalBrand{gap:12px;font-size:20px;font-weight:800;letter-spacing:.1px}
 .portalBrand b{background:linear-gradient(115deg,#fa5622,#c44016);box-shadow:0 2px 12px #f2532238;color:white;border-radius:4px;padding:5px 10px;font-size:16px;line-height:22px;font-weight:900}
 .portalBrand:hover{color:white}
-.portalNav{gap:5px}
-.portalNav a{color:#9aa2b1;font-size:15px;line-height:22px;font-weight:600;border-radius:5px;padding:8px 13px}
-.portalNav a:hover{color:white;background:#20242d}
-.portalNav .current{color:#f1f3f5;background:#f2532224;box-shadow:inset 0 -2px var(--brand)}
+.portalHome{color:#9aa2b1;font-size:15px;line-height:22px;font-weight:600;border-radius:5px;padding:8px 13px}
+.portalHome:hover{color:white;background:#20242d}
 .portalBar .title{flex:1;min-width:0;gap:10px;padding:0}
-@media(min-width:1271px){.portalBar:has(.title) .portalNav a{padding-inline:10px}}
 .portalBar .changeClan span{overflow:hidden;text-overflow:ellipsis}
 .portalBar #source{min-width:0;white-space:normal;text-align:right;justify-content:flex-end}
 .portalBar #refresh{flex-shrink:0}
@@ -564,20 +561,13 @@ main.wrap{padding-bottom:32px}
 @media(max-width:1270px){
   .portalBar{gap:12px}
   .portalBrand{font-size:17px}
-  .portalNav a{font-size:14px;padding:8px 10px}
-  .portalBar:has(.title) .portalNav a:not(.current){display:none}
-}
-@media(max-width:990px){
-  .portalBar:has(.title) .portalBrand span{display:none}
-  .portalNav a:not(.current){display:none}
+  .portalHome{font-size:14px;padding:8px 10px}
 }
 @media(max-width:760px){
   .portalBar{flex-wrap:wrap;gap:10px;padding:12px 0;min-height:56px}
   .portalBrand{font-size:14px;gap:8px}
   .portalBrand b{font-size:14px;line-height:19px;padding:5px 8px}
-  .portalBar:has(.title) .portalBrand span{display:inline}
   .portalBar .modeLink{padding:6px 9px;font-size:12px}
-  .portalNav{display:none}
   .portalBar .title{order:3;flex:0 0 100%;border-top:1px solid var(--border);padding-top:9px;gap:6px}
   .portalBar #source{white-space:normal;text-align:right}
   .portalBar .changeClan{max-width:45%;overflow:hidden}
@@ -586,15 +576,36 @@ main.wrap{padding-bottom:32px}
   .footerLinks{flex-wrap:wrap;gap:12px 18px}
 }
 @media(max-width:490px){
-  .portalBar:has(.modeLink) .portalBrand span{display:none}
-  .portalBar:not(:has(.modeLink)) .portalNav{display:none}
   .portalBar:not(:has(.modeLink)) #help{margin-left:auto}
-  .portalNav{display:flex}
-  .portalNav .current{font-size:12px;padding:6px 7px;line-height:17px}
   .portalBar{gap:7px}
 }
 @media(max-width:380px){
   .portalBar .modeLink i{display:none}
   .portalBar .modeLink{padding:5px;font-size:11px}
-  .portalNav .current{padding-inline:4px;font-size:11px}
+}
+
+.installButton,.installActions button{justify-content:center;gap:8px;white-space:nowrap;color:#fff;font-size:14px;font-weight:650;min-height:38px;padding:8px 14px;border:1px solid #ef6538;border-radius:6px;background:#bb411b}
+.installButton:hover,.installActions button:hover{background:#d64d23;color:white}
+.installButton{margin-left:auto}
+.installButton svg{width:16px;height:16px}
+.downloadLink{font:inherit}
+.installer{white-space:normal;text-align:left;width:min(510px,94vw);background:#191d24;border:1px solid #343943;border-radius:10px}
+.installer .dismiss{float:right;font-size:24px;color:var(--dim);padding:0 6px}
+.installer strong,.installer a{font-size:12px;letter-spacing:1px;color:var(--accent)}
+.installer h2{margin:8px 0;font-size:25px}
+.installer .siteTarget{padding:10px 12px;border-left:3px solid var(--brand);background:#111419;color:#d9e1eb;overflow-wrap:anywhere}
+.installer .installNote{font-size:13px;color:#b6bfce}
+.installActions{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}
+.installActions button{flex:auto}
+.installActions button+button{background:#272c35;border-color:#454d5a}
+.installActions button:disabled{opacity:.55;cursor:default}
+.installer [role=status]:not(:empty){margin-top:15px;line-height:1.5;color:var(--green)}
+.installer [role=alert]{color:#ff998b}
+@media(max-width:760px){
+  .portalHome{padding:5px;font-size:12px}
+  .portalBar:has(.installButton) #help{margin-left:0}
+  .installButton{font-size:12px;padding:6px 9px;min-height:32px}
+}
+@media(max-width:460px){
+  .installer .inner{padding:18px}
 }
