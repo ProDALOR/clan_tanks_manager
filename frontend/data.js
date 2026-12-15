@@ -42,11 +42,11 @@ function sample(){
     const setup={optDevices:items([gear[i%6],gear[(i+2)%6],gear[(i+1)%6]]),consumables:items([['largeRepairkit','Ремкомплект'],['largeMedkit','Аптечка'],i%2?['autoExtinguishers','Огнетушитель']:['ration','Доппаёк']]),shells:[{name:'ББ',count:18},{name:'БП',count:12},{name:'ОФ',count:3}],battleBoosters:items([['tank_ram','Боеукладка']])}
     for(const t of tanks)t.setup=setup
     const rules={levels:i<9?[9,10]:[8,9,10],slot:i===10?[3,5,7]:[],blocked:[]}
-    return {id:String(i+1),name,clan,tanks,rules,rooms:[room,{kind:'clan',id:clan}],current:i===7?null:tanks[0].cd,ready:i===6?null:i%3!==1,setup,at:Date.now()-i*5000}
+    return {id:String(i+1),name,clan,tanks,rules,rooms:[room],current:i===7?null:tanks[0].cd,ready:i===6?null:i%3!==1,setup,at:Date.now()-i*5000}
   })
 }
 
 const codes=['R45_IS-7','R97_Object_140','F88_AMX_13_105','G72_JagdPz_E100','R20_T-44','G89_Leopard1','R19_IS-3','F17_AMX_13_90','R155_Object_277','R159_SU_130PM','R07_T-34-85','A88_M53_55']
-const modes={clan:'Клан',train:'Тренировка',special:'Спецбой',fort:'Укреп',comp7:'Натиск',squad:'Взвод'}
+const modes={train:'Тренировка',special:'Спецбой',fort:'Укреп',comp7:'Натиск',squad:'Взвод'}
 
 export {icons,states,types,roman,paths,sample,modes}

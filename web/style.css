@@ -610,7 +610,6 @@ main.wrap{padding-bottom:32px}
   .installer .inner{padding:18px}
 }
 
-.confirm.online{color:#8adbbb;background:#18312d}
 .slot[data-variant]{--grade:#7bd8ff;border-color:var(--grade);box-shadow:inset 0 -2px var(--grade)}
 .slot[data-variant=bond]{--grade:#d5a5ff}
 .slot[data-variant^=trophy]{--grade:#ffbe72}

@@ -293,19 +293,6 @@ impl Store {
         store.disk = Some(conn);
         Ok(store)
     }
-    fn memberships(&self, pid: &str, h: &Hangar) -> Vec<RoomKey> {
-        let mut keys = Vec::new();
-        if let Some(key) = self.slots.get(pid).and_then(|s| s.room.as_ref()) {
-            keys.push(key.clone());
-        }
-        if !h.clan.is_empty() {
-            keys.push(RoomKey {
-                kind: "clan".into(),
-                id: h.clan.clone(),
-            });
-        }
-        keys
-    }
     fn finish_room(&mut self, key: &RoomKey, player: &str, visit: u64, at: u64) -> bool {
         if visit == 0
             || !self.slots.get(player).is_some_and(|s| {
@@ -505,25 +492,19 @@ impl Store {
                 continue;
             }
             let id = public_id(pid);
-            for key in self.memberships(pid, h) {
-                if key.kind == "clan" {
-                    if clan.is_some_and(|tag| tag != key.id) {
-                        continue;
-                    }
-                } else if scope
-                    .as_ref()
-                    .is_some_and(|(_, rooms)| !rooms.contains_key(&key))
-                {
-                    continue;
-                }
-                rooms.entry(key).or_default().push(id.clone());
-            }
             if let Some(s) = self.slots.get(pid) {
                 if scope.as_ref().is_some_and(|(_, rooms)| {
                     s.room.as_ref().is_none_or(|k| !rooms.contains_key(k))
                         && clan != Some(h.clan.as_str())
                 }) {
                     continue;
+                }
+                if let Some(key) = &s.room
+                    && scope
+                        .as_ref()
+                        .is_none_or(|(_, rooms)| rooms.contains_key(key))
+                {
+                    rooms.entry(key.clone()).or_default().push(id.clone());
                 }
                 let seen = s.room.as_ref().and_then(|k| reports.get(k)?.get(pid));
                 let fallback = !s.unselected
@@ -743,20 +724,17 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
             meta.insert(public_id(pid), json!({"at":h.at,"timing":h.timing}));
             continue;
         }
-        let cd = db.slots.get(pid).map(|s| s.cd);
         let rooms = db
-            .memberships(pid, h)
-            .into_iter()
-            .filter(|key| {
-                scope.as_ref().is_none_or(|(_, rooms)| {
-                    if key.kind == "clan" {
-                        clan == Some(&key.id)
-                    } else {
-                        rooms.contains_key(key)
-                    }
-                })
+            .slots
+            .get(pid)
+            .and_then(|s| {
+                let key = s.room.as_ref()?;
+                scope
+                    .as_ref()
+                    .is_none_or(|(_, rooms)| rooms.contains_key(key))
+                    .then(|| json!({"id":key.id,"kind":key.kind,"cd":s.cd}))
             })
-            .map(|key| json!({"id":key.id,"kind":key.kind,"cd":cd}))
+            .into_iter()
             .collect::<Vec<_>>();
         let tanks = if q.contains_key("name") {
             &h.tanks

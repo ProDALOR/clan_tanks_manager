@@ -10,6 +10,10 @@ const pct=t=>t.progress==null?'—':t.progress+'%'
 const roomKey=r=>r.kind+':'+r.id
 const roomTitle=r=>modes[r.kind]+' · '+r.id
 const queryParams=()=>new URLSearchParams(location.search)
+function currentView(){
+  const room=queryParams().get('room')
+  return !room||room.startsWith('clan:')?'players':room
+}
 const dev=queryParams().get('dev')==='1'
 const age=at=>{
   if(!at)return 'Нет связи'
@@ -191,7 +195,7 @@ function PortalFooter(){
   </div></footer>
 }
 function ModeIcon({kind}){
-  return <Icon name={({clan:'shield',squad:'users',train:'tank',special:'flag',fort:'shield',comp7:'rank'})[kind]||'rooms'}/>
+  return <Icon name={({squad:'users',train:'tank',special:'flag',fort:'shield',comp7:'rank'})[kind]||'rooms'}/>
 }
 function Readiness({people}){
   const ready=people.filter(p=>p.ready===true).length
@@ -207,11 +211,6 @@ function Picture({v,big=false}){
 function Badge({p,t}){
   const key=status(p,t)
   return <span className={'status '+key}>{states[key]}</span>
-}
-function PlayerStatus({p,clan}){
-  if(!clan)return <SelectedStatus ready={p.ready}/>
-  const offline=p.stale||!p.liveAt
-  return <span className={'confirm '+(offline?'na':'online')}>{offline?'Нет сигнала':p.room&&p.room.kind!=='clan'?'В команде':'На связи'}</span>
 }
 function SelectedStatus({ready}){
   return <span className={'confirm '+(ready===true?'yes':ready===false?'no':'na')}>
@@ -326,10 +325,10 @@ function ChangeMark({cd}){
   },[cd])
   return changed?<i className="changed" title="Игрок сменил машину"/>:null
 }
-const TeamRow=React.memo(function TeamRow({p,i,inRoom,sort,pin,setPeek,signal}){
+const TeamRow=React.memo(function TeamRow({p,i,sort,pin,setPeek,signal}){
   const t=chosenTank(p)
   const candidate=p.candidate&&p.tanks.find(t=>t.cd===p.candidate)
-  const reason=inRoom&&restriction(p,t)
+  const reason=restriction(p,t)
   const fault=t&&['crew','repair','busy','locked'].includes(status(p,t))&&states[t.state]
   const show=e=>setPeek({id:p.id,rect:e.currentTarget.getBoundingClientRect()})
   return (
@@ -337,14 +336,14 @@ const TeamRow=React.memo(function TeamRow({p,i,inRoom,sort,pin,setPeek,signal}){
           onMouseEnter={e=>{if(matchMedia('(hover:hover)').matches)show(e)}} onMouseLeave={()=>setPeek(null)}
           onFocus={e=>{if(e.target.matches(':focus-visible'))show(e)}} onBlur={()=>setPeek(null)}
           onClick={()=>{setPeek(null);pin(old=>old===p.id?null:p.id)}}>
-          <span className="identity"><small>{String(i+1).padStart(2,'0')}</small><strong>{p.seen?.commander&&<b className="captain" title="Командир">★ </b>}{p.name}{inRoom&&<em className="affiliation">{p.clan?'['+p.clan+']':p.guest?'Гость':'Без клана'} {sort!=='default'&&roles[p.seen?.group]}</em>}</strong><ChangeMark cd={p.current}/></span>
-          <span className="selection">{t?<><Picture v={t}/>{t.type&&<Glyph type={t.type}/>}<span>{t.name}{reason?<small className="invalid">Не подходит · {reason}</small>:fault?<small className="vehicleFault">{fault}</small>:t.level&&<small>{roman(t.level)} · {types.get(t.type)||'Техника'}</small>}</span></>:<span className="muted">{!inRoom&&!p.liveAt?'—':selectionLabel(p)}{candidate&&<small>В ангаре · {candidate.name}</small>}</span>}</span>
+          <span className="identity"><small>{String(i+1).padStart(2,'0')}</small><strong>{p.seen?.commander&&<b className="captain" title="Командир">★ </b>}{p.name}<em className="affiliation">{p.clan?'['+p.clan+']':p.guest?'Гость':'Без клана'} {sort!=='default'&&roles[p.seen?.group]}</em></strong><ChangeMark cd={p.current}/></span>
+          <span className="selection">{t?<><Picture v={t}/>{t.type&&<Glyph type={t.type}/>}<span>{t.name}{reason?<small className="invalid">Не подходит · {reason}</small>:fault?<small className="vehicleFault">{fault}</small>:t.level&&<small>{roman(t.level)} · {types.get(t.type)||'Техника'}</small>}</span></>:<span className="muted">{selectionLabel(p)}{candidate&&<small>В ангаре · {candidate.name}</small>}</span>}</span>
           <span className="gear">{t&&p.setup?<Slots items={p.setup.optDevices} equipment/>:<span className="muted">—</span>}</span>
           <span className="gear">{t&&p.setup?<Slots items={p.setup.consumables}/>:<span className="muted">—</span>}</span>
-          <span className="lastSignal"><PlayerStatus p={p} clan={!inRoom}/><small>{signal}</small></span>
+          <span className="lastSignal"><SelectedStatus ready={p.ready}/><small>{signal}</small></span>
         </button>
   )
-},(a,b)=>a.i===b.i&&a.inRoom===b.inRoom&&a.sort===b.sort&&a.signal===b.signal&&a.stale===b.stale&&
+},(a,b)=>a.i===b.i&&a.sort===b.sort&&a.signal===b.signal&&a.stale===b.stale&&
   ['id','name','clan','room','liveAt','seen','ready','setup','current','rules','excluded','unselected','candidate','tanks','stale','guest'].every(k=>a.p[k]===b.p[k]))
 function RoomBoard({room,catalog,enter,offline}){
   if(offline)room={...room,people:room.people.map(p=>({...p,ready:null,stale:true,setup:null}))}
@@ -356,18 +355,17 @@ function RoomBoard({room,catalog,enter,offline}){
   const compact=manual??room.people.length>=12
   const [filtersOpen,toggleFilters]=useState(false)
   const [query,search]=useState('')
-  const groups=[['all','Участники',()=>true]]
-  if(room.kind!=='clan')groups.push(
+  const groups=[['all','Участники',()=>true],
     ['yes','Готовы',p=>p.ready===true],['no','Не готовы',p=>p.ready===false],
     ['bad','Не подходят',p=>!!restriction(p,chosenTank(p))],
     ['unknown','Нет данных',p=>p.ready==null||!p.current],
-    ['issues','Только проблемы',hasProblem])
+    ['issues','Только проблемы',hasProblem]]
   const counts=new Map()
   for(const p of room.people){
     const type=chosenTank(p)?.type
     if(type)counts.set(type,1+(counts.get(type)||0))
   }
-  const groupOf=p=>room.kind!=='clan'?p.seen?.group:null
+  const groupOf=p=>p.seen?.group
   const roleRank=p=>({main:1,reserve:2,observer:3})[groupOf(p)]||4
   const label=p=>sort==='type'?types.get(chosenTank(p)?.type)||'я':sort==='model'?chosenTank(p)?.name||'я':p.name
   const match=(groups.find(g=>g[0]===category)||groups[0])[2]
@@ -388,19 +386,19 @@ function RoomBoard({room,catalog,enter,offline}){
   return <section className={'team'+(compact?' dense':'')}>
       <div className="teamHead">
       <RoomHeading room={room} catalog={catalog} enter={enter}/>
-      {room.kind!=='clan'&&<span className="ruleHint">{roomRules(room)}</span>}
+      <span className="ruleHint">{roomRules(room)}</span>
       <label className="search"><Icon name="search"/><input type="search" placeholder="Поиск" aria-label="Игрок или танк" value={query} onChange={e=>search(e.target.value)}/></label>
       <button className="pending filterToggle" aria-expanded={filtersOpen} onClick={()=>toggleFilters(!filtersOpen)}>Фильтры {filtersOpen?'−':'+'}</button>
     </div>
     {filtersOpen&&<div className="roomOptions">
       <select className="roomSort" aria-label="Сортировка" value={sort} onChange={e=>order(e.target.value)}>
-        {Object.entries({default:'По составу',...(room.kind==='clan'?{}:{ready:'По готовности'}),type:'По классу',model:'По машине',name:'По нику'}).map(([v,n])=><option key={v} value={v}>{n}</option>)}
+        {Object.entries({default:'По составу',ready:'По готовности',type:'По классу',model:'По машине',name:'По нику'}).map(([v,n])=><option key={v} value={v}>{n}</option>)}
       </select>
       <button className="pending" aria-pressed={compact} onClick={()=>shrink(!compact)}>Компактно</button>
     </div>}
     <div className="summaryBar">
-      {room.kind==='clan'?<span className="muted">На связи · {room.people.filter(p=>p.liveAt&&!p.stale).length} из {room.people.length}</span>:<div className="counts">{groups.filter(([id,,check])=>filtersOpen||id===category||['all','yes','no'].includes(id)||(id==='issues'&&room.people.some(check))).map(([id,title,check])=><button key={id} className={'count '+id} aria-pressed={category===id} onClick={()=>show(category===id?'all':id)}>{title} <b>{room.people.filter(check).length}</b></button>)}</div>}
-      <div className="classMix" aria-label="Состав по классам">{[...types].map(([key,title])=>counts.has(key)&&<span key={key} title={title} aria-label={title+' '+counts.get(key)}><Glyph type={key}/>{counts.get(key)}</span>)}{room.kind!=='clan'&&room.people.some(p=>!p.current&&!p.unselected)&&<small>Выбор неизвестен · {room.people.filter(p=>!p.current&&!p.unselected).length}</small>}</div>
+      <div className="counts">{groups.filter(([id,,check])=>filtersOpen||id===category||['all','yes','no'].includes(id)||(id==='issues'&&room.people.some(check))).map(([id,title,check])=><button key={id} className={'count '+id} aria-pressed={category===id} onClick={()=>show(category===id?'all':id)}>{title} <b>{room.people.filter(check).length}</b></button>)}</div>
+      <div className="classMix" aria-label="Состав по классам">{[...types].map(([key,title])=>counts.has(key)&&<span key={key} title={title} aria-label={title+' '+counts.get(key)}><Glyph type={key}/>{counts.get(key)}</span>)}{room.people.some(p=>!p.current&&!p.unselected)&&<small>Выбор неизвестен · {room.people.filter(p=>!p.current&&!p.unselected).length}</small>}</div>
     </div>
     <div className="teamList">
       <div className="teamRow teamLabels"><span>Игрок</span><span>Выбранная машина</span><span>Оборудование</span><span>Снаряжение</span><span>Статус игрока</span></div>
@@ -408,7 +406,7 @@ function RoomBoard({room,catalog,enter,offline}){
         const signal=p.stale?'Устарело':p.guest||p.indirect?'Через участника':Date.now()-p.liveAt>15000?age(p.liveAt):''
         return <React.Fragment key={p.id}>
           {sort==='default'&&groupOf(p)&&(!i||groupOf(p)!==groupOf(rows[i-1]))&&<div className="roleTitle">{roles[groupOf(p)]}</div>}
-          <TeamRow p={p} i={i} inRoom={room.kind!=='clan'} signal={signal} sort={sort} pin={pin} setPeek={setPeek} stale={Date.now()-p.at>320000}/>
+          <TeamRow p={p} i={i} signal={signal} sort={sort} pin={pin} setPeek={setPeek} stale={Date.now()-p.at>320000}/>
         </React.Fragment>
       })}
       {!rows.length&&<div id="empty">Нет подходящих игроков</div>}
@@ -416,10 +414,10 @@ function RoomBoard({room,catalog,enter,offline}){
     {target&&<>{pinned&&<button className="shade" aria-label="Закрыть" onClick={()=>pin(null)}/>}
       <div className={'setupPopup '+(pinned?'fixed':'')} role={pinned?'dialog':'tooltip'} style={pinned?{}:{left:Math.max(8,Math.min(innerWidth-450,peek.rect.left+peek.rect.width*.47)),top:Math.max(8,Math.min(innerHeight-620,peek.rect.top-70))}}>
         {pinned&&<button id="close" onClick={()=>pin(null)}><Icon name="close"/></button>}
-        <h3>{target.name} {target.clan&&'['+target.clan+']'}</h3><PlayerStatus p={target} clan={room.kind==='clan'}/>
+        <h3>{target.name} {target.clan&&'['+target.clan+']'}</h3><SelectedStatus ready={target.ready}/>
         <div className="pulse">{target.guest||target.indirect?'Данные от участника команды':'Активность · '+age(target.liveAt)} {target.version&&' · v'+target.version}</div>
         {vehicle?<><div className="mini"><Picture v={vehicle} big/><h3>{vehicle.name}</h3><span className="muted">{vehicle.level?roman(vehicle.level)+' уровень':''} {vehicle.crew?' · Экипаж '+vehicle.crew:''}</span></div>
-        {room.kind!=='clan'&&restriction(target,vehicle)&&<p className="invalid">Машина не подходит. {restriction(target,vehicle)}</p>}
+        {restriction(target,vehicle)&&<p className="invalid">Машина не подходит. {restriction(target,vehicle)}</p>}
         {target.stale?<p>Последняя известная машина. Связь прервана.</p>:target.setup?<QuickSetup setup={target.setup}/>:target.guest?<p>Игрок не передаёт комплектацию.</p>:<Details key={target.id+'-'+vehicle.cd} p={target} t={vehicle} compact/>}</>:<p>{selectionLabel(target)}</p>}
       </div>
     </>}
@@ -536,18 +534,18 @@ function RoomList({rooms,enter}){
     if(cover)used.add(cover.art)
     return cover
   })
-  return <section className="catalog">{!rooms.length&&<div id="empty">Сейчас нет активных команд.</div>}
+  return <section className="catalog">{!rooms.length&&<div id="empty">Сейчас нет активных команд. Когда игрок вступит в команду, она появится здесь автоматически.</div>}
     {rooms.map((r,index)=><button className="roomCard" key={r.key} data-key={r.key} onClick={()=>enter(r.key)}>
       <span className="roomCover">
         <Picture v={covers[index]} big/>
         <span className="roomName"><ModeIcon kind={r.kind}/>{modes[r.kind]}</span>
-        <span className="roomNumber">{r.kind==='clan'?'['+r.id+']':'№ '+r.id}</span>
+        <span className="roomNumber">{'№ '+r.id}</span>
         <span className="roomArrow"><Icon name="right"/></span>
       </span>
-      {r.kind==='clan'?<span className="readiness">Участники · {r.people.length}</span>:<Readiness people={r.people}/>}
+      <Readiness people={r.people}/>
       {r.people.map(p=>{
         const v=chosenTank(p)
-        return <span key={p.id} className="line"><Picture v={v}/><strong>{p.name}{r.kind!=='clan'&&p.clan&&<em className="affiliation">[{p.clan}]</em>}</strong><small>{v?.name||'Не выбран'}</small><PlayerStatus p={p} clan={r.kind==='clan'}/></span>
+        return <span key={p.id} className="line"><Picture v={v}/><strong>{p.name}{p.clan&&<em className="affiliation">[{p.clan}]</em>}</strong><small>{v?.name||'Не выбран'}</small><SelectedStatus ready={p.ready}/></span>
       })}
     </button>)}
   </section>
@@ -640,7 +638,7 @@ function App({clan}){
   const [diagnostics,diagnose]=useState(false)
   const [paging,page]=useState(null)
   const offline=!demo&&connection!=='На связи'
-  const [view,setView]=useState(()=>queryParams().get('room')||'players')
+  const [view,setView]=useState(currentView)
   const [garage,showGarage]=useState(false)
   const [applyRules,setRules]=useState(true)
   const [layout,setLayout]=useState(()=>{try{return localStorage.getItem('garageView')==='list'?'list':'grid'}catch{return 'grid'}})
@@ -654,11 +652,10 @@ function App({clan}){
   const [hover,setHover]=useState(null)
   const [modal,setModal]=useState(null)
   const clanRows=rows.filter(p=>p.clan===clan)
-  const catalog=rooms.filter(r=>r.kind==='clan'?r.id===clan:r.people.some(p=>p.clan===clan&&(!p.guest||clan)))
+  const catalog=rooms.filter(r=>r.kind!=='clan'&&r.people.some(p=>p.clan===clan&&(!p.guest||clan)))
   const room=view==='rooms'&&catalog.length===1?catalog[0]:catalog.find(r=>r.key===view)
   const source=(view==='players'?clanRows:room?.people.map(p=>({...p,room:{kind:room.kind,id:room.id}}))||[]).map(p=>offline?{...p,stale:true,ready:null,setup:null}:p)
-  const gameRoom=room&&room.kind!=='clan'
-  const hasRules=gameRoom&&room.people.some(p=>p.rules)
+  const hasRules=room&&room.people.some(p=>p.rules)
   const garageRows=room&&!garage?[]:hasRules&&applyRules?source.map(p=>({...p,allowed:p.tanks.filter(t=>!restriction(p,t))})):source
   const pool=garageRows.flatMap(p=>p.allowed||p.tanks)
   const q=norm(filters.query)
@@ -711,7 +708,7 @@ function App({clan}){
   }
   useEffect(()=>{
     function escape(e){if(e.key==='Escape')setHover(null)}
-    const back=()=>navigate(queryParams().get('room')||'players')
+    const back=()=>navigate(currentView())
     window.addEventListener('popstate',back)
     window.addEventListener('keydown',escape);return ()=>{window.removeEventListener('keydown',escape);window.removeEventListener('popstate',back)}
   },[])
@@ -734,7 +731,7 @@ function App({clan}){
     {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Техника участников</button></div>}
     {offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'&&!room?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>
     {room&&garage&&<RoomHeading room={room} catalog={catalog} enter={enter}/>}
-    {gameRoom&&garage&&<div className="gameRules">
+    {room&&garage&&<div className="gameRules">
       <label><input type="checkbox" checked={!!hasRules&&applyRules} disabled={!hasRules} onChange={e=>{setRules(e.target.checked);setInspect(null)}}/>Условия команды</label>
       <span>{roomRules(room)}</span>
       <span>{hasRules&&applyRules?'Показано '+pool.length+' из '+source.reduce((n,p)=>n+p.tanks.length,0):'Без ограничений команды'}</span>
@@ -760,7 +757,7 @@ function App({clan}){
           </button>
         })}
       </div></aside>
-      <article>{tank?<Preview p={p} t={tank} reason={gameRoom&&restriction(p,tank)} select={()=>{setInspect({id:p.id,follow:true});setPlayer(p.id);page(null)}}/>:<NoSelection p={p} open={v=>setInspect({id:p.id,cd:v.cd,current:p.current})}/>}
+      <article>{tank?<Preview p={p} t={tank} reason={room&&restriction(p,tank)} select={()=>{setInspect({id:p.id,follow:true});setPlayer(p.id);page(null)}}/>:<NoSelection p={p} open={v=>setInspect({id:p.id,cd:v.cd,current:p.current})}/>}
       {following&&!chosen.tanks.some(t=>t.cd===tank.cd)&&<button className="modelTag" onClick={()=>setInspect(null)}>Вне фильтров · Вернуться к подбору <Icon name="left"/></button>}
       <div className="caption" id="garageTitle">Техника игрока <span>{chosen.tanks.length}{chosen.tanks.length!==p.tanks.length&&' / '+p.tanks.length}</span>
         <div className="layout" role="group" aria-label="Вид ангара">{['grid','list'].map((m,i)=><button key={m} aria-label={i?'Список':'Плитки'} title={i?'Список':'Плитки'} aria-pressed={layout===m} onClick={()=>changeLayout(m)}><Icon name={m}/></button>)}</div>
