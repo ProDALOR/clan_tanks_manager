@@ -61,7 +61,9 @@ jobs:
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/healthz
           docker exec smoke /app/clan-cards --healthcheck
           curl -fsS -H 'X-Forwarded-For: 127.0.0.1' http://127.0.0.1:8787/art/large/sample.png -o /dev/null
-          curl -fsS http://127.0.0.1:8787/app.js -o /dev/null
+          curl -fsS http://127.0.0.1:8787/app.js -o "$RUNNER_TEMP/ctm.js"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/demo)" = 404
+          if grep -q 'SteelWolf' "$RUNNER_TEMP/ctm.js"; then exit 1; fi
 
       - name: Push to GitHub Container Registry
         env:
@@ -91,10 +93,10 @@ jobs:
           docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$VERSION"
           docker push "$IMAGE:$VERSION"
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Для установки распакуйте ClanCards-Mod-$VERSION.zip в папку игры или скачайте отдельный .mtmod. Уберите предыдущую версию мода и сохраните свой конфиг. Для первой установки скопируйте clan_cards.example.json в clan_cards.json и настройте подключение.
+          Для установки распакуйте ClanTanksManager-Mod-$VERSION.zip в папку игры или скачайте отдельный .mtmod. Уберите предыдущую версию мода и сохраните свой конфиг. Для первой установки скопируйте clan_cards.example.json в clan_cards.json и настройте подключение.
 
           Сервер и сайт доступны в образе $IMAGE:$VERSION.
           EOF
-          gh release create "$tag" --target "$GITHUB_SHA" --title "Clan Cards $VERSION" \
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Clan Tanks Manager $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" "dist/clan.cards_$VERSION.mtmod" \
-            "dist/ClanCards-Mod-$VERSION.zip" dist/SHA256SUMS.txt
+            "dist/ClanTanksManager-Mod-$VERSION.zip" dist/SHA256SUMS.txt

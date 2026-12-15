@@ -21,7 +21,7 @@ os.close(fd)
 try:
     py_compile.compile('client/' + name + '.py', path, name + '.py', doraise=True)
     with zipfile.ZipFile('dist/clan.cards_%s.mtmod' % version, 'w', zipfile.ZIP_STORED) as out:
-        out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Cards</name><description>Clan room vehicle cards</description></root>' % version)
+        out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Tanks Manager</name><description>Clan room vehicle cards</description></root>' % version)
         out.write(path, 'res/scripts/client/gui/mods/' + name + '.pyc')
 finally:
     os.unlink(path)

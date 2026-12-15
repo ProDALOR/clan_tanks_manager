@@ -3,9 +3,9 @@ import os
 from zipfile import ZipFile, ZIP_DEFLATED
 
 os.chdir(Path(__file__).resolve().parent.parent)
-version = '0.6.4'
-mod = 'clan.cards_0.6.4.mtmod'
-archive = Path('dist') / ('ClanCards-' + version + '.zip')
+version = '0.6.5'
+mod = 'clan.cards_0.6.5.mtmod'
+archive = Path('dist') / ('ClanTanksManager-' + version + '.zip')
 with ZipFile(Path('dist') / mod) as z:
     assert z.testzip() is None
     assert z.read('res/scripts/client/gui/mods/mod_clan_cards.pyc')[:4] == bytes.fromhex('03f30d0a')

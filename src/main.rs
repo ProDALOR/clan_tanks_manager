@@ -47,6 +47,8 @@ struct Hangar {
     at: u64,
     tanks: Vec<V>,
     summary: Vec<V>,
+    #[serde(skip)]
+    content_revision: u64,
     timing: V,
 }
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -228,22 +230,51 @@ struct Store {
     order: u64,
     revision: u64,
 }
+// A successful unchanged check extends the lifetime of the existing snapshot.
+fn expire_disk(conn: &rusqlite::Connection, cutoff: u64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM sync_log WHERE at<=?1", [cutoff])?;
+    conn.execute(
+        "DELETE FROM hangars WHERE at<=?1 AND NOT EXISTS
+        (SELECT 1 FROM sync_log WHERE player=hangars.player)",
+        [cutoff],
+    )?;
+    conn.execute(
+        "DELETE FROM sync_log WHERE player NOT IN (SELECT player FROM hangars)",
+        [],
+    )?;
+    Ok(())
+}
 impl Store {
     fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let conn = rusqlite::Connection::open(path)?;
         conn.execute_batch("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS hangars(player TEXT PRIMARY KEY, at INTEGER NOT NULL, data BLOB NOT NULL);")?;
-        conn.execute(
-            "DELETE FROM hangars WHERE at<=?1",
-            [now().saturating_sub(86400000)],
-        )?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER, PRIMARY KEY(player,revision));
-            DELETE FROM sync_log WHERE player NOT IN (SELECT player FROM hangars);")?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER, timing TEXT, PRIMARY KEY(player,revision));")?;
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sync_log') WHERE name='timing')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE sync_log ADD COLUMN timing TEXT", [])?;
+        }
+        expire_disk(&conn, now().saturating_sub(86400000))?;
         let mut store = Self::default();
         {
-            let mut query = conn.prepare("SELECT player,data FROM hangars")?;
+            let mut query = conn.prepare(
+                "SELECT h.player,h.data,l.revision,l.at,l.timing FROM hangars h
+                LEFT JOIN sync_log l ON l.player=h.player AND l.revision=(
+                SELECT MAX(revision) FROM sync_log WHERE player=h.player)",
+            )?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
-                let h: Hangar = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                let mut h: Hangar = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                h.content_revision = h.revision;
+                if let Some(rev) = row.get::<_, Option<u64>>(2)?.filter(|r| *r > h.revision) {
+                    h.revision = rev;
+                    h.at = row.get(3)?;
+                    if let Some(timing) = row.get::<_, Option<String>>(4)? {
+                        h.timing = serde_json::from_str(&timing)?;
+                    }
+                }
                 store.revision = store.revision.max(h.revision);
                 store.hangars.insert(row.get(0)?, h);
             }
@@ -301,14 +332,7 @@ impl Store {
         }
         if count != self.hangars.len() {
             if let Some(conn) = &self.disk {
-                let _ = conn.execute(
-                    "DELETE FROM sync_log WHERE at<=?1",
-                    [at.saturating_sub(86400000)],
-                );
-                if let Err(e) = conn.execute(
-                    "DELETE FROM hangars WHERE at<=?1",
-                    [at.saturating_sub(86400000)],
-                ) {
+                if let Err(e) = expire_disk(conn, at.saturating_sub(86400000)) {
                     eprintln!("SQLite expiry: {e}");
                 }
             }
@@ -682,6 +706,7 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v <= db.revision);
     let mut ids = Vec::new();
+    let mut meta = serde_json::Map::new();
     let mut players = Vec::new();
     for (pid, h) in &db.hangars {
         if scope.as_ref().map_or_else(
@@ -693,6 +718,11 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         }
         ids.push(public_id(pid));
         if since.is_some_and(|v| h.revision <= v) {
+            continue;
+        }
+        if q.get("meta").is_some_and(|v| v == "1") && since.is_some_and(|v| h.content_revision <= v)
+        {
+            meta.insert(public_id(pid), json!({"at":h.at,"timing":h.timing}));
             continue;
         }
         let cd = db.slots.get(pid).map(|s| s.cd);
@@ -718,7 +748,7 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         players.push(json!({"id":public_id(pid),"name":h.name,"clan":h.clan,"at":h.at,"tanks":tanks,"rooms":rooms,"timing":h.timing,"version":h.version}))
     }
     Ok(Json(
-        json!({"players":players,"ids":ids,"revision":db.revision,"now":now()}),
+        json!({"players":players,"meta":meta,"ids":ids,"revision":db.revision,"now":now()}),
     ))
 }
 async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Reply {
@@ -797,8 +827,72 @@ fn valid(t: &V) -> bool {
             Some("ready" | "crew" | "repair" | "busy" | "locked" | "unknown")
         )
 }
+const UPLOAD_LIMIT: usize = 24 * 1024 * 1024;
+
+fn log_check(
+    tx: &rusqlite::Transaction,
+    player: &str,
+    revision: u64,
+    at: u64,
+    count: usize,
+    timing: &V,
+) -> Result<(), Code> {
+    tx.execute("INSERT INTO sync_log(player,revision,at,vehicles,skipped,timing) VALUES (?1,?2,?3,?4,?5,?6)",
+        rusqlite::params![player,revision,at,count,timing["skipped"].as_u64().unwrap_or(0),timing.to_string()])
+        .map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
+    tx.execute("DELETE FROM sync_log WHERE player=?1 AND (at<?2 OR revision NOT IN (SELECT revision FROM sync_log WHERE player=?1 ORDER BY revision DESC LIMIT 12))",rusqlite::params![player,at.saturating_sub(86400000)]).map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
 async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::Bytes) -> Reply {
     app.authorize(&headers)?;
+    let compressed = match headers.get("content-encoding").map(|v| v.as_bytes()) {
+        None | Some(b"identity") => false,
+        Some(b"deflate") => true,
+        _ => return Err(Code::UNSUPPORTED_MEDIA_TYPE),
+    };
+    static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = WORKERS
+        .acquire()
+        .await
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if !compressed {
+            return store_upload(&app, &bytes);
+        }
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 32768];
+        let mut decoder = flate2::Decompress::new(true);
+        loop {
+            let start = decoder.total_in() as usize;
+            let status = decoder
+                .decompress(&bytes[start..], &mut chunk, flate2::FlushDecompress::None)
+                .map_err(|_| Code::BAD_REQUEST)?;
+            let end = decoder.total_in() as usize;
+            let size = decoder.total_out() as usize;
+            if size > UPLOAD_LIMIT {
+                return Err(Code::PAYLOAD_TOO_LARGE);
+            }
+            let added = size - raw.len();
+            raw.extend_from_slice(&chunk[..added]);
+            if status == flate2::Status::StreamEnd {
+                if end != bytes.len() {
+                    return Err(Code::BAD_REQUEST);
+                }
+                break;
+            }
+            if start == end && added == 0 {
+                return Err(Code::BAD_REQUEST);
+            }
+        }
+        store_upload(&app, &raw)
+    })
+    .await
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+}
+
+fn store_upload(app: &Shared, bytes: &[u8]) -> Reply {
     let Upload {
         base,
         removed,
@@ -808,7 +902,7 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
         clan,
         tanks,
         timing,
-    } = serde_json::from_slice(&bytes).map_err(|_| Code::BAD_REQUEST)?;
+    } = serde_json::from_slice(bytes).map_err(|_| Code::BAD_REQUEST)?;
     if !numeric(&player) || !text(&version, 20) {
         return Err(Code::BAD_REQUEST);
     }
@@ -833,6 +927,35 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
     let V::Array(mut tanks) = tanks else {
         return Err(Code::BAD_REQUEST);
     };
+    let timing = json!({"start":timing["start"].as_u64(),"finish":timing["finish"].as_u64(),"skipped":timing["skipped"].as_u64()});
+    if let Some(expected) = base.filter(|_| tanks.is_empty() && removed.is_empty()) {
+        let mut db = app.db.lock().unwrap();
+        let previous = db
+            .hangars
+            .get(&player)
+            .filter(|h| h.revision == expected)
+            .ok_or(Code::CONFLICT)?;
+        if previous.name == name && previous.clan == clan && previous.version == version {
+            // The snapshot is immutable for this check. Only append its timestamp and timing.
+            let count = previous.tanks.len();
+            let revision = db.revision + 1;
+            let at = now();
+            if let Some(conn) = &db.disk {
+                let tx = conn
+                    .unchecked_transaction()
+                    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+                log_check(&tx, &player, revision, at, count, &timing)?;
+                tx.commit().map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            }
+            let h = db.hangars.get_mut(&player).unwrap();
+            h.at = at;
+            h.timing = timing;
+            h.revision = revision;
+            db.revision = revision;
+            app.signal();
+            return Ok(Json(json!({"count":count,"base":revision})));
+        }
+    }
     if let Some(expected) = base {
         let db = app.db.lock().unwrap();
         let old = db
@@ -895,7 +1018,7 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
         ));
     }
     let count = tanks.len();
-    let timing = json!({"start":timing["start"].as_u64(),"finish":timing["finish"].as_u64(),"skipped":timing["skipped"].as_u64()});
+
     let mut db = app.db.lock().unwrap();
     if db.hangars.len() >= 500 && !db.hangars.contains_key(&player) {
         return Err(Code::TOO_MANY_REQUESTS);
@@ -912,6 +1035,7 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
         at: now(),
         tanks,
         summary,
+        content_revision: revision,
         timing,
     };
     if let Some(conn) = &db.disk {
@@ -922,18 +1046,7 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body
         let tx = conn
             .unchecked_transaction()
             .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        tx.execute(
-            "INSERT INTO sync_log VALUES (?1,?2,?3,?4,?5)",
-            rusqlite::params![
-                player,
-                revision,
-                h.at,
-                count,
-                h.timing["skipped"].as_u64().unwrap_or(0)
-            ],
-        )
-        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        tx.execute("DELETE FROM sync_log WHERE player=?1 AND (at<?2 OR revision NOT IN (SELECT revision FROM sync_log WHERE player=?1 ORDER BY revision DESC LIMIT 12))",rusqlite::params![player,h.at.saturating_sub(86400000)]).map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
+        log_check(&tx, &player, revision, h.at, count, &h.timing)?;
         tx.execute(
             "INSERT OR REPLACE INTO hangars(player,at,data) VALUES (?1,?2,?3)",
             rusqlite::params![player, h.at, data],
@@ -1213,7 +1326,7 @@ async fn serve(port: u16) {
     });
     let app = Arc::new(App {
         key,
-        db: Mutex::new(Store::open(&path).expect("Cannot open Clan Cards SQLite database")),
+        db: Mutex::new(Store::open(&path).expect("Cannot open Clan Tanks Manager SQLite database")),
         updates: watch::channel(0).0,
         art: art::catalog(),
     });
@@ -1226,7 +1339,7 @@ async fn serve(port: u16) {
             }
         }
     });
-    let web = Router::new()
+    let mut routes = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/clans", get(clans))
         .route("/v1/hangars", get(list).post(upload))
@@ -1235,10 +1348,13 @@ async fn serve(port: u16) {
         .route("/v2/presence", get(presence))
         .route("/v2/history/{id}", get(history))
         .route("/v2/tank/{id}/{cd}", get(detail))
-        .route("/art/{size}/{file}", get(art::image))
-        .route_service("/demo", ServeFile::new("web/index.html"))
+        .route("/art/{size}/{file}", get(art::image));
+    if std::env::var("CLAN_DEMO").as_deref() == Ok("1") {
+        routes = routes.route_service("/demo", ServeFile::new("web/index.html"));
+    }
+    let web = routes
         .fallback_service(ServeDir::new("web"))
-        .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(UPLOAD_LIMIT))
         .with_state(app);
     let bind = std::env::var("CLAN_BIND")
         .unwrap_or_else(|_| "127.0.0.1".into())
@@ -1247,7 +1363,10 @@ async fn serve(port: u16) {
     let listener = tokio::net::TcpListener::bind((bind, port))
         .await
         .expect("Cannot bind server port");
-    println!("Clan Cards http://{}/", listener.local_addr().unwrap());
+    println!(
+        "Clan Tanks Manager http://{}/",
+        listener.local_addr().unwrap()
+    );
     axum::serve(listener, web).await.unwrap()
 }
 

@@ -207,7 +207,9 @@ try:
     assert public['version'] == mod.VERSION
     outgoing = []
     def record(url, cb, headers, timeout, method, data):
-        outgoing.append(json.loads(data))
+        import zlib
+        payload = zlib.decompress(data) if dict(headers).get('Content-Encoding') == 'deflate' else data
+        outgoing.append(json.loads(payload))
         fetch(url, cb, headers, timeout, method, data)
     sys.modules['BigWorld'].fetchURL = record
     mod.export_hangar(False)
@@ -215,6 +217,23 @@ try:
     assert len(outgoing[-1]['tanks']) == 1
     mod.export_hangar(False)
     assert outgoing[-1]['base'] and outgoing[-1]['tanks'] == []
+    large = [dict(detail, cd=i) for i in range(1, 21)]
+    before = len(outgoing)
+    mod.send_hangar(2, large, True)
+    assert len(outgoing) == before + 1 and not mod._plain_upload
+    assert len(json.load(urllib2.urlopen(endpoint))['players'][0]['tanks']) == 20
+    encodings = []
+    def old_server(url, cb, headers, timeout, method, data):
+        encodings.append(dict(headers).get('Content-Encoding'))
+        if encodings[-1]:
+            cb(Obj(responseCode=415))
+        else:
+            assert len(json.loads(data)['tanks']) == 20
+            cb(Obj(responseCode=200, body='{}'))
+    sys.modules['BigWorld'].fetchURL = old_server
+    mod.send_hangar(2, large, True)
+    assert encodings == ['deflate', None]
+    mod._plain_upload = False
     sys.modules['BigWorld'].fetchURL = fetch
     mod.selection_changed()
     delays = []

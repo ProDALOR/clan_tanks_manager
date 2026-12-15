@@ -586,7 +586,9 @@ main.wrap{padding-bottom:32px}
   .footerLinks{flex-wrap:wrap;gap:12px 18px}
 }
 @media(max-width:490px){
-  .portalBar .portalBrand span,.portalBar:has(.title) .portalBrand span{display:none}
+  .portalBar:has(.modeLink) .portalBrand span{display:none}
+  .portalBar:not(:has(.modeLink)) .portalNav{display:none}
+  .portalBar:not(:has(.modeLink)) #help{margin-left:auto}
   .portalNav{display:flex}
   .portalNav .current{font-size:12px;padding:6px 7px;line-height:17px}
   .portalBar{gap:7px}

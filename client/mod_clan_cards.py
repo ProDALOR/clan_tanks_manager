@@ -39,7 +39,8 @@ _start_timer = _batch_timer = None
 _events = []
 _metrics = {}
 _last_upload = None
-VERSION = '0.6.4'
+_plain_upload = False
+VERSION = '0.6.5'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -64,7 +65,7 @@ def measured(fn):
             since, count, total, peak = _metrics.get(fn.__name__, (now, 0, 0, 0))
             count, total, peak = count + 1, total + ms, max(peak, ms)
             if now - since >= 60 or fn.__name__ in ('activate', 'send_hangar'):
-                print '[Clan Cards] %s n=%d avg=%.2f ms max=%.2f ms' % (fn.__name__, count, total/count, peak)
+                print '[Clan Tanks Manager] %s n=%d avg=%.2f ms max=%.2f ms' % (fn.__name__, count, total/count, peak)
                 _metrics.pop(fn.__name__, None)
             else:
                 _metrics[fn.__name__] = since, count, total, peak
@@ -332,7 +333,7 @@ def post_sync(room, player, card, callback, battle=False):
         card['checkHangar'] = True
     def received(response):
         if battle:
-            print '[Clan Cards] Battle close HTTP', getattr(response, 'responseCode', '?')
+            print '[Clan Tanks Manager] Battle close HTTP', getattr(response, 'responseCode', '?')
             return
         if epoch != _epoch or not allowed():
             return
@@ -347,7 +348,7 @@ def post_sync(room, player, card, callback, battle=False):
             traceback.print_exc()
         callback(response)
     headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
-    body = json.dumps(dict(room=room, player=player, card=card, seq=next_sequence(), visit=_visit, battle=battle), ensure_ascii=False).encode('utf8')
+    body = json.dumps(dict(room=room, player=player, card=card, seq=next_sequence(), visit=_visit, battle=battle), ensure_ascii=False, separators=(',', ':')).encode('utf8')
     BigWorld.fetchURL(str(_config['url']), received, headers, 4.0, 'POST', body)
 
 
@@ -411,7 +412,11 @@ def equipment(group):
     return u', '.join(clean(x.userName) for x in group.installed.getItems(True)) or u'нет'
 
 
-def snapshot(vehicle, selected, setup=None):
+def compact_json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf8')
+
+
+def snapshot(vehicle, selected, setup=None, encoded=None):
     status = u'в комнате' if selected else u'в ангаре, выбор не подтверждён'
     if selected is None:
         status = u'в ангаре'
@@ -453,11 +458,13 @@ def snapshot(vehicle, selected, setup=None):
                     type=clean(getattr(vehicle, 'type', ''))[:30],
                     art=clean(getattr(vehicle, 'name', '')).split(':')[-1])
         try:
-            data = expanded(vehicle)
-            json.dumps(data, ensure_ascii=False, allow_nan=False)
-            card['details'] = data
+            card['details'] = expanded(vehicle)
+            raw = compact_json(card)
         except Exception:
             card['details'] = dict(partial=True)
+            raw = compact_json(card)
+        if encoded is not None:
+            encoded[card['cd']] = raw
     return card
 
 
@@ -474,8 +481,27 @@ def readiness(vehicle):
         return 'unknown'
 
 
+def upload_body(data, encoded=None):
+    if encoded is None:
+        raw = compact_json(data)
+    else:
+        # Each batch already encoded and validated its cards. Join only the changed ones.
+        meta = dict(data)
+        tanks = meta.pop('tanks')
+        raw = compact_json(meta)[:-1] + ',"tanks":[' + ','.join(encoded[t['cd']] for t in tanks) + ']}'
+    if not _plain_upload and len(raw) >= 2048:
+        try:
+            import zlib
+            compressed = zlib.compress(raw, 1)
+            if len(compressed) < len(raw):
+                return compressed, True
+        except ImportError:
+            pass
+    return raw, False
+
+
 @measured
-def send_hangar(owner, cards, full=False):
+def send_hangar(owner, cards, full=False, encoded=None):
     if not allowed():
         return
     epoch, sent = _epoch, time.clock()
@@ -494,17 +520,26 @@ def send_hangar(owner, cards, full=False):
                     tanks=[c for c in cards if old.get(c['cd']) != c])
     headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
 
+    body, compressed = upload_body(data, encoded)
+    if compressed:
+        headers.append(('Content-Encoding', 'deflate'))
+
     def received(response):
-        global _last_upload
+        global _last_upload, _plain_upload
         code = getattr(response, 'responseCode', '?')
         if code == 200:
             _export_due[owner] = max(_export_due.get(owner, 0), started + 300.0)
         if epoch != _epoch or not allowed():
             return
-        print '[Clan Cards] Hangar HTTP', code, '%.1f ms' % ((time.clock()-sent)*1000)
+        print '[Clan Tanks Manager] Hangar HTTP', code, '%.1f ms' % ((time.clock()-sent)*1000)
+        if compressed and code in (400, 415):
+            # Older servers only understand JSON without Content-Encoding.
+            _plain_upload = True
+            send_hangar(owner, cards, full, encoded)
+            return
         if code == 409 and 'base' in data:
             _last_upload = None
-            send_hangar(owner, cards, True)
+            send_hangar(owner, cards, True, encoded)
             return
         if code == 200:
             _last_upload = None
@@ -514,15 +549,15 @@ def send_hangar(owner, cards, full=False):
                     _last_upload = (owner, base, current)
             except Exception:
                 pass
-            progress(100, u'Clan Cards • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
+            progress(100, u'Clan Tanks Manager • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
         else:
             if _publishing and (not isinstance(code, (int, long)) or code <= 0 or code >= 500 or code in (408, 429)):
-                progress(0, u'Clan Cards • Сбой отправки (HTTP %s). Повтор через 30 с' % code)
+                progress(0, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повтор через 30 с' % code)
                 schedule_export(30.0)
             else:
-                progress(0, u'Clan Cards • Сбой отправки (HTTP %s). Повторить — F9' % code)
-    BigWorld.fetchURL(_base + '/v1/hangars', received, headers, 20.0, 'POST',
-                      json.dumps(data, ensure_ascii=False).encode('utf8'))
+                progress(0, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повторить — F9' % code)
+    print '[Clan Tanks Manager] Upload', len(data['tanks']), 'tanks,', len(body), 'bytes', 'deflate' if compressed else 'json'
+    BigWorld.fetchURL(_base + '/v1/hangars', received, headers, 20.0, 'POST', body)
 
 
 def schedule_export(delay):
@@ -580,6 +615,7 @@ def export_hangar(local=True):
     if not pending:
         return False
     total = len(pending)
+    encoded = {} if _publishing else None
     cards = []
 
     @measured
@@ -593,14 +629,14 @@ def export_hangar(local=True):
             return
         try:
             if owner != account_helpers.getAccountDatabaseID() or getattr(BigWorld.player(), 'arena', None) is not None:
-                progress(0, u'Clan Cards • Сбор прерван')
+                progress(0, u'Clan Tanks Manager • Сбор прерван')
                 if _publishing:
                     schedule_export(15.0)
                 return
             for _ in xrange(min(4, len(pending))):
                 vehicle = pending.pop()
                 try:
-                    cards.append(snapshot(vehicle, None))
+                    cards.append(snapshot(vehicle, None, encoded=encoded))
                 except Exception:
                     _skipped += 1
                     cards.append(dict(cd=vehicle.intCD, body=u'Ошибка чтения машины'))
@@ -610,21 +646,21 @@ def export_hangar(local=True):
             if local:
                 with open('mods/configs/clan_cards_hangar.json', 'wb') as output:
                     output.write(json.dumps(cards, ensure_ascii=False, indent=2).encode('utf8'))
-                print '[Clan Cards] Exported:', len(cards)
+                print '[Clan Tanks Manager] Exported:', len(cards)
             if _publishing:
                 valid = [card for card in cards if 'state' in card]
                 if valid:
-                    send_hangar(owner, valid)
+                    send_hangar(owner, valid, encoded=encoded)
                     return
-                progress(0, u'Clan Cards • Нет данных для отправки')
+                progress(0, u'Clan Tanks Manager • Нет данных для отправки')
                 return
-            progress(100, u'Clan Cards • Сохранено машин — %d' % total)
+            progress(100, u'Clan Tanks Manager • Сохранено машин — %d' % total)
         except Exception:
-            progress(0, u'Clan Cards • Ошибка обновления')
+            progress(0, u'Clan Tanks Manager • Ошибка обновления')
             traceback.print_exc()
     _started, _skipped = time.time(), 0
     _exporting = True
-    notice(u'%s • Clan Cards • Начало сбора • машин %d' % (time.strftime('%H:%M:%S'), total))
+    notice(u'%s • Clan Tanks Manager • Начало сбора • машин %d' % (time.strftime('%H:%M:%S'), total))
     batch()
     return True
 
@@ -977,7 +1013,7 @@ class Room(object):
             self.warned = False
         except Exception:
             if not self.warned:
-                print '[Clan Cards] Sync failed:', getattr(response, 'responseCode', '?')
+                print '[Clan Tanks Manager] Sync failed:', getattr(response, 'responseCode', '?')
                 self.warned = True
             self.last = None
 
@@ -1224,7 +1260,7 @@ def model_ready(*args, **kwargs):
     import BigWorld
     epoch = _epoch
     _start_timer = BigWorld.callback(10.0, lambda: activate(epoch))
-    print '[Clan Cards] Hangar loaded, deferred start in 10 s'
+    print '[Clan Tanks Manager] Hangar loaded, deferred start in 10 s'
 
 
 @measured
@@ -1274,7 +1310,7 @@ def configure():
         if config.get('enabled') is not True and config.get('publishHangar') is not True:
             listen(InputHandler.g_instance.onKeyDown, key_down)
             _config = config
-            print '[Clan Cards] Read only'
+            print '[Clan Tanks Manager] Read only'
             return
         if not re.match(r'^[A-Za-z0-9_-]{32,100}\Z', config['key']):
             raise ValueError('invalid key')
@@ -1299,10 +1335,10 @@ def configure():
             from gui.game_control.platoon_controller import PlatoonController
             hook(PlatoonController, 'onUnitVehiclesChanged', unit_vehicle_changed)
         except (ImportError, AttributeError):
-            print '[Clan Cards] Using squad polling'
-        print '[Clan Cards] Enabled', VERSION
+            print '[Clan Tanks Manager] Using squad polling'
+        print '[Clan Tanks Manager] Enabled', VERSION
     except IOError:
-        print '[Clan Cards] Disabled, missing', CONFIG
+        print '[Clan Tanks Manager] Disabled, missing', CONFIG
     except Exception:
         traceback.print_exc()
 

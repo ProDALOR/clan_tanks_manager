@@ -1,7 +1,8 @@
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
-import {icons,states,types,roman,paths,sample,modes} from './data'
-const demo=location.pathname.endsWith('/demo')
+import {icons,states,types,roman,paths,sample as demoPlayers,modes} from './data'
+const sample=CTM_DEMO?demoPlayers:null
+const demo=CTM_DEMO&&location.pathname.endsWith('/demo')
 const norm=s=>s.toLowerCase().replace(/[-.\s]/g,'').replace(/ё/g,'е')
 const time=ts=>new Date(ts).toLocaleTimeString('ru')
 const pct=t=>t.progress==null?'—':t.progress+'%'
@@ -49,12 +50,15 @@ function useDirectory(clan){
       const timeout=setTimeout(()=>current.abort(),10000)
       try{
         const partial=revision>=0&&members===latest?.ids.join(',')&&revision<latest.revision
-        const list=await get('./v1/hangars?teams=1&clan='+tag+(partial?'&since='+revision:''),current.signal)
+        const list=await get('./v1/hangars?teams=1&clan='+tag+(partial?'&meta=1&since='+revision:''),current.signal)
         if(disposed)return
         setLatency(Math.round(performance.now()-start))
         setPlayers(prev=>{
           if(!partial)return list.players
           const byId=new Map([...prev,...list.players].map(p=>[p.id,p]))
+          for(const [id,meta] of Object.entries(list.meta||{})){
+            if(byId.has(id))byId.set(id,{...byId.get(id),...meta})
+          }
           return list.ids.map(id=>byId.get(id)).filter(Boolean)
         })
         revision=list.revision
@@ -162,24 +166,24 @@ function useDirectory(clan){
 function Icon({name}){
   return <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]}/></svg></i>
 }
-const portal=location.hostname==='445m.ru'||location.hostname==='www.445m.ru'
+const portal=new URL('./',location.href).pathname!=='/'
 function PortalHeader({children,help}){
   return <header className="portalHeader"><div className="wrap portalBar">
-    <a className="portalBrand" href={portal?'/':location.pathname}>
-      <b>{portal?'445M':'CTM'}</b><span>{portal?'VSPISHKA TEAM CLANS':'CLAN CARDS'}</span>
+    <a className="portalBrand" href={location.pathname} aria-label="Clan Tanks Manager · Выбор клана">
+      <b>CTM</b><span>Clan Tanks Manager</span>
     </a>
     <nav className="portalNav" aria-label="Навигация по порталу">
-      {portal&&<><a href="/">Главная</a><a href="/globalmap_planner.html">Планировщик ГК</a></>}
+      {portal&&<a href="/">На портал</a>}
       <a className="current" href={location.pathname} aria-current="page">Окно командира</a>
     </nav>
     {children}
-    <a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>
+    {CTM_DEMO&&<a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>}
     {help&&<button id="help" title="Как подключить" aria-label="Как подключить" onClick={help}><Icon name="help"/></button>}
   </div></header>
 }
 function PortalFooter(){
   return <footer className="portalFooter"><div className="wrap">
-    <div><strong>{portal?'Портал кланов 445M · VSPISHKA TEAM':'Clan Cards'}</strong>
+    <div><strong>Clan Tanks Manager</strong>
       <span>Неофициальный проект для игроков «Мира танков»</span></div>
     <div className="footerLinks">
       {portal&&<a href="/">На портал</a>}
@@ -691,7 +695,7 @@ function App({clan}){
     {diagnostics&&<section className="diagnostics"><button onClick={()=>diagnose(false)} aria-label="Закрыть диагностику"><Icon name="close"/></button>
       <strong>Сервер · {connection}</strong>{latency!=null&&' · Последний запрос ангаров '+latency+' мс'}
       <p>Ангары · {clanRows.length} · С активным клиентом {clanRows.filter(a=>a.liveAt).length}</p>
-      {clanRows.map(a=><div key={a.id}><b>{a.name}</b> · {a.liveAt?'Сигнал '+age(a.liveAt):'Нет сигнала'} · Ангар {age(a.at)} · {a.version?'v'+a.version:'Версия неизвестна'} {(!a.version||['0.6.0','0.6.1','0.6.2','0.6.3'].includes(a.version)||/^0\.[0-5]\./.test(a.version))&&!demo&&<span className="invalid"> · Обновите мод до 0.6.4</span>}{!demo&&<History key={a.at} player={a}/>}</div>)}
+      {clanRows.map(a=><div key={a.id}><b>{a.name}</b> · {a.liveAt?'Сигнал '+age(a.liveAt):'Нет сигнала'} · Ангар {age(a.at)} · {a.version?'v'+a.version:'Версия неизвестна'} {(!a.version||['0.6.0','0.6.1','0.6.2','0.6.3','0.6.4'].includes(a.version)||/^0\.[0-5]\./.test(a.version))&&!demo&&<span className="invalid"> · Обновите мод до 0.6.5</span>}{!demo&&<History key={a.at} player={a}/>}</div>)}
     </section>}
     {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Ангары участников</button></div>}
     {offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>

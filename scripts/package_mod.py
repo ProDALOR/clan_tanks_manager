@@ -11,7 +11,7 @@ dist = root / 'dist'
 version = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"', (root / 'Cargo.toml').read_text()).group(1)
 game = '1.47.0.0'
 mod = dist / f'clan.cards_{version}.mtmod'
-archive = dist / f'ClanCards-Mod-{version}.zip'
+archive = dist / f'ClanTanksManager-Mod-{version}.zip'
 example = root / 'client/config.example.json'
 with ZipFile(mod) as package:
     assert package.testzip() is None

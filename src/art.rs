@@ -54,14 +54,14 @@ pub fn catalog() -> Catalog {
     };
     let file = File::open(&path)
         .unwrap_or_else(|e| panic!("Cannot open image pack {}: {e}", path.display()));
-    let archive = ZipArchive::new(file).expect("Invalid Clan Cards image pack");
+    let archive = ZipArchive::new(file).expect("Invalid Clan Tanks Manager image pack");
     assert!(
         archive
             .file_names()
             .any(|name| name.strip_prefix("large/").is_some_and(valid_file)),
-        "No vehicle previews in Clan Cards image pack"
+        "No vehicle previews in Clan Tanks Manager image pack"
     );
-    eprintln!("Clan Cards image pack: {} entries", archive.len());
+    eprintln!("Clan Tanks Manager image pack: {} entries", archive.len());
     Catalog(Some(Mutex::new(archive)))
 }
 
