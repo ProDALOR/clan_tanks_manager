@@ -209,6 +209,36 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         mod.existing_squad()
         sys.modules['helpers'].dependency = previous
         assert model.refreshed and model.horizontal and model.short
+        blank = Obj(getIsEmpty=lambda: True)
+        slots = [slot, blank, blank]
+        for scale in (1, 1.5, 2):
+            def hit(x, y):
+                return mod.horizontal_slot(slots, (100, 25), (820*scale,485*scale),
+                                           (100+x*scale, 25+y*scale))
+            assert hit(98,155) is slot and hit(100,299) is slot
+            assert not any((hit(198,160),hit(240,150),hit(620,170),hit(150,88),hit(105,377)))
+        assert mod.horizontal_slot([blank, slot], (870,480), (820,485), (1150,660)) is slot
+        mouse = Obj(position=(980,650), visible=False, inWindow=True, inFocus=True)
+        sys.modules['helpers.gui_utils'] = Obj(getMouseScreenPosition=lambda:mouse.position)
+        sys.modules['GUI'] = Obj(mcursor=lambda:mouse, screenResolution=lambda:(2560,1440))
+        events = []
+        mgr = Obj(onCreateComplexTooltip=lambda text,state:events.append(text), hide=lambda:events.append(None))
+        sys.modules['skeletons.gui.app_loader'] = Obj(IAppLoader=Obj)
+        sys.modules['helpers'].dependency = Obj(instance=lambda _:Obj(getApp=lambda:Obj(getToolTipMgr=lambda:mgr)))
+        win = Obj(globalPosition=(870,480),size=(820,485),isFocused=True,isHidden=lambda:False)
+        panel.getParentWindow = lambda:win
+        model.getSlots = lambda:slots
+        mod._horizontal.poll()
+        mod._horizontal.poll()
+        assert len(events)==1 and 'Player [CLAN]' in events[0] and 'rammer.png' in events[0]
+        mouse.position = (0.85, 0)
+        mod._horizontal.poll()
+        assert events[-1] is None
+        mod.squad_visibility(lambda v:None, False)(panel)
+        assert mod._horizontal.timer is None and mod._horizontal.view is None
+        model.getSlots = lambda:[slot]
+        sys.modules['helpers'].dependency = previous
+        del sys.modules['GUI'], sys.modules['helpers.gui_utils']
         create = mod.squad_tooltip(lambda *args: 'original')
         panel.getParentWindow = lambda: view
         event = Obj(contentID=51, getArgument={'slotId':'3.0'}.get)

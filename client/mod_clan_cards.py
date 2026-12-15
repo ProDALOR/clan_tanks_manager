@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.20'
+VERSION = '0.6.22'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1373,6 +1373,157 @@ def fort_tooltips(original):
     return send
 
 
+def squad_card(room, slot):
+    player = slot.player
+    data = player.commonData
+    pid = str(player.getAccID())
+    if pid not in room.names:
+        pid = lookup(clean(data.getName()), room.names)
+    if pid not in room.names:
+        return None
+    name = room.names[pid][0]
+    tag = clean(data.getClanTag() or '').strip('[]')
+    title, body = room.read(pid, name + (u' [%s]' % tag if tag else u''))
+    rating = data.getRating()
+    if rating and rating != HOVER_MARK:
+        body += u'    ' + font(u'WTR %s' % rating, MUTED, 12)
+    return complex_text((title, body))
+
+
+def horizontal_slot(slots, origin, size, point):
+    # Client 1.47 uses 160x200 cards with a 12-unit gutter and a right chat pane.
+    # Work in window coordinates so dragging or scaling the window moves the hit area.
+    width, height = size
+    count = len(slots)
+    if count not in (1, 2, 3) or height <= 0 or width <= 0:
+        return None
+    scale = height / 485.0
+    x = (point[0] - origin[0]) / scale - 33
+    y = (point[1] - origin[1]) / scale
+    index = int(x // 172)
+    if not (133 <= y < 333 and 0 <= index < count and x % 172 < 160):
+        return None
+    slot = slots[index]
+    return None if slot.getIsEmpty() else slot
+
+
+class HorizontalHover(object):
+    def __init__(self):
+        self.timer = self.view = self.owner = self.target = None
+
+    def clear(self):
+        owner, self.owner, self.target = self.owner, None, None
+        if owner is not None:
+            try:
+                owner.hide()
+            except Exception:
+                pass
+
+    def stop(self):
+        import BigWorld
+        if self.timer is not None:
+            BigWorld.cancelCallback(self.timer)
+        self.timer = self.view = None
+        self.clear()
+
+    def start(self, view):
+        import BigWorld
+        if self.view is view or not allowed() or not view.viewModel.getIsHorizontal():
+            return
+        self.stop()
+        self.view = view
+        self.timer = BigWorld.callback(0.1, self.poll)
+
+    def poll(self):
+        import BigWorld
+        self.timer = None
+        view, room = self.view, _active
+        if not view or not allowed():
+            self.stop()
+            return
+        try:
+            window = view.getParentWindow()
+            if not window or window.isHidden() or not view.viewModel.getIsHorizontal():
+                hover_log('horizontal window hidden')
+                self.stop()
+                return
+            if room and room.kind in ('squad', 'comp7'):
+                self.update(view, room, window)
+            else:
+                self.clear()
+            self.timer = BigWorld.callback(0.1, self.poll)
+        except Exception as error:
+            import sys
+            tb = sys.exc_info()[2]
+            while tb.tb_next:
+                tb = tb.tb_next
+            hover_log('horizontal fallback %s line %s' % (type(error).__name__, tb.tb_lineno))
+            self.stop()
+
+    def update(self, view, room, window):
+        import GUI
+        from helpers import dependency
+        from skeletons.gui.app_loader import IAppLoader
+        width, height = window.size
+        left, top = window.globalPosition
+        if not width or not height:
+            self.clear()
+            return
+        if not getattr(self, 'reported', False):
+            hover_log('horizontal bounds %dx%d at %d,%d focus=%s' % (width, height, left, top, window.isFocused))
+            self.reported = True
+        from helpers.gui_utils import getMouseScreenPosition
+        # The game draws its own cursor even while GUI.mcursor().visible
+        # is false. Use the same focus flags as native hangar hover.
+        cursor = GUI.mcursor()
+        if not cursor.inWindow or not cursor.inFocus:
+            self.clear()
+            return
+        point = getMouseScreenPosition()
+        if not (left <= point[0] < left + width and top <= point[1] < top + height):
+            self.clear()
+            return
+        slots = list(view.viewModel.getSlots())
+        hover_log('horizontal window: %d slots, %d members' % (len(slots), len(room.names)))
+        slot = horizontal_slot(slots, (left, top), (width, height), point)
+        if slot is None:
+            self.clear()
+            return
+        hover_log('horizontal occupied slot')
+        pid = str(slot.player.getAccID())
+        state = room.cards.get(pid)
+        card = state[1] if state and 0 <= time.time() - state[0] < 25 else {}
+        target = (pid, room.names.get(pid), card.get('body'), card.get('setup'), card.get('excluded'))
+        if self.target == target:
+            return
+        self.clear()
+        text = squad_card(room, slot)
+        if not text:
+            hover_log('horizontal member unavailable')
+            return
+        manager = dependency.instance(IAppLoader).getApp().getToolTipMgr()
+        manager.onCreateComplexTooltip(text, 'INFO')
+        self.owner, self.target = manager, target
+        hover_log('horizontal card shown')
+
+
+_horizontal = HorizontalHover()
+
+
+def squad_visibility(original, shown):
+    def change(view, *args, **kwargs):
+        if not shown and _horizontal.view is view:
+            _horizontal.stop()
+        result = original(view, *args, **kwargs)
+        if shown:
+            try:
+                _horizontal.start(view)
+            except Exception as error:
+                hover_log('horizontal start: ' + type(error).__name__)
+        return result
+    return change
+
+
 def note_squad_layout(view):
     # The game chooses horizontal, compact or vertical for each mode.
     try:
@@ -1396,6 +1547,7 @@ def existing_squad():
         if view is not None:
             note_squad_layout(view)
             view._updateMembers()
+            _horizontal.start(view)
     except Exception as error:
         hover_log('initial view unavailable: ' + type(error).__name__)
 
@@ -1461,21 +1613,11 @@ def squad_tooltip(original):
                 slot = squad_target(view, event, rating_tip)
                 if slot is not None:
                     hover_log('rating slot received' if rating_tip else 'member target received')
-                    player = slot.player
-                    data = player.commonData
-                    pid = str(player.getAccID())
-                    if pid not in room.names:
-                        pid = lookup(clean(data.getName()), room.names)
-                    if pid in room.names:
+                    text = squad_card(room, slot)
+                    if text:
                         from gui.impl import backport
-                        name = room.names[pid][0]
-                        tag = clean(data.getClanTag() or '').strip('[]')
-                        title, body = room.read(pid, name + (u' [%s]' % tag if tag else u''))
-                        rating = data.getRating()
-                        if rating and rating != HOVER_MARK:
-                            body += u'    ' + font(u'WTR %s' % rating, MUTED, 12)
-                        info = backport.createTooltipData(tooltip=complex_text((title, body)),
-                                                          isSpecial=False, specialAlias=None, specialArgs=())
+                        info = backport.createTooltipData(tooltip=text, isSpecial=False,
+                                                          specialAlias=None, specialArgs=())
                         window = backport.BackportTooltipWindow(info, view.getParentWindow())
                         window.load()
                         hover_log('rich squad card loaded')
@@ -1666,6 +1808,8 @@ def configure():
         try:
             from gui.impl.lobby.platoon.view.platoon_members_view import SquadMembersView
             hook(SquadMembersView, 'createToolTip', squad_tooltip)
+            hook(SquadMembersView, '_onShown', lambda fn: squad_visibility(fn, True))
+            hook(SquadMembersView, '_onHidden', lambda fn: squad_visibility(fn, False))
             hook(SquadMembersView, '_setPlayerData', enable_squad_hover)
             hook(SquadMembersView, '_initWindowData', squad_layout)
         except (ImportError, AttributeError):
@@ -1687,6 +1831,7 @@ def pause(*args, **kwargs):
     global _start_timer, _batch_timer, _timer, _selection_timer, _room_timer
     import BigWorld
     _epoch += 1
+    _horizontal.stop()
     _running = _exporting = False
     _last_selection = None
     timers = (_start_timer, _batch_timer, _timer, _selection_timer, _room_timer)
