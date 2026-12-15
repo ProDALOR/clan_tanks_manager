@@ -40,7 +40,7 @@ assert mod.MUTED in mod.quick_header('Player', None, None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
-assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', u'×10', u'Экипаж 5/5', mod.GOLD))
+assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', u'×10', u'Экипаж 5/5', mod.ACCENT))
 tank = Obj(intCD=700, userName='Тестовая машина', level=10, xp=100, isElite=True,
            gun=Obj(userName='Модуль'), optDevices=group, consumables=group,
            getEliteStatusProgress=lambda: (set([1]), set(), set([1])),
@@ -109,6 +109,30 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     text = tip(None, '{HEADER}Player[CLAN]{/HEADER}').decode('utf8')
     assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
     assert u'Навык 89%' in b.read('1')[1]
+    assert u'Навык 89%' in b.read('1', detailed=True)[1]
+    assert u'Обновлено' in text
+    if mode in ('squad', 'comp7'):
+        # The Wulf view owns both hover and dismissal. No DialogsInterface or HTTP call.
+        sys.modules['gui.impl'] = Obj(__path__=[])
+        sys.modules['gui.impl.pub'] = Obj(__path__=[])
+        sys.modules['gui.impl.gen'] = Obj(R=Obj(views=Obj(
+            lobby=Obj(platoon=Obj(WTRTooltip=lambda: 51)),
+            common=Obj(tooltip_window=Obj(simple_tooltip_content=Obj(SimpleTooltipContent=lambda: 77))))))
+        sys.modules['gui.impl.pub.tooltip_window'] = Obj(SimpleTooltipContent=Obj)
+        common = Obj(getClanTag=lambda: 'CLAN', getRating=lambda: 8100, getName=lambda: 'Player')
+        slot = Obj(getSlotId=lambda: 3, getIsEmpty=lambda: False,
+                   player=Obj(getAccID=lambda: '1', commonData=common))
+        panel = Obj(viewModel=Obj(getSlots=lambda: [slot]))
+        create = mod.squad_tooltip(lambda *args: 'original')
+        event = Obj(getArgument=lambda k: 3)
+        hover = create(panel, event, 51)
+        assert hover.contentID == 77 and u'Player' in hover.header and u'[CLAN]' in hover.header
+        assert u'Экипаж 1/2' in hover.body and u'Тест' in hover.body and '<img' not in hover.body
+        assert '8100' in hover.note and not b.dialog
+        assert create(panel, event, 50) == 'original'
+        assert create(panel, Obj(getArgument=lambda k: 4), 51) == 'original'
+        slot.getIsEmpty = lambda: True
+        assert create(panel, event, 51) == 'original'
     assert u'Не готов' in b.read('2')[0]
     players[2].isReady = True
     b.tick()
@@ -129,6 +153,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert not b.read('1')
     assert u'Комплектация не передана' in b.read('1', compact=True)[1]
     assert 'rammer.png' not in b.read('1', compact=True)[1]
+    stale = b.read('1', compact=True, native=True)
+    assert stale[2] is None and u'Комплектация не передана' in stale[1]
     tank.intCD += 1
     b.tick()
     assert not b.read('1')
