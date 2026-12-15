@@ -628,7 +628,7 @@ async fn events(
     Query(q): Query<Map<String, String>>,
 ) -> impl IntoResponse {
     let mut rx = app.updates.subscribe();
-    Sse::new(async_stream::stream! {
+    let stream = Sse::new(async_stream::stream! {
         let incremental=q.get("delta").is_some_and(|s|s=="1");
         let mut last=V::Null;
         loop{
@@ -640,7 +640,20 @@ async fn events(
             if matches!(tokio::time::timeout(Duration::from_secs(10),rx.changed()).await,Ok(Err(_))){break}
         }
     })
-    .keep_alive(KeepAlive::new().interval(Duration::from_secs(12)))
+    .keep_alive(KeepAlive::new().interval(Duration::from_secs(12)));
+    (
+        [("x-accel-buffering", "no"), ("cache-control", "no-store")],
+        stream,
+    )
+}
+
+async fn presence(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -> Json<V> {
+    Json(
+        app.db
+            .lock()
+            .unwrap()
+            .presence(q.get("clan").map(String::as_str)),
+    )
 }
 async fn clans(State(app): State<Shared>) -> Json<V> {
     let db = app.db.lock().unwrap();
@@ -1219,6 +1232,7 @@ async fn serve(port: u16) {
         .route("/v1/hangars", get(list).post(upload))
         .route("/v1/sync", post(sync))
         .route("/v2/events", get(events))
+        .route("/v2/presence", get(presence))
         .route("/v2/history/{id}", get(history))
         .route("/v2/tank/{id}/{cd}", get(detail))
         .route("/art/{size}/{file}", get(art::image))

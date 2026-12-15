@@ -34,6 +34,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal((await get('/v1/hangars?clan=ONE')).players.length,2)
   assert.equal((await get('/v1/hangars?all=1')).players.length,3)
   const stream=await fetch(base+'/v2/events')
+  assert.equal(stream.headers.get('x-accel-buffering'),'no')
   const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader()
   t.after(()=>reader.cancel())
   let buffer=''
@@ -143,6 +144,11 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await p.waitForFunction(()=>document.querySelector('#source').innerText.includes('Переподключение'))
     assert.equal(await p.locator('.member').count(),2)
     assert.equal(await p.locator('.syncWarning').count(),1)
+    await p.reload({waitUntil:'domcontentloaded'})
+    await p.waitForFunction(()=>document.querySelector('#source').innerText.includes('каждые 5 с'))
+    assert.equal(await p.locator('button.teamRow').count(),3)
+    await p.getByRole('button',{name:'Ангары 2'}).click()
+    assert.equal(await p.locator('.member').count(),2)
     await p.unroute('**/v2/events*')
     let attempts=0
     await p.route('**/v1/hangars*',r=>++attempts===1?r.abort():r.continue())
@@ -267,6 +273,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal((await (await syncRoom('32',90,92,null,true)).json()).closed,false)
     const snapshot=async()=>{
       const stream=await fetch(base+'/v2/events')
+  assert.equal(stream.headers.get('x-accel-buffering'),'no')
       const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader()
       let text=''
       while(!text.includes('\n\n'))text+=(await reader.read()).value

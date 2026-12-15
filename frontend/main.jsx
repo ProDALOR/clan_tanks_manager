@@ -29,79 +29,105 @@ function useDirectory(clan){
   const [reload,setReload]=useState(0)
   useEffect(()=>{
     if(demo)return
-    let revision=-1,latest=null,retry,attempt=0,request,online=false
-    let members=''
+    let revision=-1,latest=null,retry,attempt=0,request,disposed=false
+    let streamState=null,members='',lastEvent=0,pollRequest,nextPoll=Date.now()+1500
     const tag=encodeURIComponent(clan)
     const source=new EventSource('./v2/events?clan='+tag+'&delta=1')
-    function stop(){
-      online=false
-      clearTimeout(retry)
-      retry=null
-      request?.abort()
-      request=null
+    const streaming=()=>Date.now()-lastEvent<22000
+    const pending=()=>latest&&(revision!==latest.revision||members!==latest.ids.join(','))
+    function publish(){
+      if(!latest)return
+      setLive(latest)
+      setConnection(streaming()?'На связи':'Обновление каждые 5 с')
     }
     async function sync(){
-      if(!online||request||retry||!latest)return
-      const cohort=(latest.ids||[]).join(',')
-      if(revision>=latest.revision&&members===cohort){setLive(latest);return}
+      if(disposed||request||retry)return
+      if(revision>=0&&!pending()){publish();return}
+      const before=latest
       const current=request=new AbortController()
       const start=performance.now()
       const timeout=setTimeout(()=>current.abort(),10000)
       try{
-        const partial=revision>=0&&members===cohort
+        const partial=revision>=0&&members===latest?.ids.join(',')&&revision<latest.revision
         const list=await get('./v1/hangars?teams=1&clan='+tag+(partial?'&since='+revision:''),current.signal)
-        if(request!==current)return
+        if(disposed)return
         setLatency(Math.round(performance.now()-start))
         setPlayers(prev=>{
-          if(!partial||!list.ids)return list.players
+          if(!partial)return list.players
           const byId=new Map([...prev,...list.players].map(p=>[p.id,p]))
           return list.ids.map(id=>byId.get(id)).filter(Boolean)
         })
         revision=list.revision
-        members=cohort
+        members=[...list.ids].sort().join(',')
         attempt=0
-        setLive(latest)
-        setConnection('На связи')
+        publish()
       }catch{
-        if(request!==current)return
+        if(disposed)return
         const delay=Math.min(15,2**attempt++)
         setConnection('Повтор через '+delay+' с')
         retry=setTimeout(()=>{retry=null;sync()},delay*1000)
       }finally{
         clearTimeout(timeout)
-        if(request===current){
-          request=null
-          if(!retry&&(revision<latest.revision||members!==(latest.ids||[]).join(',')))sync()
-        }
+        request=null
+        if(before!==latest&&pending())sync()
       }
     }
-    source.onopen=()=>{online=true;revision=-1;setConnection('Синхронизация…')}
-    source.onerror=()=>{stop();setConnection('Переподключение…')}
+    async function poll(){
+      if(disposed||streaming()||pollRequest||Date.now()<nextPoll)return
+      const current=pollRequest=new AbortController()
+      const timeout=setTimeout(()=>current.abort(),8000)
+      nextPoll=Date.now()+5000
+      try{
+        const snapshot=await get('./v2/presence?clan='+tag,current.signal)
+        if(disposed||current.signal.aborted||streaming())return
+        latest=snapshot
+        sync()
+      }catch{
+        if(!disposed&&!streaming())setConnection('Переподключение…')
+      }finally{
+        clearTimeout(timeout)
+        pollRequest=null
+      }
+    }
+    source.onerror=()=>{
+      if(lastEvent)nextPoll=Date.now()
+      if(!latest||lastEvent)setConnection('Переподключение…')
+      lastEvent=0
+    }
     source.onmessage=e=>{
+      lastEvent=Date.now()
+      pollRequest?.abort()
       const msg=JSON.parse(e.data)
-      if(!msg.delta)latest=msg
-      else if(latest){
-        const players={...latest.players}
+      if(!msg.delta)streamState=msg
+      else if(streamState){
+        const players={...streamState.players}
         for(const [id,value] of Object.entries(msg.players)){
           if(value)players[id]={...players[id],...value}
           else delete players[id]
         }
-        const rooms=msg.rooms||latest.rooms.slice()
+        const rooms=msg.rooms||streamState.rooms.slice()
         for(const [index,id,member] of msg.rosterEdits||[]){
           const room=rooms[index]
           rooms[index]={...room,roster:{...room.roster,[id]:member}}
         }
-        latest={revision:msg.revision,now:msg.now,ids:msg.ids||latest.ids,rooms,players}
+        streamState={revision:msg.revision,now:msg.now,ids:msg.ids||streamState.ids,rooms,players}
       }
-      if(latest)latest={...latest,received:Date.now()}
-      setConnection(prev=>prev==='Сигнал задерживается'?'На связи':prev)
+      if(latest&&streamState?.now<latest.now)return
+      latest=streamState
       sync()
     }
-    const timer=setInterval(()=>{
-      if(online&&latest&&Date.now()-latest.received>22000)setConnection('Сигнал задерживается')
-      setPlayers(p=>p.slice())
-    },5000)
-    return ()=>{stop();source.close();clearInterval(timer)}
+    sync()
+    const fallback=setInterval(poll,500)
+    const timer=setInterval(()=>setPlayers(p=>p.slice()),5000)
+    return ()=>{
+      disposed=true
+      source.close()
+      request?.abort()
+      pollRequest?.abort()
+      clearTimeout(retry)
+      clearInterval(fallback)
+      clearInterval(timer)
+    }
   },[reload,clan])
   const directory=useMemo(()=>{
     const rooms=new Map()
