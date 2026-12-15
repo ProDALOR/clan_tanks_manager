@@ -13,12 +13,14 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && touch src/main.rs && cargo fetch --locked
 COPY src/ src/
-ENV RUSTFLAGS="-C target-feature=+crt-static"
-RUN cargo build --locked --release && mkdir -p /state/data
+# Only the runtime binary needs static linkage. Host proc macros load dynamically.
+RUN target="$(rustc -vV | sed -n 's/^host: //p')" && \
+    RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target "$target" && \
+    cp "target/$target/release/clan-cards" /clan-cards && mkdir -p /state/data
 
 FROM scratch
 COPY --from=server --chown=10001:10001 /state/ /
-COPY --from=server /build/target/release/clan-cards /app/clan-cards
+COPY --from=server /clan-cards /app/clan-cards
 COPY --from=ui /build/web/ /app/web/
 WORKDIR /app
 USER 10001:10001
