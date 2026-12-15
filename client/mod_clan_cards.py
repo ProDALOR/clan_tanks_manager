@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.19'
+VERSION = '0.6.20'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1373,22 +1373,20 @@ def fort_tooltips(original):
     return send
 
 
-def prepare_squad(view):
-    # Only wide rows in 1.47 own a hover target for the local player.
-    if type(view).__name__ not in ('SquadMembersView', 'Comp7MembersView'):
-        return
+def note_squad_layout(view):
+    # The game chooses horizontal, compact or vertical for each mode.
     try:
-        if allowed() and view.viewModel.getIsHorizontal():
-            with view.viewModel.transaction() as model:
-                model.setIsHorizontal(False)
-                model.setIsShort(False)
-            hover_log('vertical slots enabled')
-    except Exception as error:
-        hover_log('layout unchanged: ' + type(error).__name__)
+        model = view.viewModel
+        layout = 'vertical'
+        if model.getIsHorizontal():
+            layout = 'compact' if model.getIsShort() else 'horizontal'
+        hover_log(type(view).__name__ + ' native ' + layout)
+    except AttributeError:
+        pass
 
 
 def existing_squad():
-    # A restored platoon can be visible before the delayed mod activation.
+    # A restored platoon can be visible before hangar readiness.
     try:
         from helpers import dependency
         from skeletons.gui.impl import IGuiLoader
@@ -1396,7 +1394,7 @@ def existing_squad():
         windows = dependency.instance(IGuiLoader).windowsManager
         view = windows.getViewByLayoutID(R.views.lobby.platoon.MembersWindow())
         if view is not None:
-            prepare_squad(view)
+            note_squad_layout(view)
             view._updateMembers()
     except Exception as error:
         hover_log('initial view unavailable: ' + type(error).__name__)
@@ -1406,7 +1404,7 @@ def squad_layout(original):
     def initialize(view, *args, **kwargs):
         global _room_timer
         result = original(view, *args, **kwargs)
-        prepare_squad(view)
+        note_squad_layout(view)
         if _room_timer is not None and allowed():
             import BigWorld
             BigWorld.cancelCallback(_room_timer)
@@ -1431,44 +1429,59 @@ def enable_squad_hover(original):
     return populate
 
 
+def squad_target(view, event, rating_tip):
+    # Several platoon layouts share the same view. Only use an explicit
+    # member target, never the visual index or an inferred cursor position.
+    def argument(key):
+        try:
+            return event.getArgument(key)
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+            return None
+
+    slot_id = argument('slotId')
+    account = None if rating_tip else (argument('accountDBID') or argument('accID') or argument('dbID'))
+    if slot_id in (None, '') and not account:
+        return None
+    slots = [slot for slot in view.viewModel.getSlots() if not slot.getIsEmpty()]
+    if slot_id not in (None, ''):
+        number = float(slot_id)
+        slots = [slot for slot in slots if float(slot.getSlotId()) == number]
+    if account:
+        slots = [slot for slot in slots if str(slot.player.getAccID()) == str(account)]
+    return slots[0] if len(slots) == 1 else None
+
+
 def squad_tooltip(original):
-    # Return content to the game's hover owner. It dismisses the view on mouse-out.
     def create(view, event):
         room = _active
-        if not room:
-            hover_log('waiting for room')
         if room and room.kind in ('squad', 'comp7'):
             try:
                 from gui.impl.gen import R
-                if event.contentID == R.views.lobby.platoon.WTRTooltip():
-                    slot_id = float(event.getArgument('slotId'))
-                    hover_log('slot event received')
-                    slot = next((s for s in view.viewModel.getSlots()
-                                 if float(s.getSlotId()) == slot_id and not s.getIsEmpty()), None)
-                    if slot is None:
-                        hover_log('slot not found')
-                    if slot is not None:
-                        player = slot.player
-                        data = player.commonData
-                        pid = str(player.getAccID())
-                        if pid not in room.names:
-                            pid = lookup(clean(data.getName()), room.names)
-                        if pid in room.names:
-                            from gui.impl import backport
-                            name = room.names[pid][0]
-                            tag = clean(data.getClanTag() or '').strip('[]')
-                            title, body = room.read(pid, name + (u' [%s]' % tag if tag else u''))
-                            rating = data.getRating()
-                            if rating and rating != HOVER_MARK:
-                                body += u'    ' + font(u'WTR %s' % rating, MUTED, 12)
-                            # Let Scaleform position the rich card at the pointer.
-                            info = backport.createTooltipData(tooltip=complex_text((title, body)),
-                                                              isSpecial=False, specialAlias=None, specialArgs=())
-                            window = backport.BackportTooltipWindow(info, view.getParentWindow())
-                            window.load()
-                            hover_log('rich squad card loaded')
-                            return window
-                        hover_log('member not found')
+                rating_tip = event.contentID == R.views.lobby.platoon.WTRTooltip()
+                slot = squad_target(view, event, rating_tip)
+                if slot is not None:
+                    hover_log('rating slot received' if rating_tip else 'member target received')
+                    player = slot.player
+                    data = player.commonData
+                    pid = str(player.getAccID())
+                    if pid not in room.names:
+                        pid = lookup(clean(data.getName()), room.names)
+                    if pid in room.names:
+                        from gui.impl import backport
+                        name = room.names[pid][0]
+                        tag = clean(data.getClanTag() or '').strip('[]')
+                        title, body = room.read(pid, name + (u' [%s]' % tag if tag else u''))
+                        rating = data.getRating()
+                        if rating and rating != HOVER_MARK:
+                            body += u'    ' + font(u'WTR %s' % rating, MUTED, 12)
+                        info = backport.createTooltipData(tooltip=complex_text((title, body)),
+                                                          isSpecial=False, specialAlias=None, specialArgs=())
+                        window = backport.BackportTooltipWindow(info, view.getParentWindow())
+                        window.load()
+                        hover_log('rich squad card loaded')
+                        return window
+                elif rating_tip:
+                    hover_log('rating slot unavailable')
             except Exception as error:
                 hover_log('backport fallback: ' + type(error).__name__)
         return original(view, event)

@@ -190,26 +190,16 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         common = Obj(getClanTag=lambda: 'CLAN', getRating=lambda: 8100, getName=lambda: 'Player')
         slot = Obj(getSlotId=lambda: 3, getIsEmpty=lambda: False,
                    player=Obj(getAccID=lambda: '1', commonData=common))
-        class Layout(Obj):
-            def transaction(self):
-                return self
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-            def getIsHorizontal(self):
-                return self.horizontal
-            def setIsHorizontal(self, value):
-                self.horizontal = value
-            def setIsShort(self, value):
-                self.short = value
-        model = Layout(horizontal=True, short=True, getSlots=lambda: [slot])
+        model = Obj(horizontal=True, short=True, getSlots=lambda: [slot])
+        model.getIsHorizontal = lambda: model.horizontal
+        model.getIsShort = lambda: model.short
         view_type = 'SquadMembersView' if mode=='squad' else 'Comp7MembersView'
         panel = type(view_type, (Obj,), {})(viewModel=model)
         initialize = mod.squad_layout(lambda view: 81)
         assert initialize(Obj(viewModel=model)) == 81 and model.horizontal
-        assert initialize(panel) == 81 and not model.horizontal and not model.short
-        model.horizontal = True
+        for horizontal, short in [(False, False), (True, False), (True, True)]:
+            model.horizontal, model.short = horizontal, short
+            assert initialize(panel) == 81 and (model.horizontal, model.short) == (horizontal, short)
         panel._updateMembers = lambda: setattr(model, 'refreshed', True)
         sys.modules['gui.impl.gen'].R.views.lobby.platoon.MembersWindow = lambda: 453
         sys.modules['skeletons.gui.impl'] = Obj(IGuiLoader=Obj)
@@ -218,10 +208,10 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
             getViewByLayoutID=lambda layout: panel if layout==453 else None)))
         mod.existing_squad()
         sys.modules['helpers'].dependency = previous
-        assert model.refreshed and not model.horizontal
+        assert model.refreshed and model.horizontal and model.short
         create = mod.squad_tooltip(lambda *args: 'original')
         panel.getParentWindow = lambda: view
-        event = Obj(contentID=51, getArgument=lambda k: '3.0')
+        event = Obj(contentID=51, getArgument={'slotId':'3.0'}.get)
         hover = create(panel, event).text
         assert len(loaded) == 1 and hover.startswith('{HEADER}<font') and 'Player [CLAN]' in hover
         assert u'Экипаж 1/2' in hover and u'Тест' in hover and '<img' in hover and 'rammer.png' in hover
@@ -237,12 +227,15 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert 'WTR' not in no_rating and u'Экипаж' in no_rating
         slot.player.getAccID = lambda: b.player
         common.getName = lambda: 'Player_2'
-        mine = create(panel, Obj(contentID=51, getArgument=lambda k: 3.0)).text
+        mine = create(panel, Obj(contentID=51, getArgument={'slotId':3.0}.get)).text
         assert 'Player_2' in mine and u'Экипаж' in mine and '<img' in mine
         assert create(panel, Obj(contentID=50)) == 'original'
-        assert create(panel, Obj(contentID=51, getArgument=lambda k: 4)) == 'original'
+        assert create(panel, Obj(contentID=52, getArgument={'slotId':3}.get)).text == mine
+        assert create(panel, Obj(contentID=53, getArgument={'accID':b.player}.get)).text == mine
+        assert create(panel, Obj(contentID=54, getArgument={'slotId':3, 'dbID':'1'}.get)) == 'original'
+        assert create(panel, Obj(contentID=51, getArgument={'slotId':4}.get)) == 'original'
         slot.getIsEmpty = lambda: True
-        assert create(panel, event) == 'original' and len(loaded) == 3
+        assert create(panel, event) == 'original' and len(loaded) == 5
     assert u'Не готов' in b.read('2')[0]
     players[2].isReady = True
     b.tick()
