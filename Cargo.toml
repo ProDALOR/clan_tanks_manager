@@ -1,0 +1,15 @@
+[package]
+name = "clan-cards"
+version = "0.6.3"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","sync","time"] }
+async-stream = "0.3"
+serde = {version = "1", features=["derive"]}
+serde_json = "1"
+sha2 = "0.10"
+zip = { version="2.4", default-features=false, features=["deflate"] }
+tower-http = {version="0.6", features=["fs"]}
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -1,0 +1,1265 @@
+mod art;
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode as Code},
+    response::{
+        IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as V, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap as Map, HashSet},
+    convert::Infallible,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+use tower_http::services::{ServeDir, ServeFile};
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+fn public_id(key: &str) -> String {
+    format!("{:x}", Sha256::digest(key.as_bytes()))[..16].to_owned()
+}
+fn numeric(s: &str) -> bool {
+    s.len() <= 20 && !s.starts_with('0') && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+fn text(s: &str, n: usize) -> bool {
+    s.chars().count() <= n
+        && !s.contains(['<', '>', '{', '}', '&'])
+        && !s.chars().any(|c| c.is_control() && c != '\n')
+}
+#[derive(Serialize, Deserialize)]
+struct Hangar {
+    version: String,
+    revision: u64,
+    name: String,
+    clan: String,
+    at: u64,
+    tanks: Vec<V>,
+    summary: Vec<V>,
+    timing: V,
+}
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+struct RoomKey {
+    kind: String,
+    id: String,
+}
+
+impl RoomKey {
+    // Older clients send "kind-id". Keep IDs as strings, including 64-bit ones.
+    fn incoming(value: V) -> Result<Option<Self>, Code> {
+        let room: Self = match value {
+            V::String(s) if s == "hangar" => return Ok(None),
+            V::String(s) => {
+                let (kind, id) = s.split_once('-').ok_or(Code::BAD_REQUEST)?;
+                Self {
+                    kind: kind.into(),
+                    id: id.into(),
+                }
+            }
+            other => serde_json::from_value(other).map_err(|_| Code::BAD_REQUEST)?,
+        };
+        if !matches!(
+            room.kind.as_str(),
+            "special" | "train" | "fort" | "comp7" | "squad"
+        ) || !numeric(&room.id)
+        {
+            return Err(Code::BAD_REQUEST);
+        }
+        Ok(Some(room))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Member {
+    unselected: Option<bool>,
+    commander: Option<bool>,
+    group: Option<String>,
+    #[serde(rename(deserialize = "player"), skip_serializing)]
+    player: String,
+    name: String,
+    cd: Option<u64>,
+    ready: Option<bool>,
+    vehicle: Option<String>,
+    art: Option<String>,
+    level: Option<u8>,
+    #[serde(rename = "type")]
+    class: Option<String>,
+}
+
+fn roster(card: &V, owner: &str) -> Result<Vec<Member>, Code> {
+    let Some(value) = card.get("roster") else {
+        return Ok(vec![]);
+    };
+    let rows: Vec<Member> = serde_json::from_value(value.clone()).map_err(|_| Code::BAD_REQUEST)?;
+    let mut ids = HashSet::new();
+    if rows.len() > 64
+        || !rows.iter().any(|r| r.player == owner)
+        || rows.iter().any(|r| {
+            !numeric(&r.player)
+                || !ids.insert(&r.player)
+                || r.group
+                    .as_ref()
+                    .is_some_and(|g| !matches!(g.as_str(), "main" | "reserve" | "observer"))
+                || !text(&r.name, 100)
+                || r.name.is_empty()
+                || !text(r.vehicle.as_deref().unwrap_or(""), 100)
+                || !text(r.class.as_deref().unwrap_or(""), 32)
+                || r.art.as_ref().is_some_and(|s| {
+                    s.len() > 100
+                        || !s
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+                })
+        })
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    Ok(rows)
+}
+
+fn setup(card: &V) -> Result<V, Code> {
+    let Some(value) = card.get("setup") else {
+        return Ok(V::Null);
+    };
+    let Some(groups) = value.as_object() else {
+        return Err(Code::BAD_REQUEST);
+    };
+    let mut result = json!({});
+    for (key, items) in groups {
+        if !matches!(
+            key.as_str(),
+            "optDevices" | "consumables" | "shells" | "battleBoosters"
+        ) {
+            continue;
+        }
+        let items = items
+            .as_array()
+            .filter(|v| v.len() <= 6)
+            .ok_or(Code::BAD_REQUEST)?;
+        let mut clean = Vec::new();
+        for item in items {
+            let name = item["name"]
+                .as_str()
+                .filter(|n| text(n, 100))
+                .ok_or(Code::BAD_REQUEST)?;
+            let icon = item["icon"].as_str().unwrap_or("");
+            if icon.len() > 70
+                || !icon
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+            clean.push(json!({"name":name,"icon":icon,"count":item["count"].as_u64()}));
+        }
+        result[key] = V::Array(clean);
+    }
+    Ok(result)
+}
+#[derive(Deserialize, Serialize, PartialEq)]
+struct RoomRules {
+    levels: Vec<u8>,
+    slot: Vec<u32>,
+    blocked: Vec<u32>,
+}
+impl RoomRules {
+    fn read(value: &V) -> Option<Self> {
+        let r: Self = serde_json::from_value(value.clone()).ok()?;
+        (r.levels.len() <= 20
+            && r.levels.iter().all(|l| (1..=20).contains(l))
+            && r.slot.len() <= 2000
+            && r.blocked.len() <= 2000
+            && !r.slot.contains(&0)
+            && !r.blocked.contains(&0))
+        .then_some(r)
+    }
+}
+#[derive(PartialEq)]
+struct Live {
+    visit: u64,
+    unselected: bool,
+    candidate: Option<u64>,
+    rules: Option<RoomRules>,
+    excluded: bool,
+    observed: Map<String, (u64, u64)>,
+    room: Option<RoomKey>,
+    cd: u64,
+    body: String,
+    ready: Option<bool>,
+    roster: Vec<Member>,
+    setup: V,
+    at: u64,
+}
+#[derive(Default)]
+struct FinishedRoom {
+    at: u64,
+    visits: Map<String, u64>,
+}
+impl FinishedRoom {
+    fn blocks(&self, player: &str, visit: u64, at: u64) -> bool {
+        // Visit numbers are compared only within one player's client.
+        match self.visits.get(player) {
+            Some(&old) if old != 0 && visit != 0 => visit <= old,
+            _ => at.saturating_sub(self.at) < 25000,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    finished: Map<RoomKey, FinishedRoom>,
+    disk: Option<rusqlite::Connection>,
+    hangars: Map<String, Hangar>,
+    // Each player owns exactly one live slot. Leaving an old room cannot clear a new one.
+    slots: Map<String, Live>,
+    merged: Map<RoomKey, Map<String, Member>>,
+    versions: Map<String, (u64, u64)>,
+    order: u64,
+    revision: u64,
+}
+impl Store {
+    fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let conn = rusqlite::Connection::open(path)?;
+        conn.execute_batch("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS hangars(player TEXT PRIMARY KEY, at INTEGER NOT NULL, data BLOB NOT NULL);")?;
+        conn.execute(
+            "DELETE FROM hangars WHERE at<=?1",
+            [now().saturating_sub(86400000)],
+        )?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER, PRIMARY KEY(player,revision));
+            DELETE FROM sync_log WHERE player NOT IN (SELECT player FROM hangars);")?;
+        let mut store = Self::default();
+        {
+            let mut query = conn.prepare("SELECT player,data FROM hangars")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let h: Hangar = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                store.revision = store.revision.max(h.revision);
+                store.hangars.insert(row.get(0)?, h);
+            }
+        }
+        store.revision = store.revision.max(now());
+        store.disk = Some(conn);
+        Ok(store)
+    }
+    fn memberships(&self, pid: &str, h: &Hangar) -> Vec<RoomKey> {
+        let mut keys = Vec::new();
+        if let Some(key) = self.slots.get(pid).and_then(|s| s.room.as_ref()) {
+            keys.push(key.clone());
+        }
+        if !h.clan.is_empty() {
+            keys.push(RoomKey {
+                kind: "clan".into(),
+                id: h.clan.clone(),
+            });
+        }
+        keys
+    }
+    fn finish_room(&mut self, key: &RoomKey, player: &str, visit: u64, at: u64) -> bool {
+        if visit == 0
+            || !self.slots.get(player).is_some_and(|s| {
+                s.room.as_ref() == Some(key) && s.visit == visit && at.saturating_sub(s.at) < 25000
+            })
+        {
+            return false;
+        }
+        let closed = self.finished.entry(key.clone()).or_default();
+        closed.at = at;
+        self.slots.retain(|pid, s| {
+            if s.room.as_ref() != Some(key) {
+                return true;
+            }
+            closed.visits.insert(pid.clone(), s.visit);
+            false
+        });
+        self.merged.remove(key);
+        true
+    }
+
+    fn prune(&mut self, at: u64) -> bool {
+        self.finished
+            .retain(|_, r| at.saturating_sub(r.at) < 600000);
+        let old = self.slots.len();
+        self.slots.retain(|_, s| at.saturating_sub(s.at) < 25000);
+        self.versions
+            .retain(|_, (_, t)| at.saturating_sub(*t) < 600000);
+        let count = self.hangars.len();
+        self.hangars
+            .retain(|_, h| at.saturating_sub(h.at) < 86400000);
+        if old != self.slots.len() || count != self.hangars.len() {
+            self.merged = self.reports(None);
+        }
+        if count != self.hangars.len() {
+            if let Some(conn) = &self.disk {
+                let _ = conn.execute(
+                    "DELETE FROM sync_log WHERE at<=?1",
+                    [at.saturating_sub(86400000)],
+                );
+                if let Err(e) = conn.execute(
+                    "DELETE FROM hangars WHERE at<=?1",
+                    [at.saturating_sub(86400000)],
+                ) {
+                    eprintln!("SQLite expiry: {e}");
+                }
+            }
+            self.revision += 1;
+            return true;
+        }
+        old != self.slots.len()
+    }
+    // Each observer owns a separate snapshot. Only compare claims about the same
+    // participant in the same room. Repeated heartbeats do not win conflicts.
+    fn reports(&self, only: Option<&RoomKey>) -> Map<RoomKey, Map<String, Member>> {
+        let mut claims: Map<RoomKey, Map<String, Vec<(&str, &Member, (u64, u64))>>> = Map::new();
+        for (src, live) in &self.slots {
+            let Some(key) = &live.room else { continue };
+            if only.is_some_and(|k| k != key) || !self.hangars.contains_key(src) {
+                continue;
+            }
+            for row in &live.roster {
+                if self
+                    .slots
+                    .get(&row.player)
+                    .is_some_and(|s| s.room.is_some() && s.room != live.room)
+                {
+                    continue;
+                }
+                claims
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(row.player.clone())
+                    .or_default()
+                    .push((src, row, live.observed[&row.player]));
+            }
+        }
+        let mut reports = Map::new();
+        for (key, members) in claims {
+            let mut rows = Map::new();
+            for (pid, mut observations) in members {
+                observations.sort_by_key(|(src, _, stamp)| (*src == pid, stamp.0, *src));
+                let own = self
+                    .slots
+                    .get(&pid)
+                    .filter(|s| s.room.as_ref() == Some(&key));
+                let mut row = observations.last().unwrap().1.clone();
+                row.commander = observations.iter().rev().find_map(|(_, m, _)| m.commander);
+                row.group = observations
+                    .iter()
+                    .rev()
+                    .find_map(|(_, m, _)| m.group.clone());
+                let confirmed = own.filter(|s| s.cd > 0 || s.unselected);
+                let pick = if let Some(s) = confirmed {
+                    row.unselected = Some(s.unselected);
+                    (s.cd > 0).then_some(s.cd)
+                } else if matches!(key.kind.as_str(), "squad" | "comp7") {
+                    let last = observations
+                        .iter()
+                        .rev()
+                        .map(|(_, m, _)| *m)
+                        .find(|m| m.cd.unwrap_or(0) > 0 || m.unselected == Some(true));
+                    row.unselected = last.and_then(|m| m.unselected);
+                    last.and_then(|m| m.cd.filter(|v| *v > 0))
+                } else {
+                    row.cd
+                };
+                row.cd = pick;
+                observations.sort_by_key(|(src, _, stamp)| (*src == pid, stamp.1, *src));
+                row.ready = own
+                    .and_then(|s| s.ready)
+                    .or_else(|| observations.iter().rev().find_map(|(_, m, _)| m.ready));
+                let matching = || {
+                    observations
+                        .iter()
+                        .rev()
+                        .filter(|(_, m, _)| pick.is_some() && m.cd == pick)
+                };
+                row.art = matching().find_map(|(_, m, _)| m.art.clone());
+                row.vehicle = matching().find_map(|(_, m, _)| m.vehicle.clone());
+                row.level = matching().find_map(|(_, m, _)| m.level);
+                row.class = matching().find_map(|(_, m, _)| m.class.clone());
+                rows.insert(pid, row);
+            }
+            reports.insert(key, rows);
+        }
+        reports
+    }
+    fn rebuild(&mut self, key: &RoomKey) {
+        if let Some(rows) = self.reports(Some(key)).remove(key) {
+            self.merged.insert(key.clone(), rows);
+        } else {
+            self.merged.remove(key);
+        }
+    }
+    fn refresh_membership(&mut self, pid: &str, old: Option<RoomKey>) {
+        let mut keys = HashSet::new();
+        keys.extend(old);
+        for (src, s) in &self.slots {
+            if let Some(k) = &s.room
+                && (src == pid || s.roster.iter().any(|r| r.player == pid))
+            {
+                keys.insert(k.clone());
+            }
+        }
+        for k in keys {
+            self.rebuild(&k)
+        }
+    }
+    // Include direct teammates only. A guest's other rooms never expand the scope.
+    fn scope(&self, clan: &str) -> (HashSet<String>, Map<RoomKey, ()>) {
+        self.scope_for(clan, &self.merged)
+    }
+    fn scope_for(
+        &self,
+        clan: &str,
+        reports: &Map<RoomKey, Map<String, Member>>,
+    ) -> (HashSet<String>, Map<RoomKey, ()>) {
+        let mut ids: HashSet<_> = self
+            .hangars
+            .iter()
+            .filter(|(_, h)| h.clan == clan)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut rooms = Map::new();
+        for (pid, s) in &self.slots {
+            if let Some(key) = &s.room
+                && ids.contains(pid)
+            {
+                rooms.insert(key.clone(), ());
+            }
+        }
+        for (key, rows) in reports {
+            if rows.keys().any(|id| ids.contains(id)) {
+                rooms.insert(key.clone(), ());
+            }
+        }
+        for (id, s) in &self.slots {
+            if s.room.as_ref().is_some_and(|k| rooms.contains_key(k))
+                && self.hangars.contains_key(id)
+            {
+                ids.insert(id.clone());
+            }
+        }
+        for key in rooms.keys() {
+            if let Some(rows) = reports.get(key) {
+                ids.extend(
+                    rows.keys()
+                        .filter(|id| self.hangars.contains_key(*id))
+                        .cloned(),
+                );
+            }
+        }
+        (ids, rooms)
+    }
+    fn presence(&self, clan: Option<&str>) -> V {
+        let reports = &self.merged;
+        let scope = clan.map(|tag| self.scope_for(tag, reports));
+        let mut players = Map::new();
+        let mut rooms: Map<RoomKey, Vec<String>> = Map::new();
+
+        for (pid, h) in &self.hangars {
+            if scope.as_ref().is_some_and(|(ids, _)| !ids.contains(pid)) {
+                continue;
+            }
+            let id = public_id(pid);
+            for key in self.memberships(pid, h) {
+                if key.kind == "clan" {
+                    if clan.is_some_and(|tag| tag != key.id) {
+                        continue;
+                    }
+                } else if scope
+                    .as_ref()
+                    .is_some_and(|(_, rooms)| !rooms.contains_key(&key))
+                {
+                    continue;
+                }
+                rooms.entry(key).or_default().push(id.clone());
+            }
+            if let Some(s) = self.slots.get(pid) {
+                if scope.as_ref().is_some_and(|(_, rooms)| {
+                    s.room.as_ref().is_none_or(|k| !rooms.contains_key(k))
+                        && clan != Some(h.clan.as_str())
+                }) {
+                    continue;
+                }
+                let seen = s.room.as_ref().and_then(|k| reports.get(k)?.get(pid));
+                let fallback = !s.unselected
+                    && s.cd == 0
+                    && s.room
+                        .as_ref()
+                        .is_some_and(|k| matches!(k.kind.as_str(), "squad" | "comp7"));
+                let cd = if fallback {
+                    seen.and_then(|m| m.cd).unwrap_or(0)
+                } else {
+                    s.cd
+                };
+                players.insert(
+                    id,
+                    json!({"at":s.at,"cd":cd,"room":s.room,"ready":s.ready.or_else(||seen.and_then(|m|m.ready)),
+                           "setup":if cd==0 || fallback {&V::Null} else {&s.setup},"rules":s.rules,"excluded":s.excluded,
+                           "unselected":s.unselected || seen.is_some_and(|m|m.unselected==Some(true) && cd==0),"candidate":s.candidate.filter(|_|cd==0 && !s.unselected),"indirect":fallback && cd>0}),
+                );
+            }
+        }
+        let rooms = rooms
+            .into_iter()
+            .map(|(key, mut members)| {
+                let mut visible = Map::new();
+                if let Some(report) = reports.get(&key) {
+                    for row in report.values() {
+                        let id = public_id(&row.player);
+                        if !members.contains(&id) {
+                            members.push(id.clone())
+                        }
+                        visible.insert(id, row);
+                    }
+                }
+                json!({"kind":key.kind,"id":key.id,"members":members,"roster":visible})
+            })
+            .collect::<Vec<_>>();
+        let mut ids = scope
+            .map(|(ids, _)| ids.iter().map(|id| public_id(id)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        ids.sort();
+        json!({"revision":self.revision,"rooms":rooms,"players":players,"ids":ids,"now":now()})
+    }
+}
+struct App {
+    db: Mutex<Store>,
+    updates: watch::Sender<u64>,
+    key: String,
+    art: art::Catalog,
+}
+type Shared = Arc<App>;
+type Reply = Result<Json<V>, Code>;
+impl App {
+    fn signal(&self) {
+        self.updates.send_modify(|n| *n += 1)
+    }
+    fn authorize(&self, h: &HeaderMap) -> Result<(), Code> {
+        if self.key.is_empty() {
+            return Err(Code::FORBIDDEN);
+        }
+        let token = h
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if Sha256::digest(token) != Sha256::digest(&self.key) {
+            return Err(Code::UNAUTHORIZED);
+        }
+        Ok(())
+    }
+}
+fn delta(old: &V, new: &V) -> V {
+    let mut patch = json!({"delta":true,"now":new["now"],"revision":new["revision"]});
+    if new["ids"] != old["ids"] {
+        patch["ids"] = new["ids"].clone()
+    }
+    if new["rooms"] != old["rooms"] {
+        let before = old["rooms"].as_array().unwrap();
+        let after = new["rooms"].as_array().unwrap();
+        let mut edits = Vec::new();
+        if before.len() != after.len()
+            || before.iter().zip(after).any(|(a, b)| {
+                a["kind"] != b["kind"]
+                    || a["id"] != b["id"]
+                    || a["members"] != b["members"]
+                    || a["roster"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .ne(b["roster"].as_object().unwrap().keys())
+            })
+        {
+            patch["rooms"] = new["rooms"].clone()
+        } else {
+            for (i, (a, b)) in before.iter().zip(after).enumerate() {
+                for (id, m) in b["roster"].as_object().unwrap() {
+                    if a["roster"][id] != *m {
+                        edits.push(json!([i, id, m]));
+                    }
+                }
+            }
+            patch["rosterEdits"] = V::Array(edits);
+        }
+    }
+    let mut players = serde_json::Map::new();
+    if let Some(rows) = new["players"].as_object() {
+        for (pid, v) in rows {
+            if old["players"][pid] != *v {
+                let prior = &old["players"][pid];
+                if let Some(fields) = v.as_object()
+                    && prior.is_object()
+                {
+                    let changed = fields
+                        .iter()
+                        .filter(|(k, f)| prior[*k] != **f)
+                        .map(|(k, f)| (k.clone(), f.clone()))
+                        .collect();
+                    players.insert(pid.clone(), V::Object(changed));
+                } else {
+                    players.insert(pid.clone(), v.clone());
+                }
+            }
+        }
+    }
+    if let Some(rows) = old["players"].as_object() {
+        for pid in rows.keys() {
+            if new["players"][pid].is_null() {
+                players.insert(pid.clone(), V::Null);
+            }
+        }
+    }
+    patch["players"] = V::Object(players);
+    patch
+}
+async fn events(
+    State(app): State<Shared>,
+    Query(q): Query<Map<String, String>>,
+) -> impl IntoResponse {
+    let mut rx = app.updates.subscribe();
+    Sse::new(async_stream::stream! {
+        let incremental=q.get("delta").is_some_and(|s|s=="1");
+        let mut last=V::Null;
+        loop{
+            rx.borrow_and_update();
+            let data=app.db.lock().unwrap().presence(q.get("clan").map(String::as_str));
+            let payload=if incremental && !last.is_null(){delta(&last,&data).to_string()}else{data.to_string()};
+            if incremental {last=data;}
+            yield Ok::<_,Infallible>(Event::default().data(payload));
+            if matches!(tokio::time::timeout(Duration::from_secs(10),rx.changed()).await,Ok(Err(_))){break}
+        }
+    })
+    .keep_alive(KeepAlive::new().interval(Duration::from_secs(12)))
+}
+async fn clans(State(app): State<Shared>) -> Json<V> {
+    let db = app.db.lock().unwrap();
+    let mut counts = Map::new();
+    for h in db.hangars.values() {
+        *counts.entry(&h.clan).or_insert(0) += 1
+    }
+    Json(V::Array(
+        counts
+            .into_iter()
+            .map(|(tag, count)| json!({"tag":tag,"count":count}))
+            .collect(),
+    ))
+}
+async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -> Reply {
+    let db = app.db.lock().unwrap();
+    let clan = q.get("clan");
+    let scope = clan
+        .filter(|_| q.get("teams").is_some_and(|s| s == "1"))
+        .map(|tag| db.scope(tag));
+    if clan.is_none() && q.get("all").map(String::as_str) != Some("1") {
+        return Err(Code::BAD_REQUEST);
+    }
+    let since = q
+        .get("since")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v <= db.revision);
+    let mut ids = Vec::new();
+    let mut players = Vec::new();
+    for (pid, h) in &db.hangars {
+        if scope.as_ref().map_or_else(
+            || clan.is_some_and(|c| c != &h.clan),
+            |(ids, _)| !ids.contains(pid),
+        ) || q.get("name").is_some_and(|n| n != &h.name)
+        {
+            continue;
+        }
+        ids.push(public_id(pid));
+        if since.is_some_and(|v| h.revision <= v) {
+            continue;
+        }
+        let cd = db.slots.get(pid).map(|s| s.cd);
+        let rooms = db
+            .memberships(pid, h)
+            .into_iter()
+            .filter(|key| {
+                scope.as_ref().is_none_or(|(_, rooms)| {
+                    if key.kind == "clan" {
+                        clan == Some(&key.id)
+                    } else {
+                        rooms.contains_key(key)
+                    }
+                })
+            })
+            .map(|key| json!({"id":key.id,"kind":key.kind,"cd":cd}))
+            .collect::<Vec<_>>();
+        let tanks = if q.contains_key("name") {
+            &h.tanks
+        } else {
+            &h.summary
+        };
+        players.push(json!({"id":public_id(pid),"name":h.name,"clan":h.clan,"at":h.at,"tanks":tanks,"rooms":rooms,"timing":h.timing,"version":h.version}))
+    }
+    Ok(Json(
+        json!({"players":players,"ids":ids,"revision":db.revision,"now":now()}),
+    ))
+}
+async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Reply {
+    let db = app.db.lock().unwrap();
+    let pid = db
+        .hangars
+        .keys()
+        .find(|k| public_id(k) == id)
+        .ok_or(Code::NOT_FOUND)?;
+    let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let mut stmt=conn.prepare("SELECT at,vehicles,skipped FROM sync_log WHERE player=?1 AND at>=?2 ORDER BY revision DESC LIMIT 12").map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
+    let rows=stmt.query_map(rusqlite::params![pid,now().saturating_sub(86400000)],|row|Ok(json!({"at":row.get::<_,u64>(0)?,"count":row.get::<_,u64>(1)?,"skipped":row.get::<_,u64>(2)?}))).map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(V::Array(rows.filter_map(Result::ok).collect())))
+}
+async fn detail(State(app): State<Shared>, Path((id, cd)): Path<(String, u64)>) -> Reply {
+    let db = app.db.lock().unwrap();
+    let (pid, h) = db
+        .hangars
+        .iter()
+        .find(|(k, _)| public_id(k) == id)
+        .ok_or(Code::NOT_FOUND)?;
+    let mut tank = h
+        .tanks
+        .iter()
+        .find(|t| t["cd"] == cd)
+        .cloned()
+        .ok_or(Code::NOT_FOUND)?;
+    if let Some(live) = db.slots.get(pid)
+        && live.cd == cd
+        && live.at >= h.at
+        && !live.body.is_empty()
+    {
+        tank["body"] = json!(live.body);
+        if live.setup.is_object() {
+            if !tank["details"].is_object() {
+                tank["details"] = json!({})
+            }
+            tank["details"]["loadout"] = live.setup.clone();
+        }
+    }
+    Ok(Json(tank))
+}
+#[derive(Deserialize)]
+struct Upload {
+    #[serde(default)]
+    base: Option<u64>,
+    #[serde(default)]
+    removed: Vec<u64>,
+    #[serde(default)]
+    version: String,
+    player: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    clan: String,
+    tanks: V,
+    #[serde(default)]
+    timing: V,
+}
+fn valid(t: &V) -> bool {
+    t["cd"].as_u64().is_some_and(|n| n > 0)
+        && t["level"].as_u64().is_some_and(|n| (1..=20).contains(&n))
+        && t["elite"].is_boolean()
+        && (t["progress"].is_null() || t["progress"].as_u64().is_some_and(|n| n <= 100))
+        && t["name"]
+            .as_str()
+            .is_some_and(|n| text(n, 100) && !n.trim().is_empty())
+        && t["type"].as_str().is_some_and(|n| text(n, 30))
+        && t["body"].as_str().is_some_and(|n| text(n, 2400))
+        && t["crew"].as_str().is_some_and(|s| {
+            s.split_once('/')
+                .is_some_and(|(a, b)| a.parse::<u8>().is_ok() && b.parse::<u8>().is_ok())
+        })
+        && matches!(
+            t["state"].as_str(),
+            Some("ready" | "crew" | "repair" | "busy" | "locked" | "unknown")
+        )
+}
+async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::Bytes) -> Reply {
+    app.authorize(&headers)?;
+    let Upload {
+        base,
+        removed,
+        version,
+        player,
+        name,
+        clan,
+        tanks,
+        timing,
+    } = serde_json::from_slice(&bytes).map_err(|_| Code::BAD_REQUEST)?;
+    if !numeric(&player) || !text(&version, 20) {
+        return Err(Code::BAD_REQUEST);
+    }
+    if tanks.is_null() {
+        if base.is_some() {
+            return Err(Code::BAD_REQUEST);
+        }
+        let mut db = app.db.lock().unwrap();
+        if let Some(conn) = &db.disk {
+            conn.execute("DELETE FROM sync_log WHERE player=?1", [&player])
+                .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            conn.execute("DELETE FROM hangars WHERE player=?1", [&player])
+                .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        }
+        db.hangars.remove(&player);
+        db.slots.remove(&player);
+        db.merged = db.reports(None);
+        db.revision += 1;
+        app.signal();
+        return Ok(Json(json!({})));
+    }
+    let V::Array(mut tanks) = tanks else {
+        return Err(Code::BAD_REQUEST);
+    };
+    if let Some(expected) = base {
+        let db = app.db.lock().unwrap();
+        let old = db
+            .hangars
+            .get(&player)
+            .filter(|h| h.revision == expected)
+            .ok_or(Code::CONFLICT)?;
+        let mut replaced: HashSet<u64> = removed.into_iter().collect();
+        replaced.extend(tanks.iter().filter_map(|t| t["cd"].as_u64()));
+        tanks.extend(
+            old.tanks
+                .iter()
+                .filter(|t| !replaced.contains(&t["cd"].as_u64().unwrap()))
+                .cloned(),
+        );
+    }
+    if base.is_some() {
+        tanks.sort_by_key(|t| t["cd"].as_u64());
+    }
+    if !text(&name, 64) || name.trim().is_empty() || !text(&clan, 32) || tanks.len() > 2000 {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut seen = HashSet::new();
+    let mut summary = Vec::new();
+    for t in &mut tanks {
+        if !valid(t) || !seen.insert(t["cd"].as_u64().unwrap()) {
+            return Err(Code::BAD_REQUEST);
+        }
+        let code = t["art"].as_str().unwrap_or("");
+        if code.len() > 100
+            || !code
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        {
+            t["art"] = json!("")
+        }
+        t.as_object_mut().unwrap().retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "cd" | "name"
+                    | "level"
+                    | "type"
+                    | "crew"
+                    | "art"
+                    | "progress"
+                    | "elite"
+                    | "state"
+                    | "body"
+                    | "details"
+                    | "schema"
+            )
+        });
+        summary.push(V::Object(
+            t.as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, _)| k.as_str() != "body" && k.as_str() != "details")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ));
+    }
+    let count = tanks.len();
+    let timing = json!({"start":timing["start"].as_u64(),"finish":timing["finish"].as_u64(),"skipped":timing["skipped"].as_u64()});
+    let mut db = app.db.lock().unwrap();
+    if db.hangars.len() >= 500 && !db.hangars.contains_key(&player) {
+        return Err(Code::TOO_MANY_REQUESTS);
+    }
+    if base.is_some_and(|r| !db.hangars.get(&player).is_some_and(|h| h.revision == r)) {
+        return Err(Code::CONFLICT);
+    }
+    let revision = db.revision + 1;
+    let h = Hangar {
+        version,
+        revision,
+        name,
+        clan,
+        at: now(),
+        tanks,
+        summary,
+        timing,
+    };
+    if let Some(conn) = &db.disk {
+        let data = serde_json::to_vec(&h).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        if data.len() > 32 * 1024 * 1024 {
+            return Err(Code::PAYLOAD_TOO_LARGE);
+        }
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        tx.execute(
+            "INSERT INTO sync_log VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                player,
+                revision,
+                h.at,
+                count,
+                h.timing["skipped"].as_u64().unwrap_or(0)
+            ],
+        )
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        tx.execute("DELETE FROM sync_log WHERE player=?1 AND (at<?2 OR revision NOT IN (SELECT revision FROM sync_log WHERE player=?1 ORDER BY revision DESC LIMIT 12))",rusqlite::params![player,h.at.saturating_sub(86400000)]).map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO hangars(player,at,data) VALUES (?1,?2,?3)",
+            rusqlite::params![player, h.at, data],
+        )
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        tx.commit().map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    }
+    db.revision = revision;
+    if db.hangars.insert(player.clone(), h).is_none() {
+        db.refresh_membership(&player, None);
+    }
+    app.signal();
+    Ok(Json(json!({"count":count,"base":revision})))
+}
+
+#[derive(Deserialize)]
+struct Change {
+    #[serde(default)]
+    visit: u64,
+    #[serde(default)]
+    battle: bool,
+    room: V,
+    player: String,
+    card: V,
+    #[serde(default)]
+    seq: u64,
+}
+async fn sync(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::Bytes) -> Reply {
+    app.authorize(&headers)?;
+    if bytes.len() > 65536 {
+        return Err(Code::PAYLOAD_TOO_LARGE);
+    }
+    let Change {
+        visit,
+        battle,
+        room,
+        player,
+        card,
+        seq,
+    } = serde_json::from_slice(&bytes).map_err(|_| Code::BAD_REQUEST)?;
+    let room = RoomKey::incoming(room)?;
+    if !numeric(&player) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let mut db = app.db.lock().unwrap();
+    let at = now();
+    if seq != 0 && db.versions.get(&player).is_some_and(|(v, _)| seq <= *v) {
+        return Err(Code::CONFLICT);
+    }
+    if battle {
+        let key = room.as_ref().ok_or(Code::BAD_REQUEST)?;
+        if !card.is_null() || visit == 0 || seq == 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+        let closed = db.finish_room(key, &player, visit, at);
+        if closed {
+            db.versions.insert(player, (seq, at));
+            app.signal();
+        }
+        return Ok(Json(json!({"closed":closed})));
+    }
+    if let Some(key) = &room
+        && db
+            .finished
+            .get(key)
+            .is_some_and(|r| r.blocks(&player, visit, at))
+    {
+        // A delayed heartbeat or leave cannot recreate or remove a later room.
+        return Ok(Json(json!({})));
+    }
+    let old_room = db.slots.get(&player).and_then(|s| s.room.clone());
+    let changed = if card.is_null() {
+        if db
+            .slots
+            .get(&player)
+            .is_some_and(|v| v.room == room && (visit == 0 || v.visit == visit))
+        {
+            db.slots.remove(&player);
+            true
+        } else {
+            false
+        }
+    } else {
+        let cd = card["cd"]
+            .as_u64()
+            .filter(|v| *v > 0 || room.is_some())
+            .ok_or(Code::BAD_REQUEST)?;
+        let body = card["body"]
+            .as_str()
+            .filter(|v| text(v, 2400) && !v.is_empty())
+            .ok_or(Code::BAD_REQUEST)?;
+        if db.slots.len() >= 2000 && !db.slots.contains_key(&player) {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        if room.is_some()
+            && db
+                .slots
+                .iter()
+                .filter(|(k, s)| *k != &player && s.room == room)
+                .count()
+                >= 64
+        {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        let ready = if room.is_some() {
+            card["ready"].as_bool()
+        } else {
+            None
+        };
+        let rules = room.as_ref().and_then(|_| RoomRules::read(&card["rules"]));
+        let mut entry = Live {
+            visit,
+            unselected: cd == 0 && card["unselected"] == true,
+            candidate: card["candidate"].as_u64().filter(|v| {
+                *v > 0
+                    && cd == 0
+                    && room
+                        .as_ref()
+                        .is_some_and(|k| matches!(k.kind.as_str(), "comp7" | "squad"))
+            }),
+            excluded: rules.is_some() && cd != 0 && card["excluded"] == true,
+            rules,
+            observed: Map::new(),
+            room: room.clone(),
+            cd,
+            body: body.to_string(),
+            at,
+            ready,
+            setup: setup(&card)?,
+            roster: roster(&card, &player)?,
+        };
+        db.order += 1;
+        let previous = db.slots.get(&player).filter(|old| old.room == entry.room);
+        for row in &entry.roster {
+            let mut stamp = (db.order, db.order);
+            if let Some(old) = previous
+                && let Some(m) = old.roster.iter().find(|m| m.player == row.player)
+            {
+                let last = old.observed[&row.player];
+                if m.cd == row.cd && m.unselected == row.unselected {
+                    stamp.0 = last.0
+                }
+                if m.ready == row.ready {
+                    stamp.1 = last.1
+                }
+            }
+            entry.observed.insert(row.player.clone(), stamp);
+        }
+        let changed = db.slots.get_mut(&player).is_none_or(|old| {
+            old.at = at;
+            *old != entry
+        });
+        db.slots.insert(player.clone(), entry);
+        changed
+    };
+    if changed {
+        if old_room != room || card.is_null() {
+            db.refresh_membership(&player, old_room)
+        } else if let Some(key) = &room {
+            db.rebuild(key)
+        }
+    }
+    let missing = card["checkHangar"] == true && !db.hangars.contains_key(&player);
+    if seq != 0 {
+        db.versions.insert(player, (seq, at));
+    }
+    if changed {
+        app.signal()
+    }
+    let mut out = serde_json::Map::new();
+    if missing {
+        out.insert("_needHangar".into(), json!(true));
+    }
+    if room.is_some() && !card.is_null() {
+        for (pid, s) in &db.slots {
+            if s.room == room {
+                out.insert(
+                    pid.clone(),
+                    json!({"cd":s.cd,"body":s.body,"ready":s.ready,"setup":s.setup,"excluded":s.excluded,"age":at.saturating_sub(s.at)}),
+                );
+            }
+        }
+    }
+    // Send inferred model IDs only for peers already in this client's roster.
+    // Never attach an old setup or body to a different vehicle.
+    if let Some(key) = &room
+        && matches!(key.kind.as_str(), "comp7" | "squad")
+        && !card.is_null()
+        && let Some(local) = card["roster"].as_array()
+        && let Some(rows) = db.merged.get(key)
+    {
+        for member in local {
+            let Some(pid) = member["player"].as_str() else {
+                continue;
+            };
+            if out.get(pid).and_then(|v| v["cd"].as_u64()).unwrap_or(0) > 0 {
+                continue;
+            }
+            let Some(row) = rows.get(pid) else { continue };
+            let Some(cd) = row.cd.filter(|v| *v > 0) else {
+                continue;
+            };
+            let observed = db
+                .slots
+                .values()
+                .filter(|s| {
+                    s.room == room && s.roster.iter().any(|m| m.player == pid && m.cd == Some(cd))
+                })
+                .map(|s| s.at)
+                .max()
+                .unwrap_or(at);
+            out.insert(pid.into(),json!({"cd":cd,"body":"Комплектация не передана","ready":row.ready,"age":at.saturating_sub(observed)}));
+        }
+    }
+    Ok(Json(V::Object(out)))
+}
+fn main() {
+    let port = std::env::var("CLAN_PORT")
+        .unwrap_or_else(|_| "8787".into())
+        .parse::<u16>()
+        .expect("Invalid CLAN_PORT");
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        use std::io::{BufRead, BufReader, Write};
+        let timeout = Duration::from_secs(2);
+        let mut connection =
+            std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), timeout)
+                .expect("Server not listening");
+        connection.set_read_timeout(Some(timeout)).unwrap();
+        connection
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut status = String::new();
+        BufReader::new(connection).read_line(&mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 200 "));
+        return;
+    }
+    serve(port);
+}
+
+#[tokio::main]
+async fn serve(port: u16) {
+    let key = std::env::var("CLAN_KEY")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            let path = std::env::var("CLAN_CONFIG")
+                .unwrap_or_else(|_| "C:/Games/Tanki/mods/configs/clan_cards.json".into());
+            let config = std::fs::read_to_string(path).unwrap_or_default();
+            let data = serde_json::from_str::<V>(config.trim_start_matches('\u{feff}'))
+                .unwrap_or_default();
+            if data["url"] == "http://127.0.0.1:8787/v1/sync" {
+                data["key"].as_str().unwrap_or("").to_string()
+            } else {
+                String::new()
+            }
+        });
+    assert!(
+        key.is_empty()
+            || ((32..=100).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)))
+    );
+    let path = std::env::var("CLAN_DB").unwrap_or_else(|_| {
+        if std::env::var("CLAN_PORT").as_deref() == Ok("0") {
+            return ":memory:".to_owned();
+        }
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into()),
+        )
+        .join("ClanCards");
+        std::fs::create_dir_all(&dir).expect("Cannot create ClanCards directory");
+        dir.join("hangars.sqlite3").to_string_lossy().into_owned()
+    });
+    let app = Arc::new(App {
+        key,
+        db: Mutex::new(Store::open(&path).expect("Cannot open Clan Cards SQLite database")),
+        updates: watch::channel(0).0,
+        art: art::catalog(),
+    });
+    let cleaner = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if cleaner.db.lock().unwrap().prune(now()) {
+                cleaner.signal()
+            }
+        }
+    });
+    let web = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/clans", get(clans))
+        .route("/v1/hangars", get(list).post(upload))
+        .route("/v1/sync", post(sync))
+        .route("/v2/events", get(events))
+        .route("/v2/history/{id}", get(history))
+        .route("/v2/tank/{id}/{cd}", get(detail))
+        .route("/art/{size}/{file}", get(art::image))
+        .route_service("/demo", ServeFile::new("web/index.html"))
+        .fallback_service(ServeDir::new("web"))
+        .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
+        .with_state(app);
+    let bind = std::env::var("CLAN_BIND")
+        .unwrap_or_else(|_| "127.0.0.1".into())
+        .parse::<std::net::IpAddr>()
+        .expect("Invalid CLAN_BIND");
+    let listener = tokio::net::TcpListener::bind((bind, port))
+        .await
+        .expect("Cannot bind server port");
+    println!("Clan Cards http://{}/", listener.local_addr().unwrap());
+    axum::serve(listener, web).await.unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn expiration() {
+        let mut db = Store::default();
+        db.slots.insert(
+            "1".into(),
+            Live {
+                visit: 0,
+                candidate: None,
+                unselected: false,
+                rules: None,
+                excluded: false,
+                observed: Map::new(),
+                room: RoomKey::incoming(json!("train-1")).unwrap(),
+                ready: None,
+                setup: V::Null,
+                roster: vec![],
+                cd: 3,
+                body: "test".into(),
+                at: 500,
+            },
+        );
+        assert!(!db.prune(25499));
+        assert!(db.prune(25500));
+        assert!(db.slots.is_empty());
+    }
+}

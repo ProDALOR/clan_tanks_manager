@@ -1,0 +1,1340 @@
+# -*- coding: utf-8 -*-
+import json
+import re
+import time
+import traceback
+
+CONFIG = 'mods/configs/clan_cards.json'
+_hooks = []
+_active = None
+_config = None
+_exporting = False
+_timer = None
+_base = None
+_publishing = False
+_room_timer = None
+
+
+
+def notice(message):
+    try:
+        from gui import SystemMessages
+        SystemMessages.pushMessage(message.encode('utf8'))
+    except ImportError:
+        pass
+    except Exception:
+        traceback.print_exc()
+
+
+_started = 0
+_skipped = 0
+_sequence = 0
+_selection_timer = None
+_last_selection = None
+_last_sent = 0
+_running = False
+_epoch = 0
+_space = None
+_start_timer = _batch_timer = None
+_events = []
+_metrics = {}
+_last_upload = None
+VERSION = '0.6.3'
+_export_due = {}
+_room_signal = None
+_visit = 0
+
+
+def allowed():
+    if not _running:
+        return False
+    import BigWorld
+    player = BigWorld.player()
+    return player is not None and getattr(player, 'arena', None) is None
+
+
+def measured(fn):
+    def run(*args, **kwargs):
+        start = time.clock()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            ms = (time.clock() - start) * 1000
+            now = time.time()
+            since, count, total, peak = _metrics.get(fn.__name__, (now, 0, 0, 0))
+            count, total, peak = count + 1, total + ms, max(peak, ms)
+            if now - since >= 60 or fn.__name__ in ('activate', 'send_hangar'):
+                print '[Clan Cards] %s n=%d avg=%.2f ms max=%.2f ms' % (fn.__name__, count, total/count, peak)
+                _metrics.pop(fn.__name__, None)
+            else:
+                _metrics[fn.__name__] = since, count, total, peak
+    return run
+
+
+def next_sequence():
+    global _sequence
+    _sequence = max(_sequence + 1, long(time.time() * 1000000))
+    return _sequence
+
+
+def progress(value, result=None):
+    global _exporting
+    if result:
+        _exporting = False
+        elapsed = max(0, time.time() - _started)
+        notice(u'%s • %s • %.1f с • пропущено %d' %
+               (time.strftime('%H:%M:%S'), result, elapsed, _skipped))
+
+
+def fields(obj, keys):
+    """Only public game properties from our schema, never an object graph."""
+    result = {}
+    for key in keys.split():
+        try:
+            value = getattr(obj, key)
+            if isinstance(value, basestring):
+                result[key] = clean(value)
+            elif isinstance(value, (int, long, bool)):
+                result[key] = value
+            elif isinstance(value, float) and abs(value) < 1e30:
+                result[key] = round(value, 4)
+        except Exception:
+            pass
+    return result
+
+
+def item_info(item):
+    if item is None:
+        return None
+    data = fields(item, 'intCD userName level itemTypeName count defaultCount isPremium isBuiltIn isTrophy isUpgraded')
+    data['name'] = data.pop('userName', u'')
+    props = ('kind', 'iconName', 'icon') if data.get('itemTypeName') == 'shell' else ('iconName', 'icon')
+    for prop in props:
+        try:
+            icon = clean(getattr(item, prop)).split('/')[-1].split('.')[0]
+            if icon != 'None' and re.match(r'^[a-zA-Z0-9_-]{1,70}$', icon):
+                data['icon'] = icon
+                break
+        except Exception:
+            continue
+    return data
+
+
+def loadout_info(group):
+    try:
+        items = group.getItems(True) if hasattr(group, 'getItems') else list(group)
+        return [item_info(item) for item in items if item is not None]
+    except Exception:
+        return []
+
+
+GROUPS = (('optDevices', u'Оборудование'), ('consumables', u'Снаряжение'),
+          ('shells', u'Боекомплект'), ('battleBoosters', u'Инструкция'))
+
+
+def compact_setup(vehicle):
+    setup = {}
+    for key, _ in GROUPS:
+        try:
+            items = loadout_info(getattr(vehicle, key).installed)
+            setup[key] = [dict(name=i['name'][:60], icon=i.get('icon', ''),
+                               count=i.get('count') if key == 'shells' else None)
+                          for i in items[:6] if i and i['name']]
+        except Exception:
+            pass
+    return setup
+
+
+GOLD = '#FFBA55'
+MUTED = '#B1BAC7'
+BRIGHT = '#F3F5F8'
+READY = '#79E2AC'
+WAITING = '#FFB36B'
+LEVELS = ('', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII')
+CLASSES = {'heavyTank': u'Тяжёлый', 'mediumTank': u'Средний', 'lightTank': u'Лёгкий',
+           'AT-SPG': u'ПТ-САУ', 'SPG': u'САУ'}
+
+
+def font(text, color, size=14):
+    return u'<font color="%s" size="%d">%s</font>' % (color, size, clean(text))
+
+
+def game_image(folder, code, width, height):
+    if not isinstance(code, basestring) or not re.match(r'^[A-Za-z0-9_-]{1,100}\Z', code):
+        return u''
+    return u'<img src="img://gui/maps/%s/%s.png" width="%d" height="%d"/>' % (folder, code, width, height)
+
+
+def quick_header(name, ready, age):
+    state, color = ((u'Готов', READY) if ready is True else
+                    (u'Не готов', WAITING) if ready is False else (u'Нет данных', MUTED))
+    parts = [font(name, BRIGHT, 19), font(u'● ' + state, color, 15)]
+    if age is not None:
+        parts.append(font(u'%d с назад' % age, MUTED, 12))
+    return u'    '.join(parts)
+
+
+def quick_text(card, model=None):
+    # Only use local game paths and markup. Other clients supply plain text.
+    model = model or {}
+    body = card.get('body', u'').splitlines()
+    setup = card.get('setup')
+    lines = []
+    image = game_image('shop/vehicles/180x135', model.get('art'), 120, 90)
+    if model.get('vehicle'):
+        level = model.get('level', 0)
+        tier = LEVELS[level] if 0 < level < len(LEVELS) else u''
+        info = u' · '.join(x for x in (tier, CLASSES.get(model.get('type'))) if x)
+        title = font(model['vehicle'], BRIGHT, 19) + u'   ' + font(info, GOLD, 15)
+        lines.append((image + u'   ' if image else u'') + title)
+    elif body and card.get('cd', 1):
+        lines.append(font(body[0].split(u'  •  в ')[0], BRIGHT, 17))
+    if not isinstance(setup, dict) or not setup:
+        if body and (not card.get('cd', 1) or len(body) == 1 and model.get('vehicle')):
+            lines.append(font(body[0], MUTED))
+        lines.extend(font(line, MUTED) for line in body[1:12])
+        return u'\n'.join(lines)
+    for line in body:
+        crew = re.match(ur'^Экипаж (\d+)/(\d+)', line)
+        if crew:
+            lines.append(font(crew.group(), READY if crew.group(1) == crew.group(2) else WAITING))
+            break
+    for key, title in GROUPS:
+        items = setup.get(key)
+        if not isinstance(items, list) or not items:
+            lines.append(font(title.upper(), GOLD, 12) + u'    ' + font(u'Нет данных' if items is None else u'Пусто', MUTED, 13))
+            continue
+        labels, icons = [], []
+        for item in items[:6]:
+            if not isinstance(item, dict):
+                continue
+            folder = 'icons/shell/big' if key == 'shells' else 'icons/artefact'
+            icon = game_image(folder, item.get('icon'), 42, 42)
+            label = clean(item.get('name', ''))
+            if key == 'shells' and isinstance(item.get('count'), (int, long)):
+                count = u'×%d' % item['count']
+                if icon:
+                    icon += font(count, GOLD, 15)
+                else:
+                    label += u' ' + count
+            if icon:
+                icons.append(icon)
+            labels.append(label)
+        lines.append(font(title.upper(), GOLD, 12) + u'     ' + u'    '.join(icons))
+        lines.append(font(u'  ·  ', MUTED).join(font(label, BRIGHT, 13) for label in labels))
+    return u'\n'.join(lines)
+
+
+def vehicle_stats(cd):
+    from helpers import dependency
+    from skeletons.gui.shared import IItemsCache
+    dossier = dependency.instance(IItemsCache).items.getVehicleDossier(cd)
+    modes = {}
+    groups = [('Random', {}), ('Clan', {}), ('FortBattles', {}), ('FortSorties', {}), ('Ranked', {})]
+    try:
+        from skeletons.gui.game_control import IComp7Controller
+        seasons = dependency.instance(IComp7Controller).getStatsSeasonsKeys()
+    except Exception:
+        seasons = ('1', '2', '3', '4')  # ProfileTechniquePage in 1.47
+    groups.extend(('Comp7', dict(season=s)) for s in seasons if s)
+    for mode, params in groups:
+        try:
+            block = getattr(dossier, 'get' + mode + 'Stats')(**params)
+            count = block.getBattlesCount()
+            if not count:
+                continue
+            row = dict(battles=int(count))
+            for key in ('WinsCount', 'SurvivedBattlesCount', 'AvgDamage', 'AvgXP',
+                        'AvgFrags', 'AvgDamageReceived', 'AvgEnemiesSpotted'):
+                try:
+                    value = getattr(block, 'get' + key)()
+                    if isinstance(value, (int, long, float)):
+                        row[key] = round(value, 2)
+                except Exception:
+                    pass
+            key = 'Comp7_' + str(params['season']) if params else mode
+            modes[key] = row
+        except Exception:
+            continue
+    return modes
+
+
+def expanded(v):
+    data = fields(v, 'xp dailyXPFactor health repairCost ammoMaxSize ammoMinSize nationID role typeUserName shortUserName chassisType '
+                  'isPremium isElite isFullyElite isSpecial isCollectible isEvent isUnique isRented rentalIsOver '
+                  'isInBattle isInPrebattle isInUnit isDisabled isLocked isBroken isAlive isCrewFull isAmmoFull '
+                  'isPostProgressionActive isPostProgressionExists isRoleSlotActive isSetupSwitchActive '
+                  'isAutoRepair isAutoEquip isAutoLoad isAutoLoadFull isAutoEquipFull isXPToTman')
+    data['roleName'] = data.get('role')
+    try:
+        data['stats'] = vehicle_stats(v.intCD)
+    except Exception:
+        pass
+    data['modules'], data['loadout'], data['presets'] = {}, {}, {}
+    for key in ('chassis', 'turret', 'gun', 'engine', 'radio', 'fuelTank'):
+        try:
+            data['modules'][key] = item_info(getattr(v, key))
+        except Exception:
+            pass
+    for key in ('optDevices', 'consumables', 'shells', 'battleBoosters', 'battleAbilities'):
+        try:
+            group = getattr(v, key)
+            data['loadout'][key] = loadout_info(group.installed)
+            layouts = group.setupLayouts
+            data['presets'][key] = dict(active=layouts.layoutIndex,
+                variants={str(i): loadout_info(items) for i, items in layouts.setups.iteritems()})
+        except Exception:
+            pass
+    data['crew'] = []
+    for slot, member in v.crew:
+        row = dict(slot=slot, filled=member is not None)
+        if member is not None:
+            row.update(fields(member, 'role roleUserName roleLevel realRoleLevel efficiencyRoleLevel rankUserName '
+                              'isInNativeTank isUntrained earnedSkillsCount chosenFreeSkillsCount newSkillCount'))
+            row['skills'] = [fields(s, 'name userName level isActive isFree') for s in member.skills]
+        data['crew'].append(row)
+    try:
+        data['maxHealth'] = int(v.descriptor.maxHealth)
+    except Exception:
+        pass
+    try:
+        data['research'] = dict(zip(('unlocked', 'remaining', 'total'),
+                                    [sorted(map(int, ids)) for ids in v.getEliteStatusProgress()]))
+    except Exception:
+        pass
+    try:
+        steps = []
+        for step in v.postProgression.iterOrderedSteps():
+            entry = fields(step, 'stepID level')
+            value = step.isReceived
+            entry['received'] = bool(value() if callable(value) else value)
+            if hasattr(step.action, 'getPurchasedID'):
+                entry['choice'] = step.action.getPurchasedID()
+            steps.append(entry)
+        data['fieldMods'] = steps
+    except Exception:
+        pass
+    return data
+
+
+@measured
+def post_sync(room, player, card, callback, battle=False):
+    import BigWorld
+    global _room_signal, _visit
+    if not battle and not allowed():
+        return
+    epoch = _epoch
+    if not _visit:
+        _visit = next_sequence()
+    if not battle:
+        _room_signal = (room, player, time.time()) if card and room != 'hangar' else None
+    if _publishing and card:
+        card['checkHangar'] = True
+    def received(response):
+        if battle:
+            print '[Clan Cards] Battle close HTTP', getattr(response, 'responseCode', '?')
+            return
+        if epoch != _epoch or not allowed():
+            return
+        try:
+            if _publishing and getattr(response, 'responseCode', None) == 200 and '_needHangar' in response.body:
+                import account_helpers
+                if (json.loads(response.body).get('_needHangar') and not _exporting and
+                        time.time() - _started >= 30 and str(account_helpers.getAccountDatabaseID()) == player):
+                    _export_due.pop(account_helpers.getAccountDatabaseID(), None)
+                    schedule_export(1.0)
+        except Exception:
+            traceback.print_exc()
+        callback(response)
+    headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
+    body = json.dumps(dict(room=room, player=player, card=card, seq=next_sequence(), visit=_visit, battle=battle), ensure_ascii=False).encode('utf8')
+    BigWorld.fetchURL(str(_config['url']), received, headers, 4.0, 'POST', body)
+
+
+@measured
+def selection_changed(*args, **kwargs):
+    if not allowed():
+        return
+    import BigWorld
+    import account_helpers
+    from CurrentVehicle import g_currentVehicle
+    global _last_selection, _last_sent
+    if getattr(BigWorld.player(), 'arena', None) is not None:
+        return
+    if _active:
+        _active.wake()
+    elif _publishing:
+        owner = account_helpers.getAccountDatabaseID()
+        item = g_currentVehicle.item
+        if not owner or not item:
+            return
+        key = (owner, item.intCD)
+        if _last_selection != key or time.time() - _last_sent >= 10:
+            _last_selection, _last_sent = key, time.time()
+            def ack(response):
+                global _last_selection
+                if _last_selection == key and getattr(response, 'responseCode', 0) != 200:
+                    _last_selection = None
+            post_sync('hangar', str(owner), snapshot(item, False), ack)
+
+
+def selection_heartbeat():
+    import BigWorld
+    global _selection_timer
+    _selection_timer = None
+    if not allowed():
+        pause()
+        return
+    _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
+    if not _active:
+        try:
+            selection_changed()
+        except Exception:
+            traceback.print_exc()
+
+
+def safe_changed(*args, **kwargs):
+    try:
+        selection_changed()
+    except Exception:
+        traceback.print_exc()
+
+
+
+def clean(value):
+    if isinstance(value, str):
+        value = value.decode('utf8', 'replace')
+    return re.sub(ur'[<>{}&\x00-\x1f]', u' ', unicode(value)).strip()[:100]
+
+
+def equipment(group):
+    return u', '.join(clean(x.userName) for x in group.installed.getItems(True)) or u'нет'
+
+
+def snapshot(vehicle, selected, setup=None):
+    status = u'в комнате' if selected else u'в ангаре, выбор не подтверждён'
+    if selected is None:
+        status = u'в ангаре'
+    lines = [u'%s  •  %s ур.  •  %s' % (clean(vehicle.userName), vehicle.level, status)]
+    progress = u'элитная' if vehicle.isElite else u'не элитная'
+    percent = 100 if vehicle.isElite else None
+    try:
+        unlocked, remaining, total = vehicle.getEliteStatusProgress()
+        progress += u'  •  открыто %d/%d' % (len(unlocked), len(total))
+        if total:
+            percent = 100 * len(unlocked) // len(total)
+    except (TypeError, AttributeError, ValueError):
+        pass
+    lines.append(u'%s  •  опыт %s' % (progress, vehicle.xp))
+    for label, attr in [(u'Орудие', 'gun'), (u'Башня', 'turret'), (u'Двигатель', 'engine'),
+                        (u'Ходовая', 'chassis'), (u'Радиостанция', 'radio')]:
+        item = getattr(vehicle, attr, None)
+        if item:
+            lines.append(u'%s — %s' % (label, clean(item.userName)))
+    for label, attr in [(u'Оборудование', 'optDevices'), (u'Снаряжение', 'consumables')]:
+        try:
+            lines.append(label + u' — ' + equipment(getattr(vehicle, attr)))
+        except (AttributeError, TypeError):
+            lines.append(label + u' — н/д')
+    lines.append(u'Экипаж %d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew)))
+    for idx, member in vehicle.crew:
+        if member is None:
+            lines.append(u'Место %d свободно' % (idx + 1))
+            continue
+        perks = u', '.join(u'%s %s%%' % (clean(s.userName), s.level) for s in member.skills)
+        lines.append(u'%s %s%% — %s' % (clean(member.roleUserName), member.roleLevel, perks or u'без навыков'))
+    card = dict(cd=int(vehicle.intCD), body=u'\n'.join(lines)[:2400])
+    if selected is not None:
+        card['setup'] = setup if setup is not None else compact_setup(vehicle)
+    if selected is None:
+        crew = '%d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew))
+        card.update(schema=2, name=clean(vehicle.userName), level=int(vehicle.level), elite=bool(vehicle.isElite),
+                    progress=percent, state=readiness(vehicle), crew=crew,
+                    type=clean(getattr(vehicle, 'type', ''))[:30],
+                    art=clean(getattr(vehicle, 'name', '')).split(':')[-1])
+        try:
+            data = expanded(vehicle)
+            json.dumps(data, ensure_ascii=False, allow_nan=False)
+            card['details'] = data
+        except Exception:
+            card['details'] = dict(partial=True)
+    return card
+
+
+def readiness(vehicle):
+    if getattr(vehicle, 'isInBattle', False):
+        return 'busy'
+    if getattr(vehicle, 'isBroken', False):
+        return 'repair'
+    if any(t is None for _, t in vehicle.crew):
+        return 'crew'
+    try:
+        return 'ready' if vehicle.isReadyToPrebattle() else 'locked'
+    except Exception:
+        return 'unknown'
+
+
+@measured
+def send_hangar(owner, cards, full=False):
+    if not allowed():
+        return
+    epoch, sent = _epoch, time.clock()
+    started = _started
+    # Hold the timer across a space reload while this request is in flight.
+    _export_due[owner] = time.time() + 21.0
+    import BigWorld
+    from gui.clans.clan_cache import g_clanCache
+    current = dict((c['cd'], c) for c in cards)
+    data = dict(player=str(owner), version=VERSION, name=clean(BigWorld.player().name),
+                clan=clean(g_clanCache.clanAbbrev or '').strip('[]'), tanks=cards,
+                timing=dict(start=long(_started*1000), finish=long(time.time()*1000), skipped=_skipped))
+    if not full and _last_upload and _last_upload[0] == owner:
+        _, base, old = _last_upload
+        data.update(base=base, removed=list(set(old) - set(current)),
+                    tanks=[c for c in cards if old.get(c['cd']) != c])
+    headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
+
+    def received(response):
+        global _last_upload
+        code = getattr(response, 'responseCode', '?')
+        if code == 200:
+            _export_due[owner] = max(_export_due.get(owner, 0), started + 300.0)
+        if epoch != _epoch or not allowed():
+            return
+        print '[Clan Cards] Hangar HTTP', code, '%.1f ms' % ((time.clock()-sent)*1000)
+        if code == 409 and 'base' in data:
+            _last_upload = None
+            send_hangar(owner, cards, True)
+            return
+        if code == 200:
+            _last_upload = None
+            try:
+                base = json.loads(response.body).get('base')
+                if base:
+                    _last_upload = (owner, base, current)
+            except Exception:
+                pass
+            progress(100, u'Clan Cards • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
+        else:
+            if _publishing and (not isinstance(code, (int, long)) or code <= 0 or code >= 500 or code in (408, 429)):
+                progress(0, u'Clan Cards • Сбой отправки (HTTP %s). Повтор через 30 с' % code)
+                schedule_export(30.0)
+            else:
+                progress(0, u'Clan Cards • Сбой отправки (HTTP %s). Повторить — F9' % code)
+    BigWorld.fetchURL(_base + '/v1/hangars', received, headers, 20.0, 'POST',
+                      json.dumps(data, ensure_ascii=False).encode('utf8'))
+
+
+def schedule_export(delay):
+    if not allowed():
+        return
+    import BigWorld
+    global _timer
+    if _timer is not None:
+        BigWorld.cancelCallback(_timer)
+    _timer = BigWorld.callback(delay, auto_export)
+
+
+def remaining_delay():
+    import account_helpers
+    owner = account_helpers.getAccountDatabaseID()
+    return max(0.1, min(300.0, _export_due.get(owner, 0) - time.time()))
+
+
+def auto_export():
+    global _timer
+    _timer = None
+    delay = remaining_delay()
+    if delay > 0.1:
+        schedule_export(delay)
+        return
+    delay = 15.0
+    try:
+        if export_hangar(False):
+            delay = 300.0
+    except Exception:
+        traceback.print_exc()
+    if _timer is None:
+        schedule_export(delay)
+
+
+def inventory():
+    from gui.shared.utils.requesters import REQ_CRITERIA
+    from helpers import dependency
+    from skeletons.gui.shared import IItemsCache
+    return dependency.instance(IItemsCache).items.getVehicles(REQ_CRITERIA.INVENTORY)
+
+
+def export_hangar(local=True):
+    if not allowed():
+        return
+    epoch = _epoch
+    import BigWorld
+    import account_helpers
+    from CurrentVehicle import g_currentVehicle
+    global _exporting, _started, _skipped
+    owner = account_helpers.getAccountDatabaseID()
+    if _exporting or not owner or getattr(BigWorld.player(), 'arena', None) is not None or not g_currentVehicle.item:
+        return
+    pending = list(inventory().itervalues())
+    if not pending:
+        return False
+    total = len(pending)
+    cards = []
+
+    @measured
+    def batch():
+        global _skipped, _batch_timer
+        if epoch != _epoch:
+            return
+        _batch_timer = None
+        if not allowed():
+            pause()
+            return
+        try:
+            if owner != account_helpers.getAccountDatabaseID() or getattr(BigWorld.player(), 'arena', None) is not None:
+                progress(0, u'Clan Cards • Сбор прерван')
+                if _publishing:
+                    schedule_export(15.0)
+                return
+            for _ in xrange(min(4, len(pending))):
+                vehicle = pending.pop()
+                try:
+                    cards.append(snapshot(vehicle, None))
+                except Exception:
+                    _skipped += 1
+                    cards.append(dict(cd=vehicle.intCD, body=u'Ошибка чтения машины'))
+            if pending:
+                _batch_timer = BigWorld.callback(0.1, batch)
+                return
+            if local:
+                with open('mods/configs/clan_cards_hangar.json', 'wb') as output:
+                    output.write(json.dumps(cards, ensure_ascii=False, indent=2).encode('utf8'))
+                print '[Clan Cards] Exported:', len(cards)
+            if _publishing:
+                valid = [card for card in cards if 'state' in card]
+                if valid:
+                    send_hangar(owner, valid)
+                    return
+                progress(0, u'Clan Cards • Нет данных для отправки')
+                return
+            progress(100, u'Clan Cards • Сохранено машин — %d' % total)
+        except Exception:
+            progress(0, u'Clan Cards • Ошибка обновления')
+            traceback.print_exc()
+    _started, _skipped = time.time(), 0
+    _exporting = True
+    notice(u'%s • Clan Cards • Начало сбора • машин %d' % (time.strftime('%H:%M:%S'), total))
+    batch()
+    return True
+
+
+def ready_flag(player):
+    try:
+        value = player.isReady
+        value = value() if callable(value) else value
+        return bool(value) if value in (True, False) else None
+    except Exception:
+        return None
+
+
+def player_flag(p, attr):
+    try:
+        value = getattr(p, attr)
+        return bool(value() if callable(value) else value)
+    except Exception:
+        return None
+
+
+def vehicle_code(info):
+    for field in ('vehTypeCompDescr', 'vehTypeCD'):
+        cd = getattr(info, field, None)
+        if isinstance(cd, (int, long)) and cd > 0:
+            return cd
+
+
+def squad_vehicle(slot, player):
+    cd = vehicle_code(getattr(slot, 'vehicle', None))
+    if cd:
+        return cd
+    profile = getattr(slot, 'profileVehicle', None)
+    descr = getattr(profile, 'vehCompDescr', None)
+    if descr and ready_flag(player) and not player_flag(player, 'isInArena'):
+        try:
+            from items.vehicles import getVehicleTypeCompactDescr
+            return getVehicleTypeCompactDescr(descr)
+        except Exception:
+            pass
+
+
+@measured
+def roster(view, kind, roles=None):
+    entity = view.prbEntity
+    result = {}
+    if kind in ('fort', 'comp7', 'squad'):
+        number, unit = entity.getUnit()
+        squad = kind in ('comp7', 'squad')
+        slots = {}
+        if squad:
+            try:
+                for slot in entity.getSlotsIterator(number, unit):
+                    if slot.player:
+                        slots[str(slot.player.dbID)] = slot
+            except (AttributeError, TypeError, KeyError):
+                pass
+        number = number or entity.getID()
+        for pid, p in entity.getPlayers().iteritems():
+            if p.isInvite():
+                continue
+            cd = squad_vehicle(slots.get(str(pid)), p) if squad else None
+            if not cd:
+                choices = [vehicle_code(x) for x in (entity.getVehiclesInfo(pid) or ()) if squad or not x.isEmpty()]
+                if squad:
+                    cd = next((x for x in choices if x), None)
+                elif len(choices) == 1:
+                    cd = choices[0]
+            result[str(pid)] = (clean(p.name), cd, ready_flag(p))
+            if roles is not None:
+                assigned = player_flag(p, 'isInSlot')
+                roles[str(pid)] = dict(commander=player_flag(p, 'isCommander'),
+                                       group=None if assigned is None else 'main' if assigned else 'reserve')
+    else:
+        number = entity.getID()
+        for key, group in entity.getRosters().iteritems():
+            for p in group:
+                vehicle = p.getVehicle() if p.isVehicleSpecified() else None
+                cd = vehicle.intCD if vehicle else None
+                result[str(p.dbID)] = (clean(p.name), cd, ready_flag(p))
+                if roles is not None:
+                    role = None
+                    try:
+                        from gui.prb_control.settings import PREBATTLE_ROSTER as R
+                        if key == R.UNASSIGNED:
+                            role = 'reserve'
+                        elif key in (R.ASSIGNED_IN_TEAM1, R.ASSIGNED_IN_TEAM2):
+                            role = 'main'
+                    except (ImportError, AttributeError):
+                        pass
+                    if vehicle and player_flag(vehicle, 'isObserver'):
+                        role = 'observer'
+                    roles[str(p.dbID)] = dict(commander=player_flag(p, 'isCommander'), group=role)
+    if not number:
+        return None, {}
+    return '%s-%d' % (kind, number), result
+
+
+def room_rules(entity, kind):
+    # Evaluate each player's own team and slot. Missing rules never ban a vehicle.
+    levels, slot, checks = [], [], []
+    if kind in ('train', 'special'):
+        limits = entity.getTeamLimits()
+        if not limits:
+            return None
+        bounds = limits.get('level')
+        if bounds and 0 < bounds[0] <= bounds[1] <= 20:
+            levels = range(bounds[0], bounds[1] + 1)
+        from prebattle_shared import isVehicleValid
+        def team_check(v):
+            ammo = []
+            for item in v.shells.installed.getItems():
+                ammo.extend([item.intCD, item.count])
+            return isVehicleValid(v.descriptor, ammo, limits)[0]
+        checks.append(team_check)
+    elif kind == 'comp7':
+        from helpers import dependency
+        from skeletons.gui.game_control import IComp7Controller
+        settings = dependency.instance(IComp7Controller).getModeSettings()
+        levels = list(settings.levels or ())
+        checks.append(lambda v: v.type not in (settings.forbiddenClassTags or ()) and
+                      v.intCD not in (settings.forbiddenVehTypes or ()))
+    elif kind == 'fort':
+        levels = list(entity.getRosterSettings().getLevelsRange())
+        try:
+            idx = entity.getPlayerInfo().slotIdx
+            slot = list(entity.getSlotFilters().get(idx, {}).get('vehicle_cds') or ())
+        except Exception:
+            pass
+    elif kind == 'squad':
+        if getattr(entity, '_isBalancedSquad', False):
+            levels = list(entity.getRosterSettings().getLevelsRange())
+        if hasattr(entity, '_vehicleStateCondition'):
+            checks.append(entity._vehicleStateCondition)
+    try:
+        from gui.shared.gui_items.Vehicle import Vehicle
+        excluded = Vehicle.VEHICLE_STATE.UNSUITABLE_TO_QUEUE
+        checks.append(lambda v: v.getCustomState() != excluded)
+    except (ImportError, AttributeError):
+        pass
+    levels = sorted(set(int(x) for x in levels if 1 <= int(x) <= 20))
+    slot = sorted(set(int(x) for x in slot if int(x) > 0))
+    blocked = set()
+    checked = False
+    if checks:
+        try:
+            vehicles = inventory().itervalues()
+        except Exception:
+            vehicles = ()
+        for v in vehicles:
+            if levels and v.level not in levels or slot and v.intCD not in slot:
+                continue
+            for check in checks:
+                try:
+                    accepted = check(v)
+                    if accepted is False:
+                        blocked.add(v.intCD)
+                        break
+                    if accepted is True:
+                        checked = True
+                except Exception:
+                    continue
+    if levels or slot or blocked or checked:
+        return dict(levels=levels, slot=slot, blocked=sorted(blocked))
+
+
+def visible_members(names):
+    rows = []
+    try:
+        from helpers import dependency
+        from skeletons.gui.shared import IItemsCache
+        cache = dependency.instance(IItemsCache).items
+    except Exception:
+        cache = None
+    for pid, (name, cd, ready) in sorted(names.iteritems()):
+        if not pid.isdigit() or not int(pid) or not name:
+            continue
+        row = dict(player=pid, name=name, cd=cd, ready=ready)
+        if cache and cd:
+            try:
+                v = cache.getItemByCD(cd)
+                row.update(vehicle=clean(v.userName), art=clean(v.name).split(':')[-1],
+                           level=int(v.level), type=clean(v.type))
+            except Exception:
+                pass
+        rows.append(row)
+    return rows
+
+
+class SquadView(object):
+    def __init__(self, entity):
+        self.prbEntity = entity
+
+
+def watch_squads():
+    global _active, _room_timer
+    _room_timer = None
+    if not allowed():
+        return
+    import BigWorld
+    from gui.prb_control.dispatcher import g_prbLoader
+    from gui.prb_control.entities.base.squad.entity import SquadEntity
+    _room_timer = BigWorld.callback(4.0, watch_squads)
+    dispatcher = g_prbLoader.getDispatcher()
+    entity = dispatcher.getEntity() if dispatcher else None
+    if _active:
+        if not isinstance(_active.view, SquadView) or _active.view.prbEntity is entity:
+            return
+        old, _active = _active, None
+        old.close()
+    if isinstance(entity, SquadEntity) and not getattr(BigWorld.player(), 'arena', None):
+        kind = 'comp7' if 'comp7' in type(entity).__module__ else 'squad'
+        _active = Room(SquadView(entity), kind)
+        _active.tick()
+
+
+def lookup(text, names):
+    plain = re.sub(ur'<[^>]+>|\{[^}]+\}', u' ', text)
+    words = set(re.findall(ur'[\w]+', plain))
+    matches = [pid for pid, (name, _, _) in names.iteritems() if name and name in words]
+    return matches[0] if len(matches) == 1 else None
+
+
+class Room(object):
+    def __init__(self, view, kind):
+        import account_helpers
+        self.view, self.kind = view, kind
+        self.player = str(account_helpers.getAccountDatabaseID())
+        self.room = self.timer = None
+        self.names, self.cards = {}, {}
+        self.warned = self.dialog = False
+        self.last = None
+        self.sent = 0
+        self.rules = self.rules_key = None
+        self.rules_at = 0
+        self.vehicle_events = {}
+
+    def wake(self):
+        import BigWorld
+        if self.timer is not None:
+            BigWorld.cancelCallback(self.timer)
+        self.timer = BigWorld.callback(0.1, self.tick)
+
+    def request(self, card, callback):
+        post_sync(self.room, self.player, card, callback)
+
+    def close(self):
+        import BigWorld
+        if self.timer is not None:
+            BigWorld.cancelCallback(self.timer)
+        if self.room:
+            self.request(None, lambda response: None)
+
+    @measured
+    def tick(self):
+        import BigWorld
+        self.timer = None
+        if self is not _active or not allowed():
+            return
+        self.timer = BigWorld.callback(1.0, self.tick)
+        try:
+            from CurrentVehicle import g_currentVehicle
+            if getattr(BigWorld.player(), 'arena', None) is not None:
+                self.cards.clear()
+                return
+            roles = {}
+            room, names = roster(self.view, self.kind, roles)
+            if not room:
+                self.cards.clear()
+                self.names = {}
+                self.last = None
+                return
+            if room != self.room:
+                self.cards.clear()
+                self.vehicle_events.clear()
+            for pid, (event_cd, stamp) in self.vehicle_events.items():
+                if pid not in names or time.time()-stamp > 8:
+                    del self.vehicle_events[pid]
+                else:
+                    name, known, ready = names[pid]
+                    if not known or time.time()-stamp < 1:
+                        names[pid] = name, event_cd, ready
+            self.room, self.names = room, names
+            if self.player not in names:
+                self.cards.clear()
+                return
+            cd = names[self.player][1]
+            vehicle = g_currentVehicle.item
+            squad = self.kind in ('comp7', 'squad')
+            empty = not cd and (not squad or self.player in self.vehicle_events)
+            candidate = vehicle.intCD if squad and not cd and not empty and vehicle else None
+            if cd and (not vehicle or vehicle.intCD != cd):
+                vehicle = inventory().get(cd)
+            sent = time.time()
+            current_setup = compact_setup(vehicle) if cd and vehicle and vehicle.intCD == cd else None
+            key = (room, tuple(sorted(names.items())), current_setup, roles, candidate, empty)
+            if self.last == key and sent - self.sent < 6.0:
+                return
+            if cd and vehicle and vehicle.intCD == cd:
+                card = snapshot(vehicle, True, current_setup)
+            else:
+                card = dict(cd=cd or 0, body=u'Комплектация недоступна' if cd else u'Танк не выбран' if empty else u'Выбор неизвестен')
+                if candidate:
+                    card['candidate'] = candidate
+                if empty:
+                    card['unselected'] = True
+            card['ready'] = names[self.player][2]
+            if _publishing:
+                card['roster'] = visible_members(names)
+                for row in card['roster']:
+                    if not row['cd'] and (not squad or row['player'] in self.vehicle_events):
+                        row['unselected'] = True
+                    row.update(roles.get(row['player'], {}))
+                try:
+                    rules_key = (room, cd, current_setup)
+                    if self.rules_key != rules_key or sent - self.rules_at >= 5:
+                        self.rules = room_rules(self.view.prbEntity, self.kind)
+                        self.rules_key, self.rules_at = rules_key, sent
+                    rules = self.rules
+                    if rules:
+                        card['rules'] = rules
+                        card['excluded'] = bool(cd and (cd in rules['blocked'] or
+                            (rules['slot'] and cd not in rules['slot']) or
+                            (vehicle and rules['levels'] and vehicle.level not in rules['levels'])))
+                except Exception:
+                    pass
+            self.last, self.sent = key, sent
+            self.cards[self.player] = (sent, card)
+            self.request(card, lambda resp: self.receive(room, sent, resp))
+        except Exception:
+            if not self.warned:
+                traceback.print_exc()
+                self.warned = True
+
+    def receive(self, room, sent, response):
+        if self is not _active or room != self.room or sent != self.sent:
+            return
+        try:
+            if response.responseCode != 200:
+                raise ValueError('HTTP %s' % response.responseCode)
+            cards = json.loads(response.body)
+            for pid, card in cards.iteritems():
+                if pid not in self.names or not isinstance(card['body'], basestring):
+                    continue
+                if len(card['body']) > 2400 or re.search(ur'[<>{}&]', card['body']):
+                    continue
+                self.cards[pid] = (sent - max(0, card['age']) / 1000., card)
+            for pid in set(self.cards) - set(cards):
+                del self.cards[pid]
+            self.warned = False
+        except Exception:
+            if not self.warned:
+                print '[Clan Cards] Sync failed:', getattr(response, 'responseCode', '?')
+                self.warned = True
+            self.last = None
+
+    def read(self, pid, compact=False):
+        if pid not in self.names:
+            return
+        name, cd, ready = self.names[pid]
+        state = u'Готов' if ready is True else u'Не готов' if ready is False else u'Статус неизвестен'
+        stamp, card = self.cards.get(pid, (0, {}))
+        age = int(time.time() - stamp)
+        if not cd and pid not in self.vehicle_events and self.kind in ('comp7', 'squad') and 0 <= age < 25:
+            cd = card.get('cd')
+        fresh = 0 <= age < 25 and (cd or 0) == card.get('cd')
+        if fresh and not compact:
+            return u'%s  •  %s  •  %d с назад' % (name, state, age), card['body']
+        if compact:
+            rows = visible_members({pid: (name, cd, ready)})
+            if not fresh:
+                card = dict(cd=cd, body=u'Комплектация не передана' if cd else u'Выбор неизвестен' if self.kind in ('comp7', 'squad') and pid not in self.vehicle_events else u'Танк не выбран')
+            body = quick_text(card, rows[0] if rows else None)
+            if card.get('excluded') is True:
+                body = font(u'Машина не подходит по условиям комнаты', WAITING) + u'\n' + body
+            return quick_header(name, ready, age if fresh else None), body
+
+    def open(self, page=0):
+        from gui import DialogsInterface
+        from gui.Scaleform.daapi.view.dialogs import SimpleDialogMeta, ConfirmDialogButtons, InfoDialogButtons
+        pages = filter(None, [self.read(pid) for pid in sorted(self.names, key=self.names.get)])
+        if not pages:
+            pages = [(u'Клан', u'Пока нет данных. Проверьте подключение и выбор машины.')]
+        page %= len(pages)
+        title, body = pages[page]
+        buttons = ConfirmDialogButtons('Далее', 'Закрыть') if len(pages) > 1 else InfoDialogButtons('Закрыть')
+        meta = SimpleDialogMeta(title.encode('utf8'), body.encode('utf8'), buttons)
+
+        def done(next_page):
+            self.dialog = False
+            if next_page and len(pages) > 1 and self is _active:
+                self.open(page + 1)
+        DialogsInterface.showDialog(meta, done)
+        self.dialog = True
+
+
+def hook(cls, name, wrap):
+    original = getattr(cls, name)
+    replacement = wrap(original)
+    setattr(cls, name, replacement)
+    _hooks.append((cls, name, original, replacement))
+
+
+def unit_vehicle_changed(original):
+    def on_change(controller, dbID, vInfos):
+        result = original(controller, dbID, vInfos)
+        try:
+            active = _active
+            if (allowed() and active and active.kind in ('squad', 'comp7') and
+                    active.view.prbEntity is controller.prbEntity and str(dbID) in active.names):
+                cd = vehicle_code(vInfos[0]) if vInfos else None
+                if cd or not vInfos:
+                    active.vehicle_events[str(dbID)] = (cd, time.time())
+                active.wake()
+        except Exception:
+            traceback.print_exc()
+        return result
+    return on_change
+
+
+def bind(cls, kind):
+    def enter(original):
+        def populate(view, *args, **kwargs):
+            global _active
+            result = original(view, *args, **kwargs)
+            if _space is None:
+                return result
+            try:
+                if _active:
+                    _active.close()
+                _active = Room(view, kind)
+                _active.tick()
+            except Exception:
+                traceback.print_exc()
+            return result
+        return populate
+
+    def leave(original):
+        def dispose(view, *args, **kwargs):
+            global _active
+            if _active and _active.view is view:
+                room, _active = _active, None
+                try:
+                    room.close()
+                except Exception:
+                    traceback.print_exc()
+            return original(view, *args, **kwargs)
+        return dispose
+    hook(cls, '_populate', enter)
+    hook(cls, '_dispose', leave)
+
+
+def tooltip(original):
+    def show(manager, tooltipID, *args, **kwargs):
+        if _active and tooltipID:
+            try:
+                text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
+                if not text.startswith(('#', '{HEADER}<font color="%s" size="19">' % BRIGHT)):
+                    card = _active.read(lookup(text, _active.names), compact=True)
+                    if card:
+                        tooltipID = (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
+            except Exception:
+                traceback.print_exc()
+        return original(manager, tooltipID, *args, **kwargs)
+    return show
+
+
+def player_tooltip(original):
+    def show(manager, tooltipType, args, stateType):
+        if _active and args:
+            try:
+                ids = set()
+                for arg in ([args] if isinstance(args, (dict, basestring)) else args):
+                    if isinstance(arg, dict):
+                        for key in ('dbID', 'databaseID', 'accountDBID', 'accountDbID', 'playerDBID'):
+                            if str(arg.get(key)) in _active.names:
+                                ids.add(str(arg[key]))
+                        for key in ('userName', 'playerName', 'fullName', 'nickname'):
+                            if arg.get(key):
+                                ids.add(lookup(clean(arg[key]), _active.names))
+                    elif isinstance(arg, basestring):
+                        ids.add(lookup(clean(arg), _active.names))
+                ids.discard(None)
+                if len(ids) == 1:
+                    card = _active.read(ids.pop(), compact=True)
+                    if card:
+                        text = (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
+                        return manager.onCreateComplexTooltip(text, stateType)
+            except Exception:
+                traceback.print_exc()
+        return original(manager, tooltipType, args, stateType)
+    return show
+
+
+def key_down(event):
+    if not allowed():
+        return
+    import Keys
+    import BigWorld
+    if getattr(BigWorld.player(), 'arena', None) is not None:
+        return
+    if event.key == Keys.KEY_F7 and _base:
+        try:
+            from gui.shared.event_dispatcher import showBrowserOverlayView
+            from gui.clans.clan_cache import g_clanCache
+            from urllib import quote
+            clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
+            query = 'clan=' + quote(clan.encode('utf8'))
+            if _active and _active.room and _publishing:
+                query += '&room=' + quote(_active.room.replace('-', ':', 1))
+            showBrowserOverlayView(_base + '/?' + query)
+        except Exception:
+            traceback.print_exc()
+    if event.key == Keys.KEY_F9:
+        try:
+            export_hangar()
+        except Exception:
+            traceback.print_exc()
+    if _active and event.key == Keys.KEY_F8 and not _active.dialog:
+        try:
+            _active.open()
+        except Exception:
+            traceback.print_exc()
+
+
+def listen(event, handler):
+    event += handler
+    _events.append((event, handler))
+
+
+def battle_start(*args, **kwargs):
+    global _room_signal, _visit
+    signal, _room_signal = _room_signal, None
+    try:
+        if signal and time.time() - signal[2] < 25:
+            # One asynchronous control message. No hangar or roster data.
+            post_sync(signal[0], signal[1], None, None, battle=True)
+    except Exception:
+        traceback.print_exc()
+    finally:
+        _visit = 0
+        pause()
+
+
+def disconnected(*args, **kwargs):
+    global _room_signal, _visit
+    _room_signal, _visit = None, 0
+    pause()
+
+
+def arena_failed(*args, **kwargs):
+    try:
+        from gui.game_loading.resources.consts import Milestones
+        milestone(Milestones.HANGAR_READY)
+    except Exception:
+        traceback.print_exc()
+
+
+def init():
+    try:
+        from PlayerEvents import g_playerEvents
+        listen(g_playerEvents.onLoadingMilestoneReached, milestone)
+        listen(g_playerEvents.onAccountBecomeNonPlayer, pause)
+        listen(g_playerEvents.onArenaCreated, battle_start)
+        listen(g_playerEvents.onAvatarBecomePlayer, battle_start)
+        listen(g_playerEvents.onDisconnected, disconnected)
+        listen(g_playerEvents.onArenaJoinFailure, arena_failed)
+    except Exception:
+        traceback.print_exc()
+
+
+def milestone(milestoneName, *args, **kwargs):
+    global _space
+    try:
+        from gui.game_loading.resources.consts import Milestones
+        if milestoneName != Milestones.HANGAR_READY:
+            return
+        if _space is None:
+            from helpers import dependency
+            from skeletons.gui.shared.utils import IHangarSpace
+            _space = dependency.instance(IHangarSpace)
+            _space.onVehicleChanged += model_ready
+            _space.onSpaceDestroy += pause
+        model_ready()
+    except Exception:
+        traceback.print_exc()
+
+
+def loaded():
+    return _space is not None and player_flag(_space, 'spaceInited') and player_flag(_space, 'isModelLoaded')
+
+
+def model_ready(*args, **kwargs):
+    global _start_timer
+    if _running or _start_timer is not None or not loaded():
+        return
+    import BigWorld
+    epoch = _epoch
+    _start_timer = BigWorld.callback(10.0, lambda: activate(epoch))
+    print '[Clan Cards] Hangar loaded, deferred start in 10 s'
+
+
+@measured
+def activate(epoch):
+    import BigWorld
+    global _running, _start_timer, _selection_timer
+    if epoch != _epoch:
+        return
+    _start_timer = None
+    if not loaded() or _running:
+        return
+    _running = True
+    if not allowed():
+        pause()
+        return
+    if _config is None:
+        configure()
+    if not _config:
+        return
+    if _publishing:
+        schedule_export(remaining_delay())
+    if _publishing or _config.get('enabled') is True:
+        _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
+    if _config.get('enabled') is True:
+        if _active:
+            _active.wake()
+        try:
+            watch_squads()
+        except Exception:
+            traceback.print_exc()
+
+
+def configure():
+    global _config, _base, _publishing
+    try:
+        with open(CONFIG, 'rb') as f:
+            config = json.loads(f.read().decode('utf-8-sig'))
+        from gui import InputHandler
+        import BigWorld
+        if not re.match(r'^(https://[a-zA-Z0-9.-]+|http://127\.0\.0\.1)(:\d+)?/v1/sync\Z', config['url']):
+            raise ValueError('invalid URL')
+        _base = str(config['url'])[:-len('/v1/sync')]
+        if config.get('enabled') is not True and config.get('publishHangar') is not True:
+            listen(InputHandler.g_instance.onKeyDown, key_down)
+            _config = config
+            print '[Clan Cards] Read only'
+            return
+        if not re.match(r'^[A-Za-z0-9_-]{32,100}\Z', config['key']):
+            raise ValueError('invalid key')
+        from CurrentVehicle import g_currentVehicle
+        listen(InputHandler.g_instance.onKeyDown, key_down)
+        listen(g_currentVehicle.onChanged, safe_changed)
+        _config = config
+        if config.get('publishHangar') is True:
+            _publishing = True
+        if config.get('enabled') is not True:
+            return
+        from gui.Scaleform.daapi.view.lobby.trainings.TrainingRoomBase import TrainingRoomBase
+        from gui.Scaleform.daapi.view.lobby.prb_windows.BattleSessionWindow import BattleSessionWindow
+        from gui.Scaleform.daapi.view.lobby.fortifications.stronghold_battle_room import StrongholdBattleRoom
+        from gui.Scaleform.framework.tooltip_mgr import ToolTip
+        bind(TrainingRoomBase, 'train')
+        bind(BattleSessionWindow, 'special')
+        bind(StrongholdBattleRoom, 'fort')
+        hook(ToolTip, 'onCreateComplexTooltip', tooltip)
+        hook(ToolTip, 'onCreateTypedTooltip', player_tooltip)
+        try:
+            from gui.game_control.platoon_controller import PlatoonController
+            hook(PlatoonController, 'onUnitVehiclesChanged', unit_vehicle_changed)
+        except (ImportError, AttributeError):
+            print '[Clan Cards] Using squad polling'
+        print '[Clan Cards] Enabled', VERSION
+    except IOError:
+        print '[Clan Cards] Disabled, missing', CONFIG
+    except Exception:
+        traceback.print_exc()
+
+
+def pause(*args, **kwargs):
+    global _running, _epoch, _space, _exporting, _active, _last_selection
+    global _start_timer, _batch_timer, _timer, _selection_timer, _room_timer
+    import BigWorld
+    _epoch += 1
+    _running = _exporting = False
+    _last_selection = None
+    timers = (_start_timer, _batch_timer, _timer, _selection_timer, _room_timer)
+    _start_timer = _batch_timer = _timer = _selection_timer = _room_timer = None
+    for timer in timers:
+        if timer is not None:
+            BigWorld.cancelCallback(timer)
+    if _active:
+        room, _active = _active, None
+        room.close()
+    if _space is not None:
+        space, _space = _space, None
+        space.onVehicleChanged -= model_ready
+        space.onSpaceDestroy -= pause
+
+
+def fini():
+    global _publishing, _config
+    disconnected()
+    _publishing, _config = False, None
+    while _events:
+        event, handler = _events.pop()
+        event -= handler
+    while _hooks:
+        cls, name, original, replacement = _hooks.pop()
+        if getattr(cls, name) is replacement:
+            setattr(cls, name, original)
+
+
+

@@ -1,0 +1,294 @@
+# -*- coding: utf-8 -*-
+import sys
+import time
+import json
+import urllib2
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'client'))
+import mod_clan_cards as mod
+
+
+class Obj(object):
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def fetch(url, callback, headers, timeout, method, data):
+    assert method == 'POST'
+    response = urllib2.urlopen(urllib2.Request(url, data, dict(headers)), timeout=timeout)
+    callback(Obj(responseCode=response.code, body=response.read()))
+
+
+group = Obj(installed=Obj(getItems=lambda ignore: [Obj(userName='Тест',iconName='rammer')]))
+shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
+assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
+assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
+assert mod.READY in mod.quick_header('Player', True, 3)
+assert mod.WAITING in mod.quick_header('Player', False, 4)
+assert mod.MUTED in mod.quick_header('Player', None, None)
+assert not mod.game_image('icons/artefact', '../fake', 42, 42)
+preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
+                         dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
+assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', u'×10', u'Экипаж 5/5', mod.GOLD))
+tank = Obj(intCD=700, userName='Тестовая машина', level=10, xp=100, isElite=True,
+           gun=Obj(userName='Модуль'), optDevices=group, consumables=group,
+           getEliteStatusProgress=lambda: (set([1]), set(), set([1])),
+           crew=[(0, Obj(roleUserName='Командир', roleLevel=100,
+                         skills=[Obj(userName='Навык', level=89)])), (1, None)])
+names = {1:'Player', 2:'Player_2'}
+players = {i:Obj(dbID=i, name=n, isVehicleSpecified=lambda: True, getVehicle=lambda: tank,
+                 isReady=(lambda: True) if i==1 else False, isInvite=lambda: False) for i, n in names.items()}
+entity = Obj(getID=lambda: 52, getRosters=lambda: {1: players.values()},
+             getUnit=lambda: (8, Obj(getCommanderDBID=lambda: 1)), getPlayers=lambda: players,
+             getVehiclesInfo=lambda pid: [Obj(vehTypeCD=tank.intCD, isEmpty=lambda: False)])
+view = Obj(prbEntity=entity)
+sys.modules['BigWorld'] = Obj(fetchURL=fetch, player=lambda: Obj(), callback=lambda *a: 1,
+                             cancelCallback=lambda x: None)
+sys.modules['CurrentVehicle'] = Obj(g_currentVehicle=Obj(item=tank))
+for name in ('gui','gui.shared','gui.shared.utils','skeletons','skeletons.gui'):
+    sys.modules[name] = Obj(__path__=[])
+sys.modules['gui.shared.utils.requesters'] = Obj(REQ_CRITERIA=None)
+sys.modules['helpers'] = Obj(dependency=None)
+sys.modules['skeletons.gui.shared'] = Obj(IItemsCache=None)
+mod._config = dict(key='a'*32, url=sys.argv[1])
+assert not mod.allowed()
+mod._running = True
+original_info = entity.getVehiclesInfo
+entity.getVehiclesInfo = lambda pid: [Obj(vehTypeCD=311, isEmpty=lambda: True), Obj(vehTypeCD=312)] if pid==2 else []
+entity.getSlotsIterator = lambda n,u: [Obj(player=players[1],vehicle=Obj(vehTypeCompDescr=111))]
+assert mod.roster(view,'squad')[1]['1'][1]==111
+assert mod.roster(view,'comp7')[1]['2'][1]==311
+sys.modules['items']=Obj(__path__=[])
+sys.modules['items.vehicles']=Obj(getVehicleTypeCompactDescr=lambda d:222 if d=='descriptor' else 0)
+entity.getSlotsIterator=lambda n,u:[Obj(player=players[1],profileVehicle=Obj(vehCompDescr='descriptor'))]
+assert mod.roster(view,'comp7')[1]['1'][1]==222
+del entity.getSlotsIterator
+entity.getVehiclesInfo=lambda pid:[]
+sys.modules['account_helpers']=Obj(getAccountDatabaseID=lambda:2)
+mod._active=trial=mod.Room(view,'squad')
+sent_cards=[]
+trial.request=lambda card,cb:sent_cards.append(card)
+trial.tick()
+assert trial.names['1'][1] is None and trial.names['2'][1] is None
+assert sent_cards[-1]['cd']==0 and sent_cards[-1]['candidate']==tank.intCD
+notify=mod.unit_vehicle_changed(lambda *args:17)
+assert notify(view,2,[Obj(vehTypeCD=tank.intCD)])==17
+trial.tick()
+assert sent_cards[-1]['cd']==tank.intCD and 'candidate' not in sent_cards[-1]
+notify(view,2,[])
+trial.tick()
+assert sent_cards[-1]['unselected'] and 'setup' not in sent_cards[-1]
+mod._active=None
+entity.getVehiclesInfo=original_info
+
+
+def join(i, mode):
+    sys.modules['account_helpers'] = Obj(getAccountDatabaseID=lambda: i)
+    mod._active = m = mod.Room(view, mode)
+    m.tick()
+    assert not m.warned and m.read(str(i))
+    return m
+
+
+for mode in ('train', 'special', 'fort','comp7','squad'):
+    a = join(1, mode)
+    b = join(2, mode)
+    assert b.read('1')
+    tip = mod.tooltip(lambda manager, text: text)
+    text = tip(None, '{HEADER}Player[CLAN]{/HEADER}').decode('utf8')
+    assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
+    assert u'Навык 89%' in b.read('1')[1]
+    assert u'Не готов' in b.read('2')[0]
+    players[2].isReady = True
+    b.tick()
+    assert u'Не готов' not in b.read('2')[0]
+    players[2].isReady = False
+    assert tip(None, 'Player_22') == 'Player_22'
+    assert tip(None, 'Player Player_2') == 'Player Player_2'
+    assert tip(None, '#Player') == '#Player'
+    typed = mod.player_tooltip(lambda *args: 'original')
+    manager = Obj(onCreateComplexTooltip=lambda text, state: text)
+    assert 'Player' in typed(manager, 'user', [{'dbID':1}], 1)
+    assert 'Player' in typed(manager, 'user', {'nickname':'Player'}, 1)
+    assert tip(None, text.encode('utf8')) == text.encode('utf8')
+    assert typed(manager, 'user', [{'playerDBID':1}, {'accountDbID':2}], 1) == 'original'
+    assert typed(manager, 'other', [{'dbID':3}], 1) == 'original'
+    stamp, card = b.cards['1']
+    b.cards['1'] = (stamp-26, card)
+    assert not b.read('1')
+    assert u'Комплектация не передана' in b.read('1', compact=True)[1]
+    assert 'rammer.png' not in b.read('1', compact=True)[1]
+    tank.intCD += 1
+    b.tick()
+    assert not b.read('1')
+    a.close()
+    b.sent -= 6.1
+    b.tick()
+    assert '1' not in b.cards
+    b.close()
+    mod._active = None
+print 'Client simulation OK'
+old_inventory = mod.inventory
+mod.inventory = lambda: {1:Obj(intCD=1,level=10,descriptor=1,shells=Obj(installed=Obj(getItems=lambda:[]))),
+                         2:Obj(intCD=2,level=9,descriptor=2,shells=Obj(installed=Obj(getItems=lambda:[])))}
+sys.modules['prebattle_shared'] = Obj(isVehicleValid=lambda desc, ammo, limits:(desc!=1,None))
+rule_entity = Obj(getTeamLimits=lambda:dict(level=[9,10]), getRosterSettings=lambda:Obj(getLevelsRange=lambda:[10]),
+                  getSlotFilters=lambda:{3:dict(vehicle_cds=[1])},getPlayerInfo=lambda:Obj(slotIdx=3),
+                  _vehicleStateCondition=lambda v:v.intCD!=2)
+for mode in ('train','special'):
+    assert mod.room_rules(rule_entity,mode)==dict(levels=[9,10],slot=[],blocked=[1])
+assert mod.room_rules(rule_entity,'fort')==dict(levels=[10],slot=[1],blocked=[])
+assert mod.room_rules(rule_entity,'squad')['blocked']==[2]
+sys.modules['skeletons.gui.game_control']=Obj(IComp7Controller=object)
+sys.modules['helpers'].dependency=Obj(instance=lambda _:Obj(getModeSettings=lambda:Obj(levels=[10],forbiddenClassTags=[],forbiddenVehTypes=[])))
+assert mod.room_rules(rule_entity,'comp7')['levels']==[10]
+sys.modules['helpers'].dependency=None
+mod.inventory=old_inventory
+
+
+import shutil
+import tempfile
+cwd = os.getcwd()
+sandbox = tempfile.mkdtemp()
+try:
+    os.chdir(sandbox)
+    os.makedirs('mods/configs')
+    mod.inventory = lambda: dict.fromkeys(range(8), tank)
+    updates = []
+    sys.modules['gui'].SystemMessages = Obj(pushMessage=lambda s: updates.append(s.decode('utf8')))
+    sys.modules['BigWorld'].callback = lambda delay, f: f()
+    mod.export_hangar()
+    assert len(updates) == 2 and u'Начало' in updates[0] and '8' in updates[-1]
+    assert updates[0][2] == updates[1][2] == ':'
+    with open('mods/configs/clan_cards_hangar.json', 'rb') as f:
+        data = json.load(f)
+        assert len(data) == 8 and u'Командир' in data[0]['body']
+    mod._base = sys.argv[1].split('/v1/')[0]
+    mod._publishing = True
+    sys.modules['gui.clans'] = Obj(__path__=[])
+    sys.modules['gui.clans.clan_cache'] = Obj(g_clanCache=Obj(clanAbbrev='[DEMO]'))
+    sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
+    mod.inventory = lambda: {tank.intCD: tank}
+    mod.export_hangar(False)
+    endpoint = mod._base + '/v1/hangars?clan=DEMO'
+    public = json.load(urllib2.urlopen(endpoint))['players'][0]
+    assert public['clan'] == 'DEMO' and public['name'] == 'Player_2'
+    assert public['tanks'][0]['state'] == 'crew'
+    assert 'player' not in public and 'body' not in public['tanks'][0]
+    tank.crew = tank.crew[:1]
+    tank.isReadyToPrebattle = lambda: True
+    mod.export_hangar(False)
+    detail = json.load(urllib2.urlopen(endpoint+'&name=Player_2'))['players'][0]['tanks'][0]
+    assert detail['state'] == 'ready' and detail['progress'] == 100
+    assert u'Командир' in detail['body']
+    assert detail['schema'] == 2 and detail['details']['crew'][0]['skills'][0]['level'] == 89
+    assert detail['details']['research']['unlocked'] == [1]
+    assert detail['details']['modules']['gun']['name'] == u'Модуль'
+    calls = []
+    def season_stats(season):
+        calls.append(season)
+        return Obj(getBattlesCount=lambda: 42)
+    dossier = Obj(getComp7Stats=season_stats)
+    sys.modules['helpers'].dependency = Obj(instance=lambda _: Obj(items=Obj(getVehicleDossier=lambda cd: dossier)))
+    assert mod.vehicle_stats(1)['Comp7_4']['battles'] == 42
+    assert calls == ['1','2','3','4']
+    assert public['timing']['start'] <= public['timing']['finish']
+    assert public['version'] == mod.VERSION
+    outgoing = []
+    def record(url, cb, headers, timeout, method, data):
+        outgoing.append(json.loads(data))
+        fetch(url, cb, headers, timeout, method, data)
+    sys.modules['BigWorld'].fetchURL = record
+    mod.export_hangar(False)
+    # The new season stats above change one tank. A repeat sends no tanks.
+    assert len(outgoing[-1]['tanks']) == 1
+    mod.export_hangar(False)
+    assert outgoing[-1]['base'] and outgoing[-1]['tanks'] == []
+    sys.modules['BigWorld'].fetchURL = fetch
+    mod.selection_changed()
+    delays = []
+    sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)
+    mod.auto_export()
+    assert len(delays)==1 and 295 < delays[0] <= 300
+    mod._export_due[2]=time.time()+275
+    mod.auto_export()
+    assert 273 < delays[-1] <= 275
+    sys.modules['account_helpers']=Obj(getAccountDatabaseID=lambda:3)
+    assert mod.remaining_delay()==0.1
+    sys.modules['account_helpers']=Obj(getAccountDatabaseID=lambda:2)
+    late=[]
+    sys.modules['BigWorld'].fetchURL=lambda url,cb,*args:late.append(cb)
+    mod.send_hangar(2,[detail])
+    mod.post_sync('hangar','2',{},lambda response:sys.exit('stale callback'))
+    sys.modules['BigWorld'].player = lambda: Obj(arena=object())
+    mod.selection_heartbeat()
+    assert not mod.allowed()
+    sys.modules['BigWorld'].fetchURL=lambda *args:sys.exit('unexpected fetch')
+    mod.send_hangar(2,[detail])
+    mod.post_sync('hangar','2',{},None)
+    sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
+    class Event(list):
+        def __iadd__(self, handler):
+            self.append(handler)
+            return self
+        def __isub__(self, handler):
+            self.remove(handler)
+            return self
+    space=Obj(spaceInited=True,isModelLoaded=False,onVehicleChanged=Event(),onSpaceDestroy=Event())
+    for package in ('gui.game_loading','gui.game_loading.resources'):
+        sys.modules[package]=Obj(__path__=[])
+    sys.modules['gui.game_loading.resources.consts']=Obj(Milestones=Obj(HANGAR_READY='hangar'))
+    sys.modules['skeletons.gui.shared.utils']=Obj(IHangarSpace=object)
+    sys.modules['helpers'].dependency=Obj(instance=lambda _:space)
+    queue=[]
+    def enqueue(delay, callback):
+        queue.append((delay,callback))
+        return len(queue)
+    sys.modules['BigWorld'].callback=enqueue
+    mod.milestone('hangar')
+    assert not queue
+    space.isModelLoaded=True
+    space.onVehicleChanged[0]()
+    mod.milestone('hangar')
+    assert len(queue)==1 and queue[0][0]==10 and not mod.allowed()
+    space.onSpaceDestroy[0]()
+    queue.pop()[1]()
+    assert not mod.allowed() and not queue
+    mod.milestone('hangar')
+    queue.pop()[1]()
+    assert mod.allowed() and len(queue)==2 and 0.1 < queue[0][0] <= 300 and queue[1][0]==5.0
+    for callback in late:
+        callback(Obj(responseCode=409,body='{}'))
+    assert len(queue)==2
+    messages=[]
+    sys.modules['BigWorld'].fetchURL=lambda url,cb,headers,timeout,method,body:messages.append(json.loads(body))
+    mod.post_sync('squad-4','2',dict(cd=1,body='x'),lambda response:None)
+    mod.pause()
+    mod.battle_start()
+    mod.battle_start()
+    assert len(messages)==2 and messages[-1]['battle'] and messages[-1]['card'] is None
+    assert messages[-1]['visit']==messages[0]['visit'] and messages[-1]['seq']>messages[0]['seq']
+    assert not mod.allowed()
+    mod._export_due[2]=time.time()+253
+    queue[:]=[]
+    mod.milestone('hangar')
+    queue.pop()[1]()
+    assert 250<queue[0][0]<=253 and len(queue)==2
+    mod.post_sync('squad-4','2',dict(cd=1,body='x'),lambda response:None)
+    assert messages[-1]['visit']>messages[0]['visit']
+    sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)
+    mod._started = 0
+    sys.modules['BigWorld'].fetchURL = lambda url, cb, *args: cb(Obj(responseCode=200, body='{"_needHangar":true}'))
+    mod.post_sync('hangar','2',dict(cd=1,body='test'),lambda response: None)
+    assert delays[-1] == 1.0
+    sys.modules['BigWorld'].fetchURL = lambda url, cb, *args: cb(Obj(responseCode=503, body=''))
+    mod.send_hangar(2, [detail])
+    assert delays[-1] == 30.0
+    assert mod.roster(Obj(prbEntity=Obj(getID=lambda:0,getRosters=lambda:{})), 'train') == (None,{})
+    print 'Public hangar simulation OK'
+finally:
+    os.chdir(cwd)
+    shutil.rmtree(sandbox)
+
+
+
