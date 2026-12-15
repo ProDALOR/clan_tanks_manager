@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.9'
+VERSION = '0.6.10'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1224,6 +1224,25 @@ def hover_log(message):
         print '[Clan Tanks Manager] Platoon hover:', message
 
 
+def squad_layout(original):
+    # The 1.47 horizontal slot has no tooltip owner. WideSlot wraps the whole
+    # row (including the current player) in the native WTR hover target.
+    def initialize(view, *args, **kwargs):
+        result = original(view, *args, **kwargs)
+        if type(view).__name__ not in ('SquadMembersView', 'Comp7MembersView'):
+            return result
+        try:
+            if allowed() and view.viewModel.getIsHorizontal():
+                with view.viewModel.transaction() as model:
+                    model.setIsHorizontal(False)
+                    model.setIsShort(False)
+                hover_log('vertical slots enabled')
+        except Exception as error:
+            hover_log('layout unchanged: ' + type(error).__name__)
+        return result
+    return initialize
+
+
 def enable_squad_hover(original):
     # MembersWindow enables the slot tooltip only for a non-empty display string.
     # Do not touch server stats, account data or an existing rating.
@@ -1244,6 +1263,8 @@ def squad_tooltip(original):
     # Return content to the game's hover owner. It dismisses the view on mouse-out.
     def create(view, event, contentID):
         room = _active
+        if not room:
+            hover_log('waiting for room')
         if room and room.kind in ('squad', 'comp7'):
             try:
                 from gui.impl.gen import R
@@ -1457,6 +1478,7 @@ def configure():
             from gui.impl.lobby.platoon.view.platoon_members_view import SquadMembersView
             hook(SquadMembersView, 'createToolTipContent', squad_tooltip)
             hook(SquadMembersView, '_setPlayerData', enable_squad_hover)
+            hook(SquadMembersView, '_initWindowData', squad_layout)
         except (ImportError, AttributeError):
             print '[Clan Tanks Manager] Native platoon hover unavailable'
         try:

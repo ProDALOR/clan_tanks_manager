@@ -133,7 +133,25 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         common = Obj(getClanTag=lambda: 'CLAN', getRating=lambda: 8100, getName=lambda: 'Player')
         slot = Obj(getSlotId=lambda: 3, getIsEmpty=lambda: False,
                    player=Obj(getAccID=lambda: '1', commonData=common))
-        panel = Obj(viewModel=Obj(getSlots=lambda: [slot]))
+        class Layout(Obj):
+            def transaction(self):
+                return self
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def getIsHorizontal(self):
+                return self.horizontal
+            def setIsHorizontal(self, value):
+                self.horizontal = value
+            def setIsShort(self, value):
+                self.short = value
+        model = Layout(horizontal=True, short=True, getSlots=lambda: [slot])
+        view_type = 'SquadMembersView' if mode=='squad' else 'Comp7MembersView'
+        panel = type(view_type, (Obj,), {})(viewModel=model)
+        initialize = mod.squad_layout(lambda view: 81)
+        assert initialize(Obj(viewModel=model)) == 81 and model.horizontal
+        assert initialize(panel) == 81 and not model.horizontal and not model.short
         create = mod.squad_tooltip(lambda *args: 'original')
         event = Obj(getArgument=lambda k: 3)
         hover = create(panel, event, 51)
@@ -149,6 +167,10 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert common.getRating() == 'CTM'
         no_rating = create(panel, Obj(getArgument=lambda k: '3'), 51)
         assert 'WTR' not in no_rating.note and u'Экипаж' in no_rating.body
+        slot.player.getAccID = lambda: b.player
+        common.getName = lambda: 'Player_2'
+        mine = create(panel, event, 51)
+        assert 'Player_2' in mine.header and u'Экипаж' in mine.body
         assert create(panel, event, 50) == 'original'
         assert create(panel, Obj(getArgument=lambda k: 4), 51) == 'original'
         slot.getIsEmpty = lambda: True
