@@ -38,7 +38,7 @@ devices = [Obj(userName='Test', isTrophy=False, isDeluxe=True),
            Obj(userName='Test', isTrophy=False)]
 kit = mod.compact_setup(Obj(optDevices=Obj(installed=devices)))
 assert [d.get('variant') for d in kit['optDevices']] == ['bond', 'trophy', 'trophyUp', 'exp3', None]
-assert u'Т↑' in mod.quick_text(dict(body='test', setup=kit))
+assert u'Т+' in mod.quick_text(dict(body='test', setup=kit))
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
 assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
@@ -49,9 +49,9 @@ assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
 assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', u'×10', u'Экипаж 5/5', mod.ACCENT))
-plain = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
-    dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])), rich=False)
-assert u'ББ ×250' in plain and 'Empty' not in plain and u'Пусто' not in plain
+shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
+    dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
+assert u'×250' in shells and 'Empty' not in shells and u'Пусто' not in shells
 tank = Obj(intCD=700, userName='Тестовая машина', level=10, xp=100, isElite=True,
            gun=Obj(userName='Модуль'), optDevices=group, consumables=group,
            getEliteStatusProgress=lambda: (set([1]), set(), set([1])),
@@ -128,6 +128,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         send = mod.fort_tooltips(lambda view, restricted, slots: slots)
         rendered = send(view, True, source)
         assert all(u'Экипаж' in slot['player']['fullName'].decode('utf8') for slot in rendered[:2])
+        assert 'rammer.png' in rendered[0]['player']['fullName']
         assert source[0]['player']['fullName'] == 'Player' and rendered[-1]['player'] is None
         assert send(Obj(), True, source) is source
     if mode == 'train':
@@ -160,12 +161,14 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         del view._showRosters
     if mode in ('squad', 'comp7'):
         # The Wulf view owns both hover and dismissal. No DialogsInterface or HTTP call.
-        sys.modules['gui.impl'] = Obj(__path__=[])
-        sys.modules['gui.impl.pub'] = Obj(__path__=[])
+        loaded = []
+        def tooltip_window(info, parent):
+            assert not info.isSpecial and parent is view
+            return Obj(load=lambda: loaded.append(info), text=info.tooltip.decode('utf8'))
+        sys.modules['gui.impl'] = Obj(__path__=[], backport=Obj(
+            createTooltipData=Obj, BackportTooltipWindow=tooltip_window))
         sys.modules['gui.impl.gen'] = Obj(R=Obj(views=Obj(
-            lobby=Obj(platoon=Obj(WTRTooltip=lambda: 51)),
-            common=Obj(tooltip_window=Obj(simple_tooltip_content=Obj(SimpleTooltipContent=lambda: 77))))))
-        sys.modules['gui.impl.pub.tooltip_window'] = Obj(SimpleTooltipContent=Obj)
+            lobby=Obj(platoon=Obj(WTRTooltip=lambda: 51)))))
         common = Obj(getClanTag=lambda: 'CLAN', getRating=lambda: 8100, getName=lambda: 'Player')
         slot = Obj(getSlotId=lambda: 3, getIsEmpty=lambda: False,
                    player=Obj(getAccID=lambda: '1', commonData=common))
@@ -199,11 +202,12 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         sys.modules['helpers'].dependency = previous
         assert model.refreshed and not model.horizontal
         create = mod.squad_tooltip(lambda *args: 'original')
-        event = Obj(getArgument=lambda k: 3)
-        hover = create(panel, event, 51)
-        assert hover.contentID == 77 and u'Player' in hover.header and u'[CLAN]' in hover.header
-        assert u'Экипаж 1/2' in hover.body and u'Тест' in hover.body and '<img' not in hover.body
-        assert '8100' in hover.note and u'Навык' not in hover.body and u'Модуль' not in hover.body
+        panel.getParentWindow = lambda: view
+        event = Obj(contentID=51, getArgument=lambda k: '3.0')
+        hover = create(panel, event).text
+        assert len(loaded) == 1 and hover.startswith('{HEADER}<font') and 'Player [CLAN]' in hover
+        assert u'Экипаж 1/2' in hover and u'Тест' in hover and '<img' in hover and 'rammer.png' in hover
+        assert 'WTR 8100' in hover and u'Навык' not in hover and u'Модуль' not in hover
         populate = mod.enable_squad_hover(lambda *args: 7)
         common.setRating = lambda x: setattr(common, 'getRating', lambda: x)
         assert populate(panel, '1', True, {}, {}, slot) == 7
@@ -211,16 +215,16 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         common.setRating('')
         populate(panel, '1', False, {}, {}, slot)
         assert common.getRating() == 'CTM'
-        no_rating = create(panel, Obj(getArgument=lambda k: '3'), 51)
-        assert 'WTR' not in no_rating.note and u'Экипаж' in no_rating.body
+        no_rating = create(panel, event).text
+        assert 'WTR' not in no_rating and u'Экипаж' in no_rating
         slot.player.getAccID = lambda: b.player
         common.getName = lambda: 'Player_2'
-        mine = create(panel, Obj(getArgument=lambda k: 3.0), 51)
-        assert 'Player_2' in mine.header and u'Экипаж' in mine.body
-        assert create(panel, event, 50) == 'original'
-        assert create(panel, Obj(getArgument=lambda k: 4), 51) == 'original'
+        mine = create(panel, Obj(contentID=51, getArgument=lambda k: 3.0)).text
+        assert 'Player_2' in mine and u'Экипаж' in mine and '<img' in mine
+        assert create(panel, Obj(contentID=50)) == 'original'
+        assert create(panel, Obj(contentID=51, getArgument=lambda k: 4)) == 'original'
         slot.getIsEmpty = lambda: True
-        assert create(panel, event, 51) == 'original'
+        assert create(panel, event) == 'original' and len(loaded) == 3
     assert u'Не готов' in b.read('2')[0]
     players[2].isReady = True
     b.tick()
@@ -243,8 +247,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert u'Навык' not in b.read('1')[1]
     assert u'Комплектация не передана' in b.read('1')[1]
     assert 'rammer.png' not in b.read('1')[1]
-    stale = b.read('1', native=True)
-    assert stale[2] is None and u'Комплектация не передана' in stale[1]
+    assert b.read('1', persistent=True) is None
     tank.intCD += 1
     b.tick()
     assert u'Навык' not in b.read('1')[1]

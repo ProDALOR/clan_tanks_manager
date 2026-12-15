@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.14'
+VERSION = '0.6.15'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -104,7 +104,7 @@ def fields(obj, keys):
     return result
 
 
-VARIANTS = {'bond': u'Б', 'trophy': u'Т', 'trophyUp': u'Т↑',
+VARIANTS = {'bond': u'Б', 'trophy': u'Т', 'trophyUp': u'Т+',
             'exp1': u'Э1', 'exp2': u'Э2', 'exp3': u'Э3'}
 
 
@@ -200,6 +200,10 @@ def ready_style(ready):
     return u'Нет данных', MUTED
 
 
+def complex_text(card):
+    return (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
+
+
 def quick_header(name, ready, age):
     state, color = ready_style(ready)
     title = font(name, BRIGHT, 19) + u'     ' + font(state, color, 14)
@@ -213,7 +217,7 @@ SHELL_LABELS = {'ARMOR_PIERCING': u'ББ', 'ARMOR_PIERCING_CR': u'БП',
 GRADE_COLORS = {'bond': '#D5A5FF', 'trophy': '#FFBE72', 'trophyUp': '#FFBE72'}
 
 
-def setup_rows(setup, rich):
+def setup_rows(setup):
     for key, title in GROUPS:
         items = setup.get(key)
         if not isinstance(items, list):
@@ -224,28 +228,25 @@ def setup_rows(setup, rich):
             if not isinstance(item, dict) or (shell and item.get('count') == 0):
                 continue
             code = item.get('icon')
-            icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 32, 32) if rich else None
+            icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 36, 36)
             label = clean(item.get('name') or u'—')
             if shell:
                 label = SHELL_LABELS.get(code, label)
             variant = item.get('variant') if key == 'optDevices' else None
             mark = VARIANTS.get(variant)
-            part = icon or (font(label, BRIGHT, 13) if rich else label)
+            part = icon or font(label, BRIGHT, 13)
             if mark:
-                part += font(mark, GRADE_COLORS.get(variant, '#7BD8FF'), 13) if rich else u' [%s]' % mark
+                part += font(mark, GRADE_COLORS.get(variant, '#7BD8FF'), 13)
             if shell and isinstance(item.get('count'), (int, long)):
                 count = u'×%d' % item['count']
-                part += font(count, BRIGHT, 14) if rich else u' ' + count
+                part += font(count, BRIGHT, 14)
             parts.append(part)
         if parts:
-            if rich:
-                yield font(title, MUTED, 13) + u'    ' + u'    '.join(parts)
-            else:
-                yield title + u'   ' + u'  ·  '.join(parts)
+            yield font(title, MUTED, 13) + u'    ' + u'    '.join(parts)
 
 
-def quick_text(card, model=None, age=None, rich=True):
-    # Scaleform supports local images. Wulf receives only plain text, never HTML.
+
+def quick_text(card, model=None, age=None):
     model = model or {}
     body = card.get('body', u'').splitlines()
     setup = card.get('setup')
@@ -257,38 +258,35 @@ def quick_text(card, model=None, age=None, rich=True):
     tier = LEVELS[level] if isinstance(level, (int, long)) and 0 < level < len(LEVELS) else u''
     info = u' · '.join(x for x in (tier, CLASSES.get(model.get('type'))) if x)
     if vehicle:
-        if rich:
-            image = game_image('shop/vehicles/180x135', model.get('art'), 104, 78)
-            if image:
-                lines.append(image)
-            lines.append(font(vehicle, BRIGHT, 20) + (u'    ' + font(info, ACCENT, 14) if info else u''))
-        else:
-            lines.append(u'   '.join(x for x in (clean(vehicle), info) if x))
+        image = game_image('shop/vehicles/180x135', model.get('art'), 120, 90)
+        if image:
+            lines.append(image)
+        lines.append(font(vehicle, BRIGHT, 20) + (u'    ' + font(info, ACCENT, 14) if info else u''))
     if card.get('excluded') is True:
         warning = u'Не подходит по условиям команды'
-        lines.append(font(warning, WAITING, 14) if rich else warning)
+        lines.append(font(warning, WAITING, 14))
     stats = []
     if len(body)>1 and body[1].startswith((u'элитная', u'не элитная')):
         unlocked = re.search(ur'открыто (\d+/\d+)', body[1])
         if body[1].startswith(u'элитная'):
-            stats.append(font(u'Элита', ACCENT, 13) if rich else u'Элита')
+            stats.append(font(u'Элита', ACCENT, 13))
         elif unlocked:
             stats.append(u'Исследовано ' + unlocked.group(1))
     crew = re.search(ur'^Экипаж (\d+)/(\d+)', card.get('body', u''), re.M)
     if crew:
         color = READY if crew.group(1) == crew.group(2) else WAITING
-        stats.append(font(crew.group(), color, 13) if rich else crew.group())
+        stats.append(font(crew.group(), color, 13))
     if stats:
         lines.append(u'    '.join(stats))
     if isinstance(setup, dict) and setup:
-        lines.extend(setup_rows(setup, rich))
+        lines.extend(setup_rows(setup))
     elif len(body) == 1 and body[0] != vehicle:
-        lines.append(font(body[0], MUTED, 13) if rich else clean(body[0]))
+        lines.append(font(body[0], MUTED, 13))
     else:
         for line in body:
             if line.startswith((u'Оборудование —', u'Снаряжение —')):
-                lines.append(font(line, MUTED, 13) if rich else clean(line))
-    if rich and age is not None:
+                lines.append(font(line, MUTED, 13))
+    if age is not None:
         lines.append(font(u'Обновлено %d с назад' % age, MUTED, 12))
     return u'\n'.join(lines)
 
@@ -1117,7 +1115,7 @@ class Room(object):
         except Exception as error:
             hover_log(self.kind + ' refresh failed: ' + type(error).__name__)
 
-    def read(self, pid, native=False, roster=False):
+    def read(self, pid, full_name=None, persistent=False):
         if pid not in self.names:
             return
         name, cd, ready = self.names[pid]
@@ -1132,12 +1130,11 @@ class Room(object):
         model = rows[0] if rows else None
         if ready is None and fresh:
             ready = card.get('ready')
-        if roster:
-            return quick_text(card, model, rich=self.kind == 'train') if fresh else None
-        if native:
-            text = quick_text(card, model, rich=False)
-            return u'%s  ·  %s' % (clean(name), ready_style(ready)[0]), text, age if fresh else None
-        return quick_header(name, ready, age if fresh else None), quick_text(card, model, age if fresh else None)
+        if persistent and not fresh:
+            return None
+        header = quick_header(full_name or name, ready, age if fresh else None)
+        return header, quick_text(card, model, age if fresh and not persistent else None)
+
 
 
 def hook(cls, name, wrap):
@@ -1204,7 +1201,7 @@ def tooltip(original):
                 if not text.startswith(('#', '{HEADER}<font color="%s" size="19">' % BRIGHT)):
                     card = _active.read(lookup(text, _active.names))
                     if card:
-                        tooltipID = (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
+                        tooltipID = complex_text(card)
             except Exception:
                 traceback.print_exc()
         return original(manager, tooltipID, *args, **kwargs)
@@ -1230,7 +1227,7 @@ def player_tooltip(original):
                 if len(ids) == 1:
                     card = _active.read(ids.pop())
                     if card:
-                        text = (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
+                        text = complex_text(card)
                         return manager.onCreateComplexTooltip(text, stateType)
             except Exception:
                 traceback.print_exc()
@@ -1258,11 +1255,10 @@ def tooltip_row(room, row):
     name, cd, ready = room.names[pid]
     if row.get('userName') and clean(row['userName']) != name:
         return row
-    body = room.read(pid, roster=True)
-    if not body:
+    card = room.read(pid, clean(row.get('fullName') or name), persistent=True)
+    if not card:
         return row
-    full = clean(row.get('fullName') or name)
-    header = quick_header(full, ready, 0) if room.kind == 'train' else full + u'   ·   ' + ready_style(ready)[0]
+    header, body = card
     hover_log(room.kind + ' row populated')
     return dict(row, fullName=(header + u'\n' + body).encode('utf-8'))
 
@@ -1355,14 +1351,14 @@ def enable_squad_hover(original):
 
 def squad_tooltip(original):
     # Return content to the game's hover owner. It dismisses the view on mouse-out.
-    def create(view, event, contentID):
+    def create(view, event):
         room = _active
         if not room:
             hover_log('waiting for room')
         if room and room.kind in ('squad', 'comp7'):
             try:
                 from gui.impl.gen import R
-                if contentID == R.views.lobby.platoon.WTRTooltip():
+                if event.contentID == R.views.lobby.platoon.WTRTooltip():
                     slot_id = float(event.getArgument('slotId'))
                     hover_log('slot event received')
                     slot = next((s for s in view.viewModel.getSlots()
@@ -1375,27 +1371,25 @@ def squad_tooltip(original):
                         pid = str(player.getAccID())
                         if pid not in room.names:
                             pid = lookup(clean(data.getName()), room.names)
-                        card = room.read(pid, native=True)
-                        if card:
-                            title, body, age = card
+                        if pid in room.names:
+                            from gui.impl import backport
+                            name = room.names[pid][0]
                             tag = clean(data.getClanTag() or '').strip('[]')
-                            if tag:
-                                title += u'  [%s]' % tag
-                            note = []
-                            if data.getRating() and data.getRating() != HOVER_MARK:
-                                note.append(u'WTR %s' % data.getRating())
-                            if age is not None:
-                                note.append(u'Обновлено %d с назад' % age)
-                            from gui.impl.pub.tooltip_window import SimpleTooltipContent
-                            tip = SimpleTooltipContent(
-                                contentID=R.views.common.tooltip_window.simple_tooltip_content.SimpleTooltipContent(),
-                                header=title, body=body, note=u'   ·   '.join(note), alert=u'')
-                            hover_log('card created')
-                            return tip
+                            title, body = room.read(pid, name + (u' [%s]' % tag if tag else u''))
+                            rating = data.getRating()
+                            if rating and rating != HOVER_MARK:
+                                body += u'    ' + font(u'WTR %s' % rating, MUTED, 12)
+                            # Let Scaleform position the rich card at the pointer.
+                            info = backport.createTooltipData(tooltip=complex_text((title, body)),
+                                                              isSpecial=False, specialAlias=None, specialArgs=())
+                            window = backport.BackportTooltipWindow(info, view.getParentWindow())
+                            window.load()
+                            hover_log('rich squad card loaded')
+                            return window
                         hover_log('member not found')
             except Exception as error:
-                hover_log('native fallback: ' + type(error).__name__)
-        return original(view, event, contentID)
+                hover_log('backport fallback: ' + type(error).__name__)
+        return original(view, event)
     return create
 
 
@@ -1577,7 +1571,7 @@ def configure():
         hook(ToolTip, 'onCreateTypedTooltip', player_tooltip)
         try:
             from gui.impl.lobby.platoon.view.platoon_members_view import SquadMembersView
-            hook(SquadMembersView, 'createToolTipContent', squad_tooltip)
+            hook(SquadMembersView, 'createToolTip', squad_tooltip)
             hook(SquadMembersView, '_setPlayerData', enable_squad_hover)
             hook(SquadMembersView, '_initWindowData', squad_layout)
         except (ImportError, AttributeError):
