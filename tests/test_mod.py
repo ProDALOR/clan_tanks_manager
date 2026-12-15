@@ -31,6 +31,14 @@ def fetch(url, callback, headers, timeout, method, data):
 
 
 group = Obj(installed=Obj(getItems=lambda ignore: [Obj(userName='Тест',iconName='rammer')]))
+devices = [Obj(userName='Test', isTrophy=False, isDeluxe=True),
+           Obj(userName='Test', isTrophy=True, isUpgraded=False),
+           Obj(userName='Test', isTrophy=True, isUpgraded=True),
+           Obj(userName='Test', isTrophy=False, isModernized=True, level=3, isUpgraded=True),
+           Obj(userName='Test', isTrophy=False)]
+kit = mod.compact_setup(Obj(optDevices=Obj(installed=devices)))
+assert [d.get('variant') for d in kit['optDevices']] == ['bond', 'trophy', 'trophyUp', 'exp3', None]
+assert u'[Т↑]' in mod.quick_text(dict(body='test', setup=kit))
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
 assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))

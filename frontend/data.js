@@ -37,8 +37,8 @@ function sample(){
     })
     const kind=['special','train','comp7','fort','squad','squad'][Math.floor(i/3)]
     const room={kind:i<9?'special':kind,id:i<15?'4812':'4813'}
-    const gear=[['rammer','Досылатель'],['improvedVentilation','Вентиляция'],['aimingStabilizer','Стабилизатор'],['turbocharger','Турбонагнетатель'],['coatedOptics','Оптика'],['extraHealthReserve','Закалка']]
-    const items=a=>a.map(([icon,name])=>({name,icon}))
+    const gear=[['rammer','Экспериментальная система заряжания','bond'],['improvedVentilation','Трофейная вентиляция','trophyUp'],['modernizedAimDrivesAimingStabilizer','Система управления огнём Т2','exp2'],['turbocharger','Турбонагнетатель'],['coatedOptics','Оптика'],['extraHealthReserve','Закалка']]
+    const items=a=>a.map(([icon,name,variant])=>({name,icon,variant}))
     const setup={optDevices:items([gear[i%6],gear[(i+2)%6],gear[(i+1)%6]]),consumables:items([['largeRepairkit','Ремкомплект'],['largeMedkit','Аптечка'],i%2?['autoExtinguishers','Огнетушитель']:['ration','Доппаёк']]),shells:[{name:'ББ',count:18},{name:'БП',count:12},{name:'ОФ',count:3}],battleBoosters:items([['tank_ram','Боеукладка']])}
     for(const t of tanks)t.setup=setup
     const rules={levels:i<9?[9,10]:[8,9,10],slot:i===10?[3,5,7]:[],blocked:[]}

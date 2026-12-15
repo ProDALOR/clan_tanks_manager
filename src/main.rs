@@ -164,7 +164,16 @@ fn setup(card: &V) -> Result<V, Code> {
             {
                 return Err(Code::BAD_REQUEST);
             }
-            clean.push(json!({"name":name,"icon":icon,"count":item["count"].as_u64()}));
+            let mut slot = json!({"name":name,"icon":icon,"count":item["count"].as_u64()});
+            if key == "optDevices"
+                && matches!(
+                    item["variant"].as_str(),
+                    Some("bond" | "trophy" | "trophyUp" | "exp1" | "exp2" | "exp3")
+                )
+            {
+                slot["variant"] = item["variant"].clone();
+            }
+            clean.push(slot);
         }
         result[key] = V::Array(clean);
     }

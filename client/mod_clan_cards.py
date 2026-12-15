@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.6'
+VERSION = '0.6.7'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -104,6 +104,21 @@ def fields(obj, keys):
     return result
 
 
+VARIANTS = {'bond': u'Б', 'trophy': u'Т', 'trophyUp': u'Т↑',
+            'exp1': u'Э1', 'exp2': u'Э2', 'exp3': u'Э3'}
+
+
+def equipment_variant(item, data):
+    flags = fields(item, 'isDeluxe isModernized isUpgradable')
+    if flags.get('isDeluxe'):
+        return 'bond'
+    if flags.get('isModernized') or data.get('icon', '').startswith('modernized'):
+        level = data.get('level')
+        return 'exp%d' % level if level in (1, 2, 3) else None
+    if data.get('isTrophy') or flags.get('isUpgradable'):
+        return 'trophyUp' if data.get('isUpgraded') else 'trophy'
+
+
 def item_info(item):
     if item is None:
         return None
@@ -118,6 +133,10 @@ def item_info(item):
                 break
         except Exception:
             continue
+    if 'isTrophy' in data or data.get('itemTypeName') == 'optionalDevice':
+        variant = equipment_variant(item, data)
+        if variant:
+            data['variant'] = variant
     return data
 
 
@@ -138,9 +157,16 @@ def compact_setup(vehicle):
     for key, _ in GROUPS:
         try:
             items = loadout_info(getattr(vehicle, key).installed)
-            setup[key] = [dict(name=i['name'][:60], icon=i.get('icon', ''),
-                               count=i.get('count') if key == 'shells' else None)
-                          for i in items[:6] if i and i['name']]
+            setup[key] = []
+            for item in items[:6]:
+                if not item or not item['name']:
+                    continue
+                slot = dict(name=item['name'][:60], icon=item.get('icon', ''))
+                if key == 'shells':
+                    slot['count'] = item.get('count')
+                if key == 'optDevices' and item.get('variant'):
+                    slot['variant'] = item['variant']
+                setup[key].append(slot)
         except Exception:
             pass
     return setup
@@ -191,6 +217,9 @@ def setup_rows(setup, rich):
             shell = key == 'shells'
             icon = game_image('icons/shell/big' if shell else 'icons/artefact', item.get('icon'), 36, 36)
             label = clean(item.get('name') or u'—')
+            mark = VARIANTS.get(item.get('variant')) if key == 'optDevices' else None
+            if mark:
+                label = u'[%s] %s' % (mark, label)
             if shell and isinstance(item.get('count'), (int, long)):
                 count = u'×%d' % item['count']
                 if rich and icon:
