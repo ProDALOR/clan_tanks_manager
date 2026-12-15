@@ -162,10 +162,31 @@ function useDirectory(clan){
 function Icon({name}){
   return <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]}/></svg></i>
 }
-function Brand(){
-  return <a className="logo" href={location.pathname} aria-label="Clan Cards · Выбор клана">
-    <svg viewBox="0 0 40 44" fill="currentColor" aria-hidden="true"><path fillRule="evenodd" d="M2 2h36v28L20 42 2 30zm5 5v20l13 9 13-9V7z"/><path d="M10 10h20v7l-5 3v-5H15v5l-5-3zm0 11 10 6 10-6v5l-10 7-10-7z"/></svg>CLAN<span>CARDS</span>
-  </a>
+const portal=location.hostname==='445m.ru'||location.hostname==='www.445m.ru'
+function PortalHeader({children,help}){
+  return <header className="portalHeader"><div className="wrap portalBar">
+    <a className="portalBrand" href={portal?'/':location.pathname}>
+      <b>{portal?'445M':'CTM'}</b><span>{portal?'VSPISHKA TEAM CLANS':'CLAN CARDS'}</span>
+    </a>
+    <nav className="portalNav" aria-label="Навигация по порталу">
+      {portal&&<><a href="/">Главная</a><a href="/globalmap_planner.html">Планировщик ГК</a></>}
+      <a className="current" href={location.pathname} aria-current="page">Окно командира</a>
+    </nav>
+    {children}
+    <a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>
+    {help&&<button id="help" title="Как подключить" aria-label="Как подключить" onClick={help}><Icon name="help"/></button>}
+  </div></header>
+}
+function PortalFooter(){
+  return <footer className="portalFooter"><div className="wrap">
+    <div><strong>{portal?'Портал кланов 445M · VSPISHKA TEAM':'Clan Cards'}</strong>
+      <span>Неофициальный проект для игроков «Мира танков»</span></div>
+    <div className="footerLinks">
+      {portal&&<a href="/">На портал</a>}
+      <a href="https://github.com/ProDALOR/clan_tanks_manager/releases/latest" target="_blank" rel="noopener noreferrer">Скачать мод</a>
+      <a href="https://github.com/ProDALOR/clan_tanks_manager#readme" target="_blank" rel="noopener noreferrer">Инструкция</a>
+    </div>
+  </div></footer>
 }
 function ModeIcon({kind}){
   return <Icon name={({clan:'shield',squad:'users',train:'tank',special:'flag',fort:'shield',comp7:'rank'})[kind]||'rooms'}/>
@@ -527,8 +548,7 @@ function ClanPicker(){
     if(room)q.set('room',room)
     return location.pathname+'?'+q
   }
-  return <main className="entry">
-    <div className="entryTop"><Brand/><a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a></div>
+  return <><PortalHeader/><main className="entry">
     <section className="clanGate">
       <div className="gateArt"><Picture big v={{art:'R45_IS-7'}}/></div>
       <div className="gateCopy">
@@ -547,7 +567,7 @@ function ClanPicker(){
         <small>В смешанных взводах виден весь состав.</small>
       </div>
     </section>
-  </main>
+  </main></>
 }
 function Finder({rows,pick}){
   const [query,search]=useState('')
@@ -659,14 +679,11 @@ function App({clan}){
   },[])
   const pointing=visible.find(x=>x.p.id===hover?.id)
   return <>
-  <header><div className="wrap top">
-    <Brand/>
-    <div className="title"><a className="changeClan" href={location.pathname} title="Сменить клан"><Icon name="shield"/>{clan?'['+clan+']':'Без клана'}<Icon name="right"/></a>
+  <PortalHeader help={()=>setModal({})}>
+    <div className="title"><a className="changeClan" href={location.pathname} title="Сменить клан"><Icon name="shield"/><span>{clan?'['+clan+']':'Без клана'}</span><Icon name="right"/></a>
     <button id="source" aria-expanded={diagnostics} title="Диагностика подключения" onClick={()=>diagnose(!diagnostics)}>{demo?<Icon name="eye"/>:connection==='На связи'?<b className="light ready"/>:null}{connection==='На связи'?'Сервер на связи':connection}</button>
     <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={refresh}><Icon name="reset"/></button></div>
-    <a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>
-    <button id="help" title="Как подключить" aria-label="Как подключить" onClick={()=>setModal({})}><Icon name="help"/></button>
-  </div></header>
+  </PortalHeader>
   <main className={'wrap '+(room&&!garage?'inRoom ':'')+(offline?'offline':'')}>
     <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Ангары <small>{clanRows.length}</small></button>
     <button className={view!=='players'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Комнаты <small>{catalog.length}</small></button></div>
@@ -725,4 +742,4 @@ function App({clan}){
   </>
 }
 const chosenClan=queryParams().get('clan')
-createRoot(document.getElementById('root')).render(chosenClan===null||chosenClan==='*'?<ClanPicker/>:<App clan={chosenClan}/>)
+createRoot(document.getElementById('root')).render(<>{chosenClan===null||chosenClan==='*'?<ClanPicker/>:<App clan={chosenClan}/>}<PortalFooter/></>)
