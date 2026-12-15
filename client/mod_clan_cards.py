@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.11'
+VERSION = '0.6.12'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1299,21 +1299,44 @@ def fort_tooltips(original):
     return send
 
 
+def prepare_squad(view):
+    # Only wide rows in 1.47 own a hover target for the local player.
+    if type(view).__name__ not in ('SquadMembersView', 'Comp7MembersView'):
+        return
+    try:
+        if allowed() and view.viewModel.getIsHorizontal():
+            with view.viewModel.transaction() as model:
+                model.setIsHorizontal(False)
+                model.setIsShort(False)
+            hover_log('vertical slots enabled')
+    except Exception as error:
+        hover_log('layout unchanged: ' + type(error).__name__)
+
+
+def existing_squad():
+    # A restored platoon can be visible before the delayed mod activation.
+    try:
+        from helpers import dependency
+        from skeletons.gui.impl import IGuiLoader
+        from gui.impl.gen import R
+        windows = dependency.instance(IGuiLoader).windowsManager
+        view = windows.getViewByLayoutID(R.views.lobby.platoon.MembersWindow())
+        if view is not None:
+            prepare_squad(view)
+            view._updateMembers()
+    except Exception as error:
+        hover_log('initial view unavailable: ' + type(error).__name__)
+
+
 def squad_layout(original):
-    # The 1.47 horizontal slot has no tooltip owner. WideSlot wraps the whole
-    # row (including the current player) in the native WTR hover target.
     def initialize(view, *args, **kwargs):
+        global _room_timer
         result = original(view, *args, **kwargs)
-        if type(view).__name__ not in ('SquadMembersView', 'Comp7MembersView'):
-            return result
-        try:
-            if allowed() and view.viewModel.getIsHorizontal():
-                with view.viewModel.transaction() as model:
-                    model.setIsHorizontal(False)
-                    model.setIsShort(False)
-                hover_log('vertical slots enabled')
-        except Exception as error:
-            hover_log('layout unchanged: ' + type(error).__name__)
+        prepare_squad(view)
+        if _room_timer is not None and allowed():
+            import BigWorld
+            BigWorld.cancelCallback(_room_timer)
+            _room_timer = BigWorld.callback(0.1, watch_squads)
         return result
     return initialize
 
@@ -1344,10 +1367,12 @@ def squad_tooltip(original):
             try:
                 from gui.impl.gen import R
                 if contentID == R.views.lobby.platoon.WTRTooltip():
-                    slot_id = event.getArgument('slotId')
+                    slot_id = float(event.getArgument('slotId'))
                     hover_log('slot event received')
                     slot = next((s for s in view.viewModel.getSlots()
-                                 if str(s.getSlotId()) == str(slot_id) and not s.getIsEmpty()), None)
+                                 if float(s.getSlotId()) == slot_id and not s.getIsEmpty()), None)
+                    if slot is None:
+                        hover_log('slot not found')
                     if slot is not None:
                         player = slot.player
                         data = player.commonData
@@ -1507,6 +1532,7 @@ def activate(epoch):
             _active.wake()
         try:
             watch_squads()
+            existing_squad()
         except Exception:
             traceback.print_exc()
 

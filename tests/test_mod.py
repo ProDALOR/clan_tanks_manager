@@ -177,6 +177,16 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         initialize = mod.squad_layout(lambda view: 81)
         assert initialize(Obj(viewModel=model)) == 81 and model.horizontal
         assert initialize(panel) == 81 and not model.horizontal and not model.short
+        model.horizontal = True
+        panel._updateMembers = lambda: setattr(model, 'refreshed', True)
+        sys.modules['gui.impl.gen'].R.views.lobby.platoon.MembersWindow = lambda: 453
+        sys.modules['skeletons.gui.impl'] = Obj(IGuiLoader=Obj)
+        previous = sys.modules['helpers'].dependency
+        sys.modules['helpers'].dependency = Obj(instance=lambda _: Obj(windowsManager=Obj(
+            getViewByLayoutID=lambda layout: panel if layout==453 else None)))
+        mod.existing_squad()
+        sys.modules['helpers'].dependency = previous
+        assert model.refreshed and not model.horizontal
         create = mod.squad_tooltip(lambda *args: 'original')
         event = Obj(getArgument=lambda k: 3)
         hover = create(panel, event, 51)
@@ -194,7 +204,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert 'WTR' not in no_rating.note and u'Экипаж' in no_rating.body
         slot.player.getAccID = lambda: b.player
         common.getName = lambda: 'Player_2'
-        mine = create(panel, event, 51)
+        mine = create(panel, Obj(getArgument=lambda k: 3.0), 51)
         assert 'Player_2' in mine.header and u'Экипаж' in mine.body
         assert create(panel, event, 50) == 'original'
         assert create(panel, Obj(getArgument=lambda k: 4), 51) == 'original'
