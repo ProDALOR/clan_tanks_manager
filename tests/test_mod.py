@@ -49,6 +49,9 @@ assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
 assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', u'×10', u'Экипаж 5/5', mod.ACCENT))
+plain = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
+    dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])), rich=False)
+assert u'ББ ×250' in plain and 'Empty' not in plain and u'Пусто' not in plain
 tank = Obj(intCD=700, userName='Тестовая машина', level=10, xp=100, isElite=True,
            gun=Obj(userName='Модуль'), optDevices=group, consumables=group,
            getEliteStatusProgress=lambda: (set([1]), set(), set([1])),
@@ -117,7 +120,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     text = tip(None, '{HEADER}Player[CLAN]{/HEADER}').decode('utf8')
     assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
     assert u'Навык 89%' in b.read('1')[1]
-    assert u'Навык 89%' in b.read('1', detailed=True)[1]
+    assert not hasattr(b, 'open')
     assert u'Обновлено' in text
     if mode in ('squad', 'comp7'):
         # The Wulf view owns both hover and dismissal. No DialogsInterface or HTTP call.
@@ -136,7 +139,16 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         hover = create(panel, event, 51)
         assert hover.contentID == 77 and u'Player' in hover.header and u'[CLAN]' in hover.header
         assert u'Экипаж 1/2' in hover.body and u'Тест' in hover.body and '<img' not in hover.body
-        assert '8100' in hover.note and not b.dialog
+        assert '8100' in hover.note and u'Навык 89%' in hover.body and u'Модуль' in hover.body
+        populate = mod.enable_squad_hover(lambda *args: 7)
+        common.setRating = lambda x: setattr(common, 'getRating', lambda: x)
+        assert populate(panel, '1', True, {}, {}, slot) == 7
+        assert common.getRating() == 8100
+        common.setRating('')
+        populate(panel, '1', False, {}, {}, slot)
+        assert common.getRating() == 'CTM'
+        no_rating = create(panel, Obj(getArgument=lambda k: '3'), 51)
+        assert 'WTR' not in no_rating.note and u'Экипаж' in no_rating.body
         assert create(panel, event, 50) == 'original'
         assert create(panel, Obj(getArgument=lambda k: 4), 51) == 'original'
         slot.getIsEmpty = lambda: True
@@ -158,14 +170,14 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert typed(manager, 'other', [{'dbID':3}], 1) == 'original'
     stamp, card = b.cards['1']
     b.cards['1'] = (stamp-26, card)
-    assert not b.read('1')
-    assert u'Комплектация не передана' in b.read('1', compact=True)[1]
-    assert 'rammer.png' not in b.read('1', compact=True)[1]
-    stale = b.read('1', compact=True, native=True)
+    assert u'Навык' not in b.read('1')[1]
+    assert u'Комплектация не передана' in b.read('1')[1]
+    assert 'rammer.png' not in b.read('1')[1]
+    stale = b.read('1', native=True)
     assert stale[2] is None and u'Комплектация не передана' in stale[1]
     tank.intCD += 1
     b.tick()
-    assert not b.read('1')
+    assert u'Навык' not in b.read('1')[1]
     a.close()
     b.sent -= 6.1
     b.tick()
