@@ -13,7 +13,6 @@ function New-TooltipLabel($key, $text, $width, $height, $size, $color, $badge=$f
     $brush = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($color))
     $fmt = [Drawing.StringFormat]::new()
     $fmt.LineAlignment = 'Center'
-    if ($key -like 'digit*') { $fmt.Alignment = 'Center' }
     $fmt.FormatFlags = 'NoWrap, NoClip'
     if ($badge) {
         $fmt.Alignment = 'Center'
@@ -36,4 +35,3 @@ New-TooltipLabel bond 'БОН' 34 42 11 '#BE8CFF' $true
 New-TooltipLabel trophy 'ТР' 34 42 13 '#FFA3CE' $true
 New-TooltipLabel trophyUp 'ТР+' 34 42 12 '#FF79C1' $true
 foreach ($i in 1..3) { New-TooltipLabel "exp$i" "Т$i" 34 42 14 '#FFCD53' $true }
-foreach ($i in 0..9) { New-TooltipLabel "digit$i" "$i" 14 42 14 '#F3F5F8' }

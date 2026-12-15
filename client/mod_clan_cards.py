@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.18'
+VERSION = '0.6.19'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -222,6 +222,10 @@ def tile(key, width, height=42):
     return game_image('ctm', key, width, height)
 
 
+def stat_value(value):
+    return font(value, WAITING, 13)
+
+
 def setup_rows(setup):
     for key, title in GROUPS:
         items = setup.get(key)
@@ -240,12 +244,9 @@ def setup_rows(setup):
                 notes.append(u'%d. %s' % (len(parts) + 1, SHELL_LABELS.get(code, name) if shell else name))
                 icon = tile('blank', 42)
             if shell and isinstance(item.get('count'), (int, long)):
-                count = item['count']
-                if 0 < count <= 999:
-                    badge = u''.join(tile('digit' + d if d != ' ' else 'blank', w)
-                                     for d, w in zip(str(count).center(3), (11, 12, 11)))
-                else:
-                    badge = font(u'×%d' % count, BRIGHT, 14)
+                # Keep the number in one text run, with remaining width after it.
+                count = unicode(item['count'])
+                badge = u' ' + stat_value(count) + tile('blank', max(1, 31 - 6 * len(count)))
             else:
                 badge = tile(variant if variant in VARIANTS else 'blank', 34)
             parts.append(icon + badge)
@@ -308,7 +309,7 @@ def crew_rows(rows):
             icon = perk_icons().get(name)
             item = icon or font(name, MUTED, 13)
             if progress != '100%':
-                item += u' ' + font(progress, WAITING, 13)
+                item += u' ' + stat_value(progress)
             size = (36 if icon else len(name) * 7 + 8) + (32 if progress != '100%' else 0)
             if parts and width + size > 368:
                 yield label + u' '.join(parts)

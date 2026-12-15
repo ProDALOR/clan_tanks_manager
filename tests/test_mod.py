@@ -49,10 +49,15 @@ assert mod.MUTED in mod.quick_header('Player', None, None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
-assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', 'ctm/digit1.png', u'Экипаж 5/5', mod.ACCENT))
+assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', mod.font('10', mod.WAITING, 13), u'Экипаж 5/5', mod.ACCENT))
 shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
     dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
-assert all('ctm/digit%s.png' % n in shells for n in '250') and 'Empty' not in shells and u'Пусто' not in shells
+assert mod.font('250', mod.WAITING, 13) in shells and 'Empty' not in shells and u'Пусто' not in shells
+ammo = mod.quick_text(dict(body=u'Танк', setup=dict(shells=[
+    dict(icon='ARMOR_PIERCING', count=n) for n in (39, 9, 100)])))
+assert 'ctm/digit' not in ammo
+for count in ('39', '9', '100'):
+    assert mod.font(count, mod.WAITING, 13) in ammo
 skills = dict(repair=Obj(userString=u'Ремонт', icon='repair.png'),
               missing=Obj(userString=u'Навык', icon=None),
               camouflage=Obj(userString=u'Маскировка', icon=None))
