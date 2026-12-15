@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.12'
+VERSION = '0.6.13'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -210,40 +210,38 @@ SHELL_LABELS = {'ARMOR_PIERCING': u'ББ', 'ARMOR_PIERCING_CR': u'БП',
                 'HOLLOW_CHARGE': u'КС', 'HIGH_EXPLOSIVE': u'ОФ'}
 
 
+GRADE_COLORS = {'bond': '#D5A5FF', 'trophy': '#FFBE72', 'trophyUp': '#FFBE72'}
+
+
 def setup_rows(setup, rich):
     for key, title in GROUPS:
         items = setup.get(key)
-        group = font(title.upper(), ACCENT, 12) if rich else title
-        labels, icons = [], []
-        for item in (items[:6] if isinstance(items, list) else []):
-            if not isinstance(item, dict):
+        if not isinstance(items, list):
+            continue
+        parts = []
+        shell = key == 'shells'
+        for item in items[:6]:
+            if not isinstance(item, dict) or (shell and item.get('count') == 0):
                 continue
-            shell = key == 'shells'
-            if shell and item.get('count') == 0:
-                continue
-            icon = game_image('icons/shell/big' if shell else 'icons/artefact', item.get('icon'), 36, 36)
+            code = item.get('icon')
+            icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 32, 32) if rich else None
             label = clean(item.get('name') or u'—')
             if shell:
-                label = SHELL_LABELS.get(item.get('icon'), label)
-            mark = VARIANTS.get(item.get('variant')) if key == 'optDevices' else None
+                label = SHELL_LABELS.get(code, label)
+            variant = item.get('variant') if key == 'optDevices' else None
+            mark = VARIANTS.get(variant)
+            part = icon or (font(label, BRIGHT, 13) if rich else label)
             if mark:
-                label = u'[%s] %s' % (mark, label)
+                part += font(mark, GRADE_COLORS.get(variant, '#7BD8FF'), 13) if rich else u' [%s]' % mark
             if shell and isinstance(item.get('count'), (int, long)):
                 count = u'×%d' % item['count']
-                label += u' ' + count
-            if icon:
-                icons.append(icon)
-            labels.append(label)
-        if not labels:
-            continue
-        if rich:
-            if icons:
-                yield group + u'    ' + u'   '.join(icons)
+                part += font(count, BRIGHT, 14) if rich else u' ' + count
+            parts.append(part)
+        if parts:
+            if rich:
+                yield font(title, MUTED, 13) + u'    ' + u'    '.join(parts)
             else:
-                yield group
-            yield font(u' · ', MUTED, 12).join(font(label, BRIGHT, 13) for label in labels)
-        else:
-            yield group + u'   ' + u'  ·  '.join(labels)
+                yield title + u'   ' + u'  ·  '.join(parts)
 
 
 def quick_text(card, model=None, age=None, rich=True):
@@ -260,7 +258,7 @@ def quick_text(card, model=None, age=None, rich=True):
     info = u' · '.join(x for x in (tier, CLASSES.get(model.get('type'))) if x)
     if vehicle:
         if rich:
-            image = game_image('shop/vehicles/180x135', model.get('art'), 144, 108)
+            image = game_image('shop/vehicles/180x135', model.get('art'), 104, 78)
             if image:
                 lines.append(image)
             lines.append(font(vehicle, BRIGHT, 20) + (u'    ' + font(info, ACCENT, 14) if info else u''))
@@ -269,36 +267,27 @@ def quick_text(card, model=None, age=None, rich=True):
     if card.get('excluded') is True:
         warning = u'Не подходит по условиям команды'
         lines.append(font(warning, WAITING, 14) if rich else warning)
-    crew_at = next((i for i, line in enumerate(body) if line.startswith(u'Экипаж ')), len(body))
-    progress = body[1] if len(body)>1 and body[1].startswith((u'элитная', u'не элитная')) else None
-    if progress:
-        lines.append(font(progress, MUTED, 13) if rich else clean(progress))
-    if crew_at < len(body):
-        crew = re.match(ur'^Экипаж (\d+)/(\d+)', body[crew_at])
-        color = READY if crew and crew.group(1) == crew.group(2) else WAITING
-        lines.append(font(body[crew_at], color, 14) if rich else clean(body[crew_at]))
+    stats = []
+    if len(body)>1 and body[1].startswith((u'элитная', u'не элитная')):
+        unlocked = re.search(ur'открыто (\d+/\d+)', body[1])
+        if body[1].startswith(u'элитная'):
+            stats.append(font(u'★ Элита', ACCENT, 13) if rich else u'Элита')
+        elif unlocked:
+            stats.append(u'Исследовано ' + unlocked.group(1))
+    crew = re.search(ur'^Экипаж (\d+)/(\d+)', card.get('body', u''), re.M)
+    if crew:
+        color = READY if crew.group(1) == crew.group(2) else WAITING
+        stats.append(font(crew.group(), color, 13) if rich else crew.group())
+    if stats:
+        lines.append(u'    '.join(stats))
     if isinstance(setup, dict) and setup:
-        rows = list(setup_rows(setup, rich))
-        if rows and not rich:
-            lines.append(u'')
-        lines.extend(rows)
-    start = 2 if progress else 1 if vehicle and len(body)>1 else 0
-    details = [line for line in body[start:crew_at]
-               if not (setup and line.startswith((u'Оборудование —', u'Снаряжение —')))]
-    for section in (details[:7], body[crew_at+1:crew_at+9]):
-        if section and lines and not rich:
-            lines.append(u'')
-        for line in section:
-            label, sep, value = line.partition(u' — ')
-            if not sep:
+        lines.extend(setup_rows(setup, rich))
+    elif len(body) == 1 and body[0] != vehicle:
+        lines.append(font(body[0], MUTED, 13) if rich else clean(body[0]))
+    else:
+        for line in body:
+            if line.startswith((u'Оборудование —', u'Снаряжение —')):
                 lines.append(font(line, MUTED, 13) if rich else clean(line))
-                continue
-            if len(value)>58:
-                value = value[:57].rstrip() + u'…'
-            if rich:
-                lines.append(font(label, MUTED, 12) + u'   ' + font(value, BRIGHT, 13))
-            else:
-                lines.append(clean(label) + u'  ·  ' + clean(value))
     if rich and age is not None:
         lines.append(font(u'Обновлено %d с назад' % age, MUTED, 12))
     return u'\n'.join(lines)
@@ -1084,13 +1073,18 @@ class Room(object):
                 raise ValueError('HTTP %s' % response.responseCode)
             cards = json.loads(response.body)
             for pid, card in cards.iteritems():
+                # Keep the local row. Server echoes add null counts and normalize
+                # flags, triggering two redundant redraws at each heartbeat.
+                if pid == self.player and self.kind in ('train', 'fort'):
+                    continue
                 if pid not in self.names or not isinstance(card['body'], basestring):
                     continue
                 if len(card['body']) > 2400 or re.search(ur'[<>{}&]', card['body']):
                     continue
                 self.cards[pid] = (sent - max(0, card['age']) / 1000., card)
             for pid in set(self.cards) - set(cards):
-                del self.cards[pid]
+                if pid != self.player or self.kind not in ('train', 'fort'):
+                    del self.cards[pid]
             self.refresh_tooltips()
             self.warned = False
         except Exception:
@@ -1123,7 +1117,7 @@ class Room(object):
         except Exception as error:
             hover_log(self.kind + ' refresh failed: ' + type(error).__name__)
 
-    def read(self, pid, native=False):
+    def read(self, pid, native=False, roster=False):
         if pid not in self.names:
             return
         name, cd, ready = self.names[pid]
@@ -1138,6 +1132,8 @@ class Room(object):
         model = rows[0] if rows else None
         if ready is None and fresh:
             ready = card.get('ready')
+        if roster:
+            return quick_text(card, model, rich=self.kind == 'train') if fresh else None
         if native:
             text = quick_text(card, model, rich=False)
             return u'%s  ·  %s' % (clean(name), ready_style(ready)[0]), text, age if fresh else None
@@ -1262,13 +1258,13 @@ def tooltip_row(room, row):
     name, cd, ready = room.names[pid]
     if row.get('userName') and clean(row['userName']) != name:
         return row
-    _, body, age = room.read(pid, native=True)
-    if age is None:
+    body = room.read(pid, roster=True)
+    if not body:
         return row
     full = clean(row.get('fullName') or name)
-    header = full + u'   ·   ' + ready_style(ready)[0]
+    header = quick_header(full, ready, 0) if room.kind == 'train' else full + u'   ·   ' + ready_style(ready)[0]
     hover_log(room.kind + ' row populated')
-    return dict(row, fullName=(header + u'\n\n' + body).encode('utf-8'))
+    return dict(row, fullName=(header + u'\n' + body).encode('utf-8'))
 
 
 def training_tooltips(original):

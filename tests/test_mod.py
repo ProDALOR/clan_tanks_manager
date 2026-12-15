@@ -38,7 +38,7 @@ devices = [Obj(userName='Test', isTrophy=False, isDeluxe=True),
            Obj(userName='Test', isTrophy=False)]
 kit = mod.compact_setup(Obj(optDevices=Obj(installed=devices)))
 assert [d.get('variant') for d in kit['optDevices']] == ['bond', 'trophy', 'trophyUp', 'exp3', None]
-assert u'[Т↑]' in mod.quick_text(dict(body='test', setup=kit))
+assert u'Т↑' in mod.quick_text(dict(body='test', setup=kit))
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
 assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
@@ -119,7 +119,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     tip = mod.tooltip(lambda manager, text: text)
     text = tip(None, '{HEADER}Player[CLAN]{/HEADER}').decode('utf8')
     assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
-    assert u'Навык 89%' in b.read('1')[1]
+    assert u'Навык' not in b.read('1')[1]
     assert not hasattr(b, 'open')
     assert u'Обновлено' in text
     if mode == 'fort':
@@ -138,7 +138,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         make_rows = mod.training_tooltips(training_rows)
         own = make_rows(view)['listData']
         assert 'Player [CLAN]' in own[0]['fullName'] and own[0]['userName'] == 'Player'
-        assert u'Навык 89%' in own[0]['fullName'].decode('utf8')
+        assert 'rammer.png' in own[0]['fullName'] and '<img' in own[0]['fullName']
+        assert u'Навык' not in own[0]['fullName'].decode('utf8')
         assert u'Экипаж' in own[1]['fullName'].decode('utf8')
         assert own[2]['fullName'] == 'Guest'
         refreshed = []
@@ -146,6 +147,16 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         b.refresh_tooltips()
         b.refresh_tooltips()
         assert len(refreshed) == 1
+        # A local update and the normalized server response must not dismiss hover.
+        before = b.cards[b.player]
+        echo = json.loads(json.dumps(before[1]))
+        echo['age'] = 0
+        echo['excluded'] = False
+        for device in echo['setup']['optDevices']:
+            device['count'] = None
+        peer = dict(b.cards['1'][1], age=0)
+        b.receive(b.room, b.sent, Obj(responseCode=200, body=json.dumps({'1':peer, b.player:echo})))
+        assert b.cards[b.player] is before and len(refreshed) == 1
         del view._showRosters
     if mode in ('squad', 'comp7'):
         # The Wulf view owns both hover and dismissal. No DialogsInterface or HTTP call.
@@ -192,7 +203,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         hover = create(panel, event, 51)
         assert hover.contentID == 77 and u'Player' in hover.header and u'[CLAN]' in hover.header
         assert u'Экипаж 1/2' in hover.body and u'Тест' in hover.body and '<img' not in hover.body
-        assert '8100' in hover.note and u'Навык 89%' in hover.body and u'Модуль' in hover.body
+        assert '8100' in hover.note and u'Навык' not in hover.body and u'Модуль' not in hover.body
         populate = mod.enable_squad_hover(lambda *args: 7)
         common.setRating = lambda x: setattr(common, 'getRating', lambda: x)
         assert populate(panel, '1', True, {}, {}, slot) == 7
