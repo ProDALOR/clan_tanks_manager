@@ -1,113 +1,143 @@
 use super::*;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::PathBuf;
+use zip::ZipArchive;
 
-// Only local previews and the icon folders used by the cards are indexed.
-const ICONS: &[(&str, &str)] = &[
+const GROUPS: &[(&str, &str)] = &[
+    ("small", "gui/maps/shop/vehicles/180x135/"),
+    ("large", "gui/maps/shop/vehicles/600x450/"),
     ("nation", "gui/maps/icons/flags/60x40/"),
     ("item", "gui/maps/icons/artefact/"),
     ("shell", "gui/maps/icons/shell/big/"),
     ("module", "gui/maps/icons/modules/"),
     ("role", "gui/maps/icons/tankmen/roles/30x30/"),
 ];
-pub struct Entry {
-    path: PathBuf,
-    offset: u64,
-    len: u64,
-    stored: bool,
+const LIMIT: u64 = 4_000_000;
+
+struct Entry {
+    source: Arc<Mutex<ZipArchive<File>>>,
+    name: String,
 }
-pub type Catalog = Map<String, Entry>;
-pub fn catalog() -> Catalog {
-    let mut index = Map::new();
-    let base =
-        PathBuf::from(std::env::var("TANKI_DIR").unwrap_or_else(|_| "C:/Games/Tanki".into()));
-    for n in 1..=2 {
-        let file = base.join(format!("res/packages/gui-part{n}.pkg"));
-        let Ok(f) = File::open(&file) else { continue };
-        let Ok(mut archive) = zip::ZipArchive::new(f) else {
-            continue;
-        };
-        let paths = archive
-            .file_names()
-            .filter(|s| {
-                (s.starts_with("gui/maps/shop/vehicles/")
-                    || ICONS.iter().any(|(_, dir)| s.starts_with(dir)))
-                    && s.ends_with(".png")
-            })
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        for path in paths {
-            let Ok(item) = archive.by_name(&path) else {
+#[derive(Default)]
+pub struct Catalog {
+    entries: Map<String, Entry>,
+    standalone: bool,
+}
+
+fn valid_file(name: &str) -> bool {
+    name.strip_suffix(".png").is_some_and(|stem| {
+        (1..=100).contains(&stem.len())
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
+}
+
+impl Catalog {
+    fn index(&mut self, archive: ZipArchive<File>) {
+        // Keep the index and its file together even if the archive is replaced.
+        let source = Arc::new(Mutex::new(archive));
+        let archive = source.lock().unwrap();
+        for name in archive.file_names() {
+            let Some((folder, file)) = name.rsplit_once('/') else {
                 continue;
             };
-            if item.size() > 4000000 {
+            if !valid_file(file) {
                 continue;
             }
-            index.insert(
-                path,
+            let Some((group, _)) = GROUPS.iter().find(|(group, dir)| {
+                if self.standalone {
+                    folder == *group
+                } else {
+                    folder == dir.trim_end_matches('/')
+                }
+            }) else {
+                continue;
+            };
+            self.entries.insert(
+                format!("{group}/{file}"),
                 Entry {
-                    path: file.clone(),
-                    offset: item.data_start(),
-                    len: item.size(),
-                    stored: item.compression() == zip::CompressionMethod::Stored,
+                    source: source.clone(),
+                    name: name.into(),
                 },
             );
         }
     }
+
+    fn read(&self, group: &str, file: &str) -> Option<Vec<u8>> {
+        let entry = self.entries.get(&format!("{group}/{file}")).or_else(|| {
+            if group == "small" {
+                self.entries.get(&format!("large/{file}"))
+            } else {
+                None
+            }
+        })?;
+        let mut archive = entry.source.lock().ok()?;
+        let image = archive.by_name(&entry.name).ok()?;
+        if image.size() > LIMIT {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(image.size() as usize);
+        image.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() <= LIMIT as usize && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then_some(bytes)
+    }
+}
+
+pub fn catalog() -> Catalog {
+    let mut index = Catalog::default();
+    let default = PathBuf::from("/data/clan-art.zip");
+    let pack = std::env::var_os("CLAN_ART_PACK")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| default.is_file().then_some(default));
+    if let Some(path) = pack {
+        let f = File::open(&path)
+            .unwrap_or_else(|e| panic!("Cannot open image pack {}: {e}", path.display()));
+        index.standalone = true;
+        index.index(ZipArchive::new(f).expect("Invalid Clan Cards image pack"));
+        assert!(
+            index.entries.keys().any(|k| k.starts_with("large/")),
+            "No vehicle previews in Clan Cards image pack"
+        );
+        eprintln!("Clan Cards image pack: {} entries", index.entries.len());
+        return index;
+    }
+    let base =
+        PathBuf::from(std::env::var("TANKI_DIR").unwrap_or_else(|_| "C:/Games/Tanki".into()));
+    for n in 1..=2 {
+        let Ok(file) = File::open(base.join(format!("res/packages/gui-part{n}.pkg"))) else {
+            continue;
+        };
+        if let Ok(archive) = ZipArchive::new(file) {
+            index.index(archive)
+        }
+    }
     index
 }
+
 pub async fn image(
     State(app): State<Shared>,
-    Path((size, file)): Path<(String, String)>,
+    Path((group, file)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, Code> {
-    if headers.contains_key("x-forwarded-for")
-        || !(matches!(size.as_str(), "small" | "large") || ICONS.iter().any(|(id, _)| *id == size))
-        || file.contains(['/', '\\'])
+    if (!app.art.standalone && headers.contains_key("x-forwarded-for"))
+        || !GROUPS.iter().any(|(id, _)| *id == group)
+        || !valid_file(&file)
     {
         return Err(Code::NOT_FOUND);
     }
-    let dim = if size == "large" {
-        "600x450"
-    } else {
-        "180x135"
-    };
-    let data = tokio::task::spawn_blocking(move || {
-        let (key, entry) = if let Some((_, dir)) = ICONS.iter().find(|(id, _)| *id == size) {
-            app.art.get_key_value(&format!("{dir}{file}"))?
-        } else {
-            app.art
-                .get_key_value(&format!("gui/maps/shop/vehicles/{dim}/{file}"))
-                .or_else(|| {
-                    app.art
-                        .get_key_value(&format!("gui/maps/shop/vehicles/600x450/{file}"))
-                })?
-        };
-        let mut f = File::open(&entry.path).ok()?;
-        let mut bytes = Vec::new();
-        if entry.stored {
-            f.seek(SeekFrom::Start(entry.offset)).ok()?;
-            f.take(entry.len).read_to_end(&mut bytes).ok()?;
-        } else {
-            let mut z = zip::ZipArchive::new(f).ok()?;
-            z.by_name(key)
-                .ok()?
-                .take(4000000)
-                .read_to_end(&mut bytes)
-                .ok()?;
-        }
-        bytes.starts_with(b"\x89PNG").then_some(bytes)
-    })
-    .await
-    .ok()
-    .flatten()
-    .ok_or(Code::NOT_FOUND)?;
+    let data = tokio::task::spawn_blocking(move || app.art.read(&group, &file))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(Code::NOT_FOUND)?;
     Ok((
         [
             ("content-type", "image/png"),
             ("cache-control", "private, max-age=3600"),
             ("cross-origin-resource-policy", "same-origin"),
+            ("x-content-type-options", "nosniff"),
         ],
         data,
     ))

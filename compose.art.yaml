@@ -1,0 +1,11 @@
+services:
+  server:
+    environment:
+      CLAN_ART_PACK: /assets/clan-art.zip
+    volumes:
+      - type: bind
+        source: "${ART_PACK_PATH:-./dist/clan-art.zip}"
+        target: /assets/clan-art.zip
+        read_only: true
+        bind:
+          create_host_path: false
