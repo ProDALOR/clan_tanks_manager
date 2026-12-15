@@ -52,6 +52,17 @@ assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый'
 shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
     dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
 assert u'×250' in shells and 'Empty' not in shells and u'Пусто' not in shells
+for package in ('gui', 'gui.shared', 'gui.shared.gui_items'):
+    sys.modules[package] = Obj(__path__=[])
+sys.modules['items'] = Obj(tankmen=Obj(SKILL_NAMES=['repair', 'missing']))
+sys.modules['gui.shared.gui_items.Tankman'] = Obj(getSkillUserName=lambda key: u'Ремонт',
+                                                 getSkillIconName=lambda key: key + '.png')
+sys.modules['ResMgr'] = Obj(isFile=lambda path: path.endswith('medium/repair.png'))
+crew_preview = mod.quick_text(dict(body=u'Танк\nЭкипаж 2/2\nКомандир 100% — Ремонт 100%, Навык 89%\nМеханик-водитель 92% — без навыков'))
+assert 'medium/repair.png' in crew_preview and '100%' not in crew_preview
+assert all(x in crew_preview for x in (u'Командир', u'Механик-водитель', u'Без навыков', u'Навык', '89%', '92%'))
+for key in ('items', 'gui.shared.gui_items.Tankman', 'ResMgr'):
+    del sys.modules[key]
 tank = Obj(intCD=700, userName='Тестовая машина', level=10, xp=100, isElite=True,
            gun=Obj(userName='Модуль'), optDevices=group, consumables=group,
            getEliteStatusProgress=lambda: (set([1]), set(), set([1])),
@@ -119,7 +130,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     tip = mod.tooltip(lambda manager, text: text)
     text = tip(None, '{HEADER}Player[CLAN]{/HEADER}').decode('utf8')
     assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
-    assert u'Навык' not in b.read('1')[1]
+    assert u'Навык' in b.read('1')[1] and u'89%' in text
     assert not hasattr(b, 'open')
     assert u'Обновлено' in text
     if mode == 'fort':
@@ -140,7 +151,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         own = make_rows(view)['listData']
         assert 'Player [CLAN]' in own[0]['fullName'] and own[0]['userName'] == 'Player'
         assert 'rammer.png' in own[0]['fullName'] and '<img' in own[0]['fullName']
-        assert u'Навык' not in own[0]['fullName'].decode('utf8')
+        assert u'Навык' in own[0]['fullName'].decode('utf8')
         assert u'Экипаж' in own[1]['fullName'].decode('utf8')
         assert own[2]['fullName'] == 'Guest'
         refreshed = []
@@ -207,7 +218,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         hover = create(panel, event).text
         assert len(loaded) == 1 and hover.startswith('{HEADER}<font') and 'Player [CLAN]' in hover
         assert u'Экипаж 1/2' in hover and u'Тест' in hover and '<img' in hover and 'rammer.png' in hover
-        assert 'WTR 8100' in hover and u'Навык' not in hover and u'Модуль' not in hover
+        assert 'WTR 8100' in hover and u'Навык' in hover and u'Модуль' not in hover
         populate = mod.enable_squad_hover(lambda *args: 7)
         common.setRating = lambda x: setattr(common, 'getRating', lambda: x)
         assert populate(panel, '1', True, {}, {}, slot) == 7

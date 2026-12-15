@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.15'
+VERSION = '0.6.16'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -228,7 +228,7 @@ def setup_rows(setup):
             if not isinstance(item, dict) or (shell and item.get('count') == 0):
                 continue
             code = item.get('icon')
-            icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 36, 36)
+            icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 42, 42)
             label = clean(item.get('name') or u'—')
             if shell:
                 label = SHELL_LABELS.get(code, label)
@@ -242,8 +242,69 @@ def setup_rows(setup):
                 part += font(count, BRIGHT, 14)
             parts.append(part)
         if parts:
-            yield font(title, MUTED, 13) + u'    ' + u'    '.join(parts)
+            yield font(title, MUTED, 15) + u'    ' + u'    '.join(parts)
 
+
+
+_perk_icons = None
+
+
+def perk_icons():
+    # Resolve localized names from existing room snapshots, including older mods.
+    global _perk_icons
+    if _perk_icons is None:
+        icons = {}
+        try:
+            import ResMgr
+            from items import tankmen
+            from gui.shared.gui_items.Tankman import getSkillUserName, getSkillIconName
+            for key in tankmen.SKILL_NAMES:
+                try:
+                    code = clean(getSkillIconName(key)).split('/')[-1].split('.')[0]
+                    if not re.match(r'^[A-Za-z0-9_-]{1,70}\Z', code):
+                        continue
+                    for size in ('medium', 'big', '22x22'):
+                        folder = 'icons/tankmen/skills/' + size
+                        if ResMgr.isFile('gui/maps/%s/%s.png' % (folder, code.encode('ascii'))):
+                            icons[clean(getSkillUserName(key))] = game_image(folder, code, 28, 28)
+                            break
+                except Exception:
+                    continue
+        except (ImportError, AttributeError, TypeError):
+            pass
+        _perk_icons = icons
+        hover_log('skill icons cached: %d' % len(icons))
+    return _perk_icons
+
+
+def crew_rows(rows):
+    for line in rows[:8]:
+        match = re.match(ur'^(.{1,40}) (\d{1,3})% — (.+)$', line)
+        if not match:
+            continue
+        role, level, skills = match.groups()
+        label = font(role, BRIGHT, 14)
+        if level != '100':
+            label += u' ' + font(level + u'%', WAITING, 13)
+        parts = []
+        width = len(role) * 7 + 24
+        for skill in skills.split(u', ')[:12]:
+            name, sep, progress = skill.rpartition(u' ')
+            if not sep or not re.match(ur'^\d{1,3}%$', progress):
+                continue
+            icon = perk_icons().get(name)
+            item = icon or font(name, MUTED, 13)
+            if progress != '100%':
+                item += u' ' + font(progress, WAITING, 13)
+            size = (36 if icon else len(name) * 7 + 8) + (32 if progress != '100%' else 0)
+            if parts and width + size > 368:
+                yield label + u'     ' + u'  '.join(parts)
+                label, parts, width = u'', [], 18
+            width += size
+            parts.append(item)
+        if not parts:
+            parts.append(font(u'Без навыков', MUTED, 13))
+        yield label + u'     ' + u'  '.join(parts)
 
 
 def quick_text(card, model=None, age=None):
@@ -258,10 +319,10 @@ def quick_text(card, model=None, age=None):
     tier = LEVELS[level] if isinstance(level, (int, long)) and 0 < level < len(LEVELS) else u''
     info = u' · '.join(x for x in (tier, CLASSES.get(model.get('type'))) if x)
     if vehicle:
-        image = game_image('shop/vehicles/180x135', model.get('art'), 120, 90)
+        image = game_image('shop/vehicles/180x135', model.get('art'), 152, 114)
         if image:
             lines.append(image)
-        lines.append(font(vehicle, BRIGHT, 20) + (u'    ' + font(info, ACCENT, 14) if info else u''))
+        lines.append(font(vehicle, BRIGHT, 23) + (u'    ' + font(info, ACCENT, 16) if info else u''))
     if card.get('excluded') is True:
         warning = u'Не подходит по условиям команды'
         lines.append(font(warning, WAITING, 14))
@@ -269,13 +330,13 @@ def quick_text(card, model=None, age=None):
     if len(body)>1 and body[1].startswith((u'элитная', u'не элитная')):
         unlocked = re.search(ur'открыто (\d+/\d+)', body[1])
         if body[1].startswith(u'элитная'):
-            stats.append(font(u'Элита', ACCENT, 13))
+            stats.append(font(u'Элита', ACCENT, 15))
         elif unlocked:
             stats.append(u'Исследовано ' + unlocked.group(1))
     crew = re.search(ur'^Экипаж (\d+)/(\d+)', card.get('body', u''), re.M)
     if crew:
         color = READY if crew.group(1) == crew.group(2) else WAITING
-        stats.append(font(crew.group(), color, 13))
+        stats.append(font(crew.group(), color, 15))
     if stats:
         lines.append(u'    '.join(stats))
     if isinstance(setup, dict) and setup:
@@ -286,6 +347,11 @@ def quick_text(card, model=None, age=None):
         for line in body:
             if line.startswith((u'Оборудование —', u'Снаряжение —')):
                 lines.append(font(line, MUTED, 13))
+    if crew:
+        roles = list(crew_rows(card['body'][crew.end():].splitlines()[1:]))
+        if roles:
+            lines.append(font(u'Навыки экипажа', ACCENT, 16))
+            lines.extend(roles)
     if age is not None:
         lines.append(font(u'Обновлено %d с назад' % age, MUTED, 12))
     return u'\n'.join(lines)
