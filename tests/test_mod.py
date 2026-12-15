@@ -181,7 +181,7 @@ try:
     sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
     mod.inventory = lambda: {tank.intCD: tank}
     mod.export_hangar(False)
-    endpoint = mod._base + '/v1/hangars?clan=DEMO'
+    endpoint = mod._base + '/api/hangars?clan=DEMO'
     public = json.load(urllib2.urlopen(endpoint))['players'][0]
     assert public['clan'] == 'DEMO' and public['name'] == 'Player_2'
     assert public['tanks'][0]['state'] == 'crew'

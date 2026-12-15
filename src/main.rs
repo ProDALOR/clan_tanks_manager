@@ -1341,13 +1341,14 @@ async fn serve(port: u16) {
     });
     let mut routes = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/clans", get(clans))
-        .route("/v1/hangars", get(list).post(upload))
+        .route("/api/clans", get(clans))
+        .route("/api/hangars", get(list))
+        .route("/v1/hangars", post(upload))
         .route("/v1/sync", post(sync))
-        .route("/v2/events", get(events))
-        .route("/v2/presence", get(presence))
-        .route("/v2/history/{id}", get(history))
-        .route("/v2/tank/{id}/{cd}", get(detail))
+        .route("/api/events", get(events))
+        .route("/api/presence", get(presence))
+        .route("/api/history/{id}", get(history))
+        .route("/api/tank/{id}/{cd}", get(detail))
         .route("/art/{size}/{file}", get(art::image));
     if std::env::var("CLAN_DEMO").as_deref() == Ok("1") {
         routes = routes.route_service("/demo", ServeFile::new("web/index.html"));

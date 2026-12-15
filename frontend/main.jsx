@@ -33,7 +33,7 @@ function useDirectory(clan){
     let revision=-1,latest=null,retry,attempt=0,request,disposed=false
     let streamState=null,members='',lastEvent=0,pollRequest,nextPoll=Date.now()+1500
     const tag=encodeURIComponent(clan)
-    const source=new EventSource('./v2/events?clan='+tag+'&delta=1')
+    const source=new EventSource('./api/events?clan='+tag+'&delta=1')
     const streaming=()=>Date.now()-lastEvent<22000
     const pending=()=>latest&&(revision!==latest.revision||members!==latest.ids.join(','))
     function publish(){
@@ -50,7 +50,7 @@ function useDirectory(clan){
       const timeout=setTimeout(()=>current.abort(),10000)
       try{
         const partial=revision>=0&&members===latest?.ids.join(',')&&revision<latest.revision
-        const list=await get('./v1/hangars?teams=1&clan='+tag+(partial?'&meta=1&since='+revision:''),current.signal)
+        const list=await get('./api/hangars?teams=1&clan='+tag+(partial?'&meta=1&since='+revision:''),current.signal)
         if(disposed)return
         setLatency(Math.round(performance.now()-start))
         setPlayers(prev=>{
@@ -82,7 +82,7 @@ function useDirectory(clan){
       const timeout=setTimeout(()=>current.abort(),8000)
       nextPoll=Date.now()+5000
       try{
-        const snapshot=await get('./v2/presence?clan='+tag,current.signal)
+        const snapshot=await get('./api/presence?clan='+tag,current.signal)
         if(disposed||current.signal.aborted||streaming())return
         latest=snapshot
         sync()
@@ -275,7 +275,7 @@ function roomRules(room){
 }
 function RoomHeading({room,catalog,enter}){
   return <h1 className="roomHeading">{roomTitle(room)}
-    {catalog.length>1&&<><Icon name="right"/><select aria-label="Сменить комнату" value={room.key} onChange={e=>enter(e.target.value)}>
+    {catalog.length>1&&<><Icon name="right"/><select aria-label="Сменить команду" value={room.key} onChange={e=>enter(e.target.value)}>
       {catalog.map(r=><option key={r.key} value={r.key}>{roomTitle(r)} ({r.people.length})</option>)}
     </select></>}
   </h1>
@@ -383,7 +383,7 @@ function RoomBoard({room,catalog,enter,offline}){
       <div className={'setupPopup '+(pinned?'fixed':'')} role={pinned?'dialog':'tooltip'} style={pinned?{}:{left:Math.max(8,Math.min(innerWidth-450,peek.rect.left+peek.rect.width*.47)),top:Math.max(8,Math.min(innerHeight-620,peek.rect.top-70))}}>
         {pinned&&<button id="close" onClick={()=>pin(null)}><Icon name="close"/></button>}
         <h3>{target.name} {target.clan&&'['+target.clan+']'}</h3><SelectedStatus ready={target.ready}/>
-        <div className="pulse">{target.guest||target.indirect?'Данные от участника комнаты':'Активность · '+age(target.liveAt)} {target.version&&' · v'+target.version}</div>
+        <div className="pulse">{target.guest||target.indirect?'Данные от участника команды':'Активность · '+age(target.liveAt)} {target.version&&' · v'+target.version}</div>
         {vehicle?<><div className="mini"><Picture v={vehicle} big/><h3>{vehicle.name}</h3><span className="muted">{vehicle.level?roman(vehicle.level)+' уровень':''} {vehicle.crew?' · Экипаж '+vehicle.crew:''}</span></div>
         {room.kind!=='clan'&&restriction(target,vehicle)&&<p className="invalid">Машина не подходит. {restriction(target,vehicle)}</p>}
         {target.stale?<p>Последняя известная машина. Связь прервана.</p>:target.setup?<QuickSetup setup={target.setup}/>:target.guest?<p>Игрок не передаёт комплектацию.</p>:<Details key={target.id+'-'+vehicle.cd} p={target} t={vehicle} compact/>}</>:<p>{selectionLabel(target)}</p>}
@@ -420,7 +420,7 @@ function Details({p,t,compact=false,inline=false}){
     let active=true
     update(null)
     const key=[p.id,t.cd,p.at,p.current,p.stale].join('/')
-    loadDetails(key,'./v2/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({body:'\nНет снимка машины.'})})
+    loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({body:'\nНет снимка машины.'})})
     return ()=>{active=false}
   },[p.id,t.cd,p.at,p.current,p.stale])
   const d=data?.details
@@ -450,7 +450,7 @@ function Modal({data,close}){
   const {p,t}=data
   return <dialog id="panel" ref={ref} onCancel={close} onClick={e=>{if(e.target===ref.current)close()}}><div className="inner"><button id="close" aria-label="Закрыть" onClick={close}><Icon name="close"/></button>
     {p?<><div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name} · {p.clan||'Без клана'}</p></div><div id="body"><Details p={p} t={t}/></div></>:<>
-    <h2>Комнаты и ангары</h2><p>Включите publishHangar для открытой публикации ангара и enabled для обмена внутри комнаты. Для смены клана нажмите на его тег. В игровых комнатах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В комнате отображается выбранная участником машина. При просмотре другой машины нажмите «К выбору игрока», чтобы вернуться.</p><p>F7 — сайт, F8 — карточки участников, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
+    <h2>Игроки и команды</h2><p>Включите publishHangar для открытой публикации ангара и enabled для обмена внутри команды. Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде отображается выбранная участником машина. При просмотре другой машины нажмите «К выбору игрока», чтобы вернуться.</p><p>F7 — сайт, F8 — карточки участников, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
   </div></dialog>
 }
 function PlayerTip({p,t,rect}){
@@ -492,7 +492,7 @@ function Preview({p,t,select,reason}){
     <div className="spec">
       <div><Icon name="rank"/>Прокачка<strong>{pct(t)} {t.elite&&<b title="Элитная машина">★</b>}</strong>{t.progress!=null&&<span className="meter"><i style={{width:pct(t)}}/></span>}</div>
       <div><Icon name="users"/>Экипаж<strong>{t.crew||'—'}</strong>{ratio!=null&&<span className={'meter crewMeter'+(ratio<100?' partial':'')}><i style={{width:ratio+'%'}}/>{Array.from({length:Math.min(12,total)-1},(_,i)=><b key={i} style={{left:(i+1)*100/total+'%'}}/>)}</span>}</div>
-      <div><Icon name="rooms"/>Комната<strong>{p.room?roomTitle(p.room):'Ангар'}</strong></div><div title={time(p.at)}><Icon name="clock"/>Снимок ангара<strong className={status(p,t)==='stale'?'invalid':''}>{demo?'Демо':age(p.at)}</strong></div></div>
+      <div><Icon name="rooms"/>Команда<strong>{p.room?roomTitle(p.room):'Ангар'}</strong></div><div title={time(p.at)}><Icon name="clock"/>Снимок ангара<strong className={status(p,t)==='stale'?'invalid':''}>{demo?'Демо':age(p.at)}</strong></div></div>
   </div><section className="inlineDetails"><Details key={p.id+'-'+t.cd} p={p} t={t} inline/></section></>
 }
 function RoomList({rooms,enter}){
@@ -503,7 +503,7 @@ function RoomList({rooms,enter}){
     if(cover)used.add(cover.art)
     return cover
   })
-  return <section className="catalog">{!rooms.length&&<div id="empty">Сейчас нет активных комнат.</div>}
+  return <section className="catalog">{!rooms.length&&<div id="empty">Сейчас нет активных команд.</div>}
     {rooms.map((r,index)=><button className="roomCard" key={r.key} data-key={r.key} onClick={()=>enter(r.key)}>
       <span className="roomCover">
         <Picture v={covers[index]} big/>
@@ -535,7 +535,7 @@ function ClanPicker(){
     let timer
     async function load(){
       try{
-        const list=await get('./v1/clans',controller.signal)
+        const list=await get('./api/clans',controller.signal)
         if(!controller.signal.aborted){setClans(list);fail(false)}
       }catch{if(!controller.signal.aborted)fail(true)}
       if(!controller.signal.aborted)timer=setTimeout(load,10000)
@@ -558,12 +558,12 @@ function ClanPicker(){
       <div className="gateCopy">
         <div className="gateMode">{demo?'Предпросмотр':'Окно командира'}</div>
         <h1>Выберите клан</h1>
-        <p>Введите тег, чтобы открыть ангары и комнаты клана.</p>
+        <p>Введите тег, чтобы увидеть игроков и команды клана.</p>
         <form onSubmit={e=>{e.preventDefault();if(results[0])location.assign(link(results[0].tag))}}>
           <label className="clanSearch"><Icon name="search"/><input type="search" autoFocus autoComplete="off" maxLength={34} id="clan" aria-label="Тег клана" placeholder="Тег клана" value={text} onChange={e=>edit(e.target.value)}/></label>
         </form>
         <div className="clanResults" aria-live="polite">
-          {results.map(c=><a className="clanResult" key={c.tag} href={link(c.tag)}><Icon name="shield"/><strong>[{c.tag}]</strong><span>Ангары · {c.count}</span><Icon name="right"/></a>)}
+          {results.map(c=><a className="clanResult" key={c.tag} href={link(c.tag)}><Icon name="shield"/><strong>[{c.tag}]</strong><span>Игроки · {c.count}</span><Icon name="right"/></a>)}
           {failed?<p>Нет связи с сервером. Повторяем запрос…</p>:!clans?<p>Загрузка…</p>:!all.length?<p>Ожидаем первую публикацию ангара.</p>:term&&!results.length?<p>Клан не найден. Проверьте тег или дождитесь публикации ангара.</p>:null}
           {clans&&!results.length&&/^[A-Z0-9_-]+$/.test(term)&&<a className="clanResult" href={link(term)}><Icon name="shield"/><strong>[{term}]</strong><span>Ждать данные</span><Icon name="right"/></a>}
           {!term&&all.some(c=>!c.tag)&&<a href={link('')}>Игроки без клана</a>}
@@ -597,7 +597,7 @@ function Finder({rows,pick}){
 function History({player}){
   const [log,setLog]=useState(null)
   return <details className="history" onToggle={e=>{
-    if(e.currentTarget.open&&!log)get('./v2/history/'+player.id).then(setLog).catch(()=>setLog([]))
+    if(e.currentTarget.open&&!log)get('./api/history/'+player.id).then(setLog).catch(()=>setLog([]))
   }}><summary>История обновлений</summary>{log?.length?log.map(row=><div key={row.at}>{new Date(row.at).toLocaleString('ru')} · Машин {row.count} · Пропущено {row.skipped}</div>):log?'Пока нет записей':'Загрузка…'}</details>
 }
 function App({clan}){
@@ -689,21 +689,21 @@ function App({clan}){
     <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={refresh}><Icon name="reset"/></button></div>
   </PortalHeader>
   <main className={'wrap '+(room&&!garage?'inRoom ':'')+(offline?'offline':'')}>
-    <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Ангары <small>{clanRows.length}</small></button>
-    <button className={view!=='players'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Комнаты <small>{catalog.length}</small></button></div>
+    <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Игроки <small>{clanRows.length}</small></button>
+    <button className={view!=='players'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Команды <small>{catalog.length}</small></button></div>
     {offline&&rows.length>0&&<div className="syncWarning">Показаны последние данные. Готовность могла измениться.</div>}
     {diagnostics&&<section className="diagnostics"><button onClick={()=>diagnose(false)} aria-label="Закрыть диагностику"><Icon name="close"/></button>
       <strong>Сервер · {connection}</strong>{latency!=null&&' · Последний запрос ангаров '+latency+' мс'}
-      <p>Ангары · {clanRows.length} · С активным клиентом {clanRows.filter(a=>a.liveAt).length}</p>
+      <p>Игроки · {clanRows.length} · С активным клиентом {clanRows.filter(a=>a.liveAt).length}</p>
       {clanRows.map(a=><div key={a.id}><b>{a.name}</b> · {a.liveAt?'Сигнал '+age(a.liveAt):'Нет сигнала'} · Ангар {age(a.at)} · {a.version?'v'+a.version:'Версия неизвестна'} {(!a.version||['0.6.0','0.6.1','0.6.2','0.6.3','0.6.4'].includes(a.version)||/^0\.[0-5]\./.test(a.version))&&!demo&&<span className="invalid"> · Обновите мод до 0.6.5</span>}{!demo&&<History key={a.at} player={a}/>}</div>)}
     </section>}
-    {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Ангары участников</button></div>}
+    {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Техника участников</button></div>}
     {offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>
     {room&&garage&&<RoomHeading room={room} catalog={catalog} enter={enter}/>}
     {gameRoom&&garage&&<div className="gameRules">
-      <label><input type="checkbox" checked={!!hasRules&&applyRules} disabled={!hasRules} onChange={e=>{setRules(e.target.checked);setInspect(null)}}/>Условия комнаты</label>
+      <label><input type="checkbox" checked={!!hasRules&&applyRules} disabled={!hasRules} onChange={e=>{setRules(e.target.checked);setInspect(null)}}/>Условия команды</label>
       <span>{roomRules(room)}</span>
-      <span>{hasRules&&applyRules?'Показано '+pool.length+' из '+source.reduce((n,p)=>n+p.tanks.length,0):'Без ограничений комнаты'}</span>
+      <span>{hasRules&&applyRules?'Показано '+pool.length+' из '+source.reduce((n,p)=>n+p.tanks.length,0):'Без ограничений команды'}</span>
     </div>}
     <div className="filters">
       <label className="search"><Icon name="search"/><input id="query" type="search" list="models" value={filters.query} onChange={e=>filter('query',e.target.value)} placeholder="Танк или ник" aria-label="Танк или ник"/><datalist id="models">{[...new Set(pool.map(t=>t.name))].sort().map(n=><option key={n} value={n}/>)}</datalist></label>
@@ -713,7 +713,7 @@ function App({clan}){
     </div>
     {model&&<button className="modelTag" onClick={()=>pick(null)}>{model.name} · Владельцы {visible.length}<Icon name="close"/></button>}
     {finder&&<Finder rows={garageRows.map(p=>({...p,tanks:p.allowed||p.tanks}))} pick={v=>{reset();pick(v);find(false)}}/>}
-    {!chosen?<div id="empty">{view!=='players'&&!room?'Ожидаем состав комнаты. ':rows.length?'Нет совпадений. ':'Ожидаем данные ангара. '}{hasRules&&applyRules?<button id="clear" onClick={()=>{setRules(false);reset()}}>Показать всю технику</button>:<button id="clear" onClick={()=>enter('players')}>Игроки клана</button>}</div>:
+    {!chosen?<div id="empty">{view!=='players'&&!room?'Ожидаем состав команды. ':rows.length?'Нет совпадений. ':'Ожидаем данные ангара. '}{hasRules&&applyRules?<button id="clear" onClick={()=>{setRules(false);reset()}}>Показать всю технику</button>:<button id="clear" onClick={()=>enter('players')}>Игроки клана</button>}</div>:
     <section id="board">
       <aside><div className="caption">Игроки <span>{visible.length}</span></div><div id="roster" onMouseLeave={()=>setHover(null)} onScroll={()=>setHover(null)}>
         {visible.map(x=>{
