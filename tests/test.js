@@ -39,7 +39,14 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   }
   assert.equal((await get('/api/hangars?clan=ONE')).players.length,2)
   assert.equal((await get('/api/hangars?all=1')).players.length,3)
+  const scoped=await get('/api/presence?clan=ONE')
+  assert.equal(scoped.revision,(await get('/api/hangars?teams=1&clan=ONE')).revision)
+  assert.ok(scoped.revision<(await get('/api/presence?clan=TWO')).revision)
+  const gz=await fetch(base+'/api/hangars?all=1',{headers:{'accept-encoding':'gzip'}})
+  assert.equal(gz.headers.get('content-encoding'),'gzip')
+  assert.equal((await gz.json()).players.length,3)
   const stream=await fetch(base+'/api/events')
+  assert.equal(stream.headers.get('content-encoding'),null)
   assert.equal(stream.headers.get('x-accel-buffering'),'no')
   const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader()
   t.after(()=>reader.cancel())
@@ -85,6 +92,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await p.locator('.member').count(),0)
     await p.click('.clanResult')
     await p.waitForSelector('.member')
+    assert.equal(await p.locator('#source').getAttribute('role'),'status')
+    await p.locator('#source').click()
+    assert.equal(await p.locator('.diagnostics,.history').count(),0)
     assert.equal(await p.locator('.member').count(),2)
     await p.getByRole('button',{name:/^Команды/}).click()
     await p.waitForSelector('button.teamRow')
@@ -101,6 +111,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await p.locator('.roomHeading option[value="clan:TWO"]').count(),0)
     const mixed=await get('/api/hangars?teams=1&clan=TWO')
     assert.equal(mixed.players.length,3)
+    const joined=await get('/api/hangars?teams=1&clan=TWO&since='+mixed.revision+'&include='+b.id)
+    assert.deepEqual(joined.players.map(p=>p.id),[b.id])
+    assert.equal(joined.ids.length,3)
     assert.equal(mixed.players.some(p=>p.rooms.some(r=>r.kind==='clan'&&r.id==='ONE')),false)
     await send('33',{kind:'train',id:'4'},1,3)
     await p.waitForFunction(()=>document.querySelectorAll('button.teamRow').length===2)
@@ -280,7 +293,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal((await (await syncRoom('32',90,92,null,true)).json()).closed,false)
     const snapshot=async()=>{
       const stream=await fetch(base+'/api/events')
-  assert.equal(stream.headers.get('x-accel-buffering'),'no')
+      assert.equal(stream.headers.get('x-accel-buffering'),'no')
       const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader()
       let text=''
       while(!text.includes('\n\n'))text+=(await reader.read()).value

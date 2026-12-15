@@ -16,10 +16,11 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap as Map, HashSet},
     convert::Infallible,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::services::{ServeDir, ServeFile};
 
 fn now() -> u64 {
@@ -481,6 +482,15 @@ impl Store {
         }
         (ids, rooms)
     }
+    // IDs are compared separately, so removal or a newly visible older
+    // hangar is detected even if the maximum revision stays the same.
+    fn visible_revision(&self, ids: &HashSet<String>) -> u64 {
+        ids.iter()
+            .filter_map(|id| self.hangars.get(id))
+            .map(|h| h.revision)
+            .max()
+            .unwrap_or(0)
+    }
     fn presence(&self, clan: Option<&str>) -> V {
         let reports = &self.merged;
         let scope = clan.map(|tag| self.scope_for(tag, reports));
@@ -541,16 +551,20 @@ impl Store {
                 json!({"kind":key.kind,"id":key.id,"members":members,"roster":visible})
             })
             .collect::<Vec<_>>();
+        let revision = scope
+            .as_ref()
+            .map_or(self.revision, |(ids, _)| self.visible_revision(ids));
         let mut ids = scope
             .map(|(ids, _)| ids.iter().map(|id| public_id(id)).collect::<Vec<_>>())
             .unwrap_or_default();
         ids.sort();
-        json!({"revision":self.revision,"rooms":rooms,"players":players,"ids":ids,"now":now()})
+        json!({"revision":revision,"rooms":rooms,"players":players,"ids":ids,"now":now()})
     }
 }
 struct App {
     db: Mutex<Store>,
     updates: watch::Sender<u64>,
+    feeds: Mutex<Map<Option<String>, Weak<Mutex<Feed>>>>,
     key: String,
     art: art::Catalog,
     installer: installer::Installer,
@@ -562,6 +576,16 @@ enum Access {
 type Shared = Arc<App>;
 type Reply = Result<Json<V>, Code>;
 impl App {
+    fn feed(&self, clan: Option<String>) -> Arc<Mutex<Feed>> {
+        let mut feeds = self.feeds.lock().unwrap();
+        if let Some(feed) = feeds.get(&clan).and_then(Weak::upgrade) {
+            return feed;
+        }
+        feeds.retain(|_, feed| feed.strong_count() > 0);
+        let feed = Arc::new(Mutex::new(Feed::default()));
+        feeds.insert(clan, Arc::downgrade(&feed));
+        feed
+    }
     fn signal(&self) {
         self.updates.send_modify(|n| *n += 1)
     }
@@ -646,21 +670,76 @@ fn delta(old: &V, new: &V) -> V {
     patch["players"] = V::Object(players);
     patch
 }
+// One snapshot and at most one serialized patch per watched clan. A slow
+// client that missed a patch receives the full current state instead.
+#[derive(Default)]
+struct Feed {
+    signal: Option<u64>,
+    checked: u64,
+    seq: u64,
+    snapshot: V,
+    full: String,
+    patch: String,
+}
+impl Feed {
+    fn refresh(&mut self, app: &App, clan: Option<&str>, signal: u64) {
+        let at = now();
+        if self.signal == Some(signal) && at.saturating_sub(self.checked) < 9000 {
+            return;
+        }
+        let data = app.db.lock().unwrap().presence(clan);
+        self.signal = Some(signal);
+        self.checked = at;
+        if !self.snapshot.is_null() {
+            let change = delta(&self.snapshot, &data);
+            if change["revision"] == self.snapshot["revision"]
+                && change["ids"].is_null()
+                && change["rooms"].is_null()
+                && change["rosterEdits"].is_null()
+                && change["players"].as_object().is_some_and(|p| p.is_empty())
+                && at.saturating_sub(self.snapshot["now"].as_u64().unwrap_or(0)) < 9000
+            {
+                return;
+            }
+            self.patch = change.to_string();
+        }
+        self.seq += 1;
+        self.full = data.to_string();
+        self.snapshot = data;
+    }
+}
 async fn events(
     State(app): State<Shared>,
     Query(q): Query<Map<String, String>>,
 ) -> impl IntoResponse {
     let mut rx = app.updates.subscribe();
+    let clan = q.get("clan").cloned();
+    let feed = app.feed(clan.clone());
     let stream = Sse::new(async_stream::stream! {
         let incremental=q.get("delta").is_some_and(|s|s=="1");
-        let mut last=V::Null;
-        loop{
-            rx.borrow_and_update();
-            let data=app.db.lock().unwrap().presence(q.get("clan").map(String::as_str));
-            let payload=if incremental && !last.is_null(){delta(&last,&data).to_string()}else{data.to_string()};
-            if incremental {last=data;}
-            yield Ok::<_,Infallible>(Event::default().data(payload));
-            if matches!(tokio::time::timeout(Duration::from_secs(10),rx.changed()).await,Ok(Err(_))){break}
+        let mut seen=0;
+        let mut deadline=tokio::time::Instant::now();
+        loop {
+            let signal=*rx.borrow_and_update();
+            let event={
+                let mut state=feed.lock().unwrap();
+                state.refresh(&app,clan.as_deref(),signal);
+                if seen==state.seq {None} else {
+                    let patch=incremental && seen>0 && seen+1==state.seq;
+                    seen=state.seq;
+                    Some(Event::default().data(if patch {&state.patch} else {&state.full}))
+                }
+            };
+            if let Some(event)=event {
+                deadline=tokio::time::Instant::now()+Duration::from_secs(10);
+                yield Ok::<_,Infallible>(event);
+            }
+            match tokio::time::timeout_at(deadline,rx.changed()).await {
+                Ok(Err(_))=>break,
+                Ok(Ok(())) if incremental=>tokio::time::sleep(Duration::from_millis(60)).await,
+                Err(_)=>deadline=tokio::time::Instant::now()+Duration::from_secs(1),
+                _=>{}
+            }
         }
     })
     .keep_alive(KeepAlive::new().interval(Duration::from_secs(12)));
@@ -704,6 +783,16 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         .get("since")
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v <= db.revision);
+    let revision = scope
+        .as_ref()
+        .map_or(db.revision, |(ids, _)| db.visible_revision(ids));
+    let include: HashSet<&str> = q
+        .get("include")
+        .map(String::as_str)
+        .unwrap_or("")
+        .split(',')
+        .take(80)
+        .collect();
     let mut ids = Vec::new();
     let mut meta = serde_json::Map::new();
     let mut players = Vec::new();
@@ -715,7 +804,9 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         {
             continue;
         }
-        ids.push(public_id(pid));
+        let id = public_id(pid);
+        let since = since.filter(|_| !include.contains(id.as_str()));
+        ids.push(id);
         if since.is_some_and(|v| h.revision <= v) {
             continue;
         }
@@ -744,7 +835,7 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         players.push(json!({"id":public_id(pid),"name":h.name,"clan":h.clan,"at":h.at,"tanks":tanks,"rooms":rooms,"timing":h.timing,"version":h.version}))
     }
     Ok(Json(
-        json!({"players":players,"meta":meta,"ids":ids,"revision":db.revision,"now":now()}),
+        json!({"players":players,"meta":meta,"ids":ids,"revision":revision,"now":now()}),
     ))
 }
 async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Reply {
@@ -1328,6 +1419,7 @@ async fn serve(port: u16) {
         key,
         db: Mutex::new(Store::open(&path).expect("Cannot open Clan Tanks Manager SQLite database")),
         updates: watch::channel(0).0,
+        feeds: Mutex::default(),
         art: art::catalog(),
     });
     let cleaner = app.clone();
@@ -1339,25 +1431,31 @@ async fn serve(port: u16) {
             }
         }
     });
+    // Compress public JSON and static files only. Keep the stream, installer
+    // configuration, mod downloads and game uploads outside this middleware.
+    let gzip = CompressionLayer::new().quality(CompressionLevel::Fastest);
+    let public = Router::new()
+        .route("/api/clans", get(clans))
+        .route("/api/hangars", get(list))
+        .route("/api/presence", get(presence))
+        .route("/api/history/{id}", get(history))
+        .route("/api/tank/{id}/{cd}", get(detail))
+        .fallback_service(ServeDir::new("web"))
+        .layer(gzip);
     let mut routes = Router::new()
+        .merge(public)
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/mod", get(installer::info))
         .route("/api/mod/file", get(installer::file))
         .route("/api/mod/config", post(installer::config))
-        .route("/api/clans", get(clans))
-        .route("/api/hangars", get(list))
         .route("/v1/hangars", post(upload))
         .route("/v1/sync", post(sync))
         .route("/api/events", get(events))
-        .route("/api/presence", get(presence))
-        .route("/api/history/{id}", get(history))
-        .route("/api/tank/{id}/{cd}", get(detail))
         .route("/art/{size}/{file}", get(art::image));
     if std::env::var("CLAN_DEMO").as_deref() == Ok("1") {
         routes = routes.route_service("/demo", ServeFile::new("web/index.html"));
     }
     let web = routes
-        .fallback_service(ServeDir::new("web"))
         .layer(DefaultBodyLimit::max(UPLOAD_LIMIT))
         .with_state(app);
     let bind = std::env::var("CLAN_BIND")

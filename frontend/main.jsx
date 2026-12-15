@@ -28,7 +28,6 @@ const get=async (url,signal)=>{
   return res.json()
 }
 function useDirectory(clan){
-  const [latency,setLatency]=useState(null)
   const [players,setPlayers]=useState(()=>demo?sample():[])
   const [live,setLive]=useState(null)
   const [connection,setConnection]=useState(demo?'Демоданные':'Подключение…')
@@ -51,13 +50,14 @@ function useDirectory(clan){
       if(revision>=0&&!pending()){publish();return}
       const before=latest
       const current=request=new AbortController()
-      const start=performance.now()
       const timeout=setTimeout(()=>current.abort(),10000)
       try{
-        const partial=revision>=0&&members===latest?.ids.join(',')&&revision<latest.revision
-        const list=await get('./api/hangars?teams=1&clan='+tag+(partial?'&meta=1&since='+revision:''),current.signal)
+        const known=new Set(members.split(','))
+        const added=latest?.ids.filter(id=>!known.has(id))||[]
+        const partial=revision>=0&&latest&&added.length<=80
+        const changes=partial?'&meta=1&since='+revision+(added.length?'&include='+added.join(','):''):''
+        const list=await get('./api/hangars?teams=1&clan='+tag+changes,current.signal)
         if(disposed)return
-        setLatency(Math.round(performance.now()-start))
         setPlayers(prev=>{
           if(!partial)return list.players
           const byId=new Map([...prev,...list.players].map(p=>[p.id,p]))
@@ -67,7 +67,9 @@ function useDirectory(clan){
           return list.ids.map(id=>byId.get(id)).filter(Boolean)
         })
         revision=list.revision
-        members=[...list.ids].sort().join(',')
+        const returned=new Set(list.players.map(p=>p.id))
+        // A guest may join after the SSE event but before this HTTP response.
+        members=list.ids.filter(id=>!partial||known.has(id)||returned.has(id)).sort().join(',')
         attempt=0
         publish()
       }catch{
@@ -166,7 +168,7 @@ function useDirectory(clan){
     }
     return {rows,rooms:[...rooms.values()].sort((a,b)=>a.key.localeCompare(b.key))}
   },[players,live])
-  return {...directory,connection,latency,refresh:()=>{if(demo)setPlayers(sample());else{setConnection('Подключение…');setReload(n=>n+1)}}}
+  return {...directory,connection,refresh:()=>{if(demo)setPlayers(sample());else{setConnection('Подключение…');setReload(n=>n+1)}}}
 }
 function Icon({name}){
   return <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]}/></svg></i>
@@ -415,7 +417,7 @@ function RoomBoard({room,catalog,enter,offline}){
       <div className={'setupPopup '+(pinned?'fixed':'')} role={pinned?'dialog':'tooltip'} style={pinned?{}:{left:Math.max(8,Math.min(innerWidth-450,peek.rect.left+peek.rect.width*.47)),top:Math.max(8,Math.min(innerHeight-620,peek.rect.top-70))}}>
         {pinned&&<button id="close" onClick={()=>pin(null)}><Icon name="close"/></button>}
         <h3>{target.name} {target.clan&&'['+target.clan+']'}</h3><SelectedStatus ready={target.ready}/>
-        <div className="pulse">{target.guest||target.indirect?'Данные от участника команды':'Активность · '+age(target.liveAt)} {target.version&&' · v'+target.version}</div>
+        <div className="pulse">{target.guest||target.indirect?'Данные от участника команды':'Активность · '+age(target.liveAt)}</div>
         {vehicle?<><div className="mini"><Picture v={vehicle} big/><h3>{vehicle.name}</h3><span className="muted">{vehicle.level?roman(vehicle.level)+' уровень':''} {vehicle.crew?' · Экипаж '+vehicle.crew:''}</span></div>
         {restriction(target,vehicle)&&<p className="invalid">Машина не подходит. {restriction(target,vehicle)}</p>}
         {target.stale?<p>Последняя известная машина. Связь прервана.</p>:target.setup?<QuickSetup setup={target.setup}/>:target.guest?<p>Игрок не передаёт комплектацию.</p>:<Details key={target.id+'-'+vehicle.cd} p={target} t={vehicle} compact/>}</>:<p>{selectionLabel(target)}</p>}
@@ -447,20 +449,25 @@ function loadDetails(key,url){
 }
 function Details({p,t,compact=false,inline=false}){
   const [data,update]=useState(demo?t:null)
+  const [expanded,expand]=useState(false)
+  const installed=p.current===t.cd&&p.setup
+  const needDetails=!installed||(!compact&&expanded)
   useEffect(()=>{
     if(demo){update(t);return}
+    if(!needDetails)return
     let active=true
     update(null)
     const key=[p.id,t.cd,p.at,p.current,p.stale].join('/')
     loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({body:'\nНет снимка машины.'})})
     return ()=>{active=false}
-  },[p.id,t.cd,p.at,p.current,p.stale])
+  },[p.id,t.cd,p.at,p.current,p.stale,needDetails])
   const d=data?.details
-  const setup=(p.current===t.cd&&p.setup)||d?.loadout||data?.setup
+  const setup=installed||d?.loadout||data?.setup
   const structured=d?.modules&&setup
   return <>{setup?<QuickSetup setup={setup} inline={inline}/>:!data?'Загрузка…':compact?equipmentLines(data.body):null}
-    {!compact&&data&&<details className="specDetails"><summary>Модули, экипаж и характеристики</summary>
-    {!structured&&equipmentLines(data.body||'')}
+    {!compact&&(data||installed)&&<details className="specDetails" onToggle={e=>{if(e.currentTarget.open)expand(true)}}><summary>Модули, экипаж и характеристики</summary>
+    {!data&&'Загрузка…'}
+    {data&&!structured&&equipmentLines(data.body||'')}
     {d&&<>
       <VehicleParts d={d}/>
       {structured&&<details><summary>Навыки экипажа и текстовая сводка</summary>{equipmentLines(data.body)}</details>}
@@ -472,7 +479,6 @@ function Details({p,t,compact=false,inline=false}){
       {Object.entries(d.stats||{}).map(([k,s])=><div className="part" key={k}><small>{{Random:'Случайные',Clan:'Клановые',FortBattles:'Укрепрайон',FortSorties:'Вылазки',Comp7:'Натиск',Ranked:'Ранговые'}[k]||k.replace('Comp7_', 'Натиск · сезон ')}</small><span>Боёв {s.battles} · Побед {s.WinsCount==null?'—':(100*s.WinsCount/s.battles).toFixed(1)+'%'} · Средний урон {s.AvgDamage??'—'}</span></div>)}
       {dev&&<details><summary>Все данные машины</summary><pre>{JSON.stringify(d,null,2)}</pre></details>}
     </>}
-    {p.timing?.start&&<p>Сбор {time(p.timing.start)} – {time(p.timing.finish)} · Пропущено {p.timing.skipped||0}</p>}
     </details>}
   </>
 }
@@ -625,17 +631,10 @@ function Finder({rows,pick}){
     {!sorted.length&&<p>Нет подходящих машин</p>}
   </section>
 }
-function History({player}){
-  const [log,setLog]=useState(null)
-  return <details className="history" onToggle={e=>{
-    if(e.currentTarget.open&&!log)get('./api/history/'+player.id).then(setLog).catch(()=>setLog([]))
-  }}><summary>История обновлений</summary>{log?.length?log.map(row=><div key={row.at}>{new Date(row.at).toLocaleString('ru')} · Машин {row.count} · Пропущено {row.skipped}</div>):log?'Пока нет записей':'Загрузка…'}</details>
-}
 function App({clan}){
-  const {rows,rooms,connection,refresh,latency}=useDirectory(clan)
+  const {rows,rooms,connection,refresh}=useDirectory(clan)
   const [finder,find]=useState(false)
   const [model,pick]=useState(null)
-  const [diagnostics,diagnose]=useState(false)
   const [paging,page]=useState(null)
   const offline=!demo&&connection!=='На связи'
   const [view,setView]=useState(currentView)
@@ -677,7 +676,7 @@ function App({clan}){
   function reset(){setFilters(blank);setInspect(null);pick(null);page(null)}
   function navigate(v){
     setRules(true)
-    find(false);pick(null);page(null);diagnose(false)
+    find(false);pick(null);page(null)
     showGarage(false)
     setView(v);setHover(null);setPlayer('');setInspect(null);setFilters(blank);setModal(null)
   }
@@ -716,18 +715,13 @@ function App({clan}){
   return <>
   <PortalHeader help={()=>setModal({})}>
     <div className="title"><a className="changeClan" href={location.pathname} title="Сменить клан"><Icon name="shield"/><span>{clan?'['+clan+']':'Без клана'}</span><Icon name="right"/></a>
-    <button id="source" aria-expanded={diagnostics} title="Диагностика подключения" onClick={()=>diagnose(!diagnostics)}>{demo?<Icon name="eye"/>:connection==='На связи'?<b className="light ready"/>:null}{connection==='На связи'?'Сервер на связи':connection}</button>
+    <span id="source" role="status">{demo?<Icon name="eye"/>:connection==='На связи'?<b className="light ready"/>:null}{connection==='На связи'?'Сервер на связи':connection}</span>
     <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={refresh}><Icon name="reset"/></button></div>
   </PortalHeader>
   <main className={'wrap '+(room&&!garage?'inRoom ':'')+(offline?'offline':'')}>
     <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Игроки <small>{clanRows.length}</small></button>
     <button className={view!=='players'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Команды <small>{catalog.length}</small></button></div>
     {offline&&rows.length>0&&<div className="syncWarning">Показаны последние данные. Готовность могла измениться.</div>}
-    {diagnostics&&<section className="diagnostics"><button onClick={()=>diagnose(false)} aria-label="Закрыть диагностику"><Icon name="close"/></button>
-      <strong>Сервер · {connection}</strong>{latency!=null&&' · Последний запрос ангаров '+latency+' мс'}
-      <p>Игроки · {clanRows.length} · С активным клиентом {clanRows.filter(a=>a.liveAt).length}</p>
-      {clanRows.map(a=><div key={a.id}><b>{a.name}</b> · {a.liveAt?'Сигнал '+age(a.liveAt):'Нет сигнала'} · Ангар {age(a.at)} · {a.version?'v'+a.version:'Версия неизвестна'} {(!a.version||['0.6.0','0.6.1','0.6.2','0.6.3','0.6.4','0.6.5','0.6.6'].includes(a.version)||/^0\.[0-5]\./.test(a.version))&&!demo&&<span className="invalid"> · Обновите мод до 0.6.7</span>}{!demo&&<History key={a.at} player={a}/>}</div>)}
-    </section>}
     {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Техника участников</button></div>}
     {offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'&&!room?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>
     {room&&garage&&<RoomHeading room={room} catalog={catalog} enter={enter}/>}

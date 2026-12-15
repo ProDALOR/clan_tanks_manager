@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.13'
+VERSION = '0.6.14'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -202,7 +202,7 @@ def ready_style(ready):
 
 def quick_header(name, ready, age):
     state, color = ready_style(ready)
-    title = font(name, BRIGHT, 19) + u'     ' + font(u'● ' + state, color, 14)
+    title = font(name, BRIGHT, 19) + u'     ' + font(state, color, 14)
     return title if age is not None else title + u'   ' + font(u'Нет снимка', MUTED, 12)
 
 
@@ -271,7 +271,7 @@ def quick_text(card, model=None, age=None, rich=True):
     if len(body)>1 and body[1].startswith((u'элитная', u'не элитная')):
         unlocked = re.search(ur'открыто (\d+/\d+)', body[1])
         if body[1].startswith(u'элитная'):
-            stats.append(font(u'★ Элита', ACCENT, 13) if rich else u'Элита')
+            stats.append(font(u'Элита', ACCENT, 13) if rich else u'Элита')
         elif unlocked:
             stats.append(u'Исследовано ' + unlocked.group(1))
     crew = re.search(ur'^Экипаж (\d+)/(\d+)', card.get('body', u''), re.M)

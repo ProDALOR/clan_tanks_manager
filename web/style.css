@@ -388,16 +388,13 @@ main.wrap{padding-bottom:32px}
 .pager{justify-content:center;margin:0 0 12px}
 .pager select,.roomSort{appearance:auto;width:auto;height:36px;padding:0 10px}
 .pager button:disabled{opacity:.35;cursor:default}
-.finder,.diagnostics{border-radius:10px;background:#1a1e24;border:1px solid #333842;margin:10px 0 18px;padding:12px 16px}
-.finder>section,.diagnostics{max-height:360px;overflow:auto}
+.finder{border-radius:10px;background:#1a1e24;border:1px solid #333842;margin:10px 0 18px;padding:12px 16px}
+.finder>section{max-height:360px;overflow:auto}
 .finder>div,.finder button{display:grid;grid-template-columns: minmax(0,1fr) repeat(3,16%);width:100%;text-align:center;align-items:center;font-size:14px;border-bottom:1px solid #313741;min-height:39px}
 .finder>div{color:var(--dim);font-size:13px}
 .finder strong{display:flex;gap:9px;align-items:center;overflow-wrap:anywhere;text-align:left}
 .finder img{width:68px;height:48px;object-fit:contain}
 .finder button:hover{background:#ffffff07}.finder button span:nth-child(3){color:var(--green)}
-.diagnostics{font-size:13px;line-height:1.8}
-.diagnostics button{float:right}
-.diagnostics p{margin:6px 0}
 .counts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin-bottom:10px}
 .count{justify-content:space-between;border-radius:7px;background:#1b1f26;border:1px solid #353942;padding:7px 12px;font-size:13px;color:#c6cdd6}
 .count b{font-size:16px}
@@ -512,7 +509,6 @@ main.wrap{padding-bottom:32px}
 .teamRow[data-issue=blocked]{box-shadow:inset 3px 0 #f2816e;background-color:#391f2155}
 .teamRow[data-issue=waiting]{box-shadow:inset 3px 0 #d9a24d}
 .lastSignal small:empty{display:none}
-.history{padding:5px 0;color:#aab4c2;font-size:13px}.history summary{cursor:pointer;color:#efc085}
 .nation{gap:5px}.nation img{width:24px;height:16px;object-fit:contain}
 .noSelection{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;padding:14px 18px;border-radius:8px;background:#1a1e25;color:#b5c0ca;font-size:14px}
 .noSelection .player{margin:0}
