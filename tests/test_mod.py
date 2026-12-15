@@ -122,6 +122,31 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert u'Навык 89%' in b.read('1')[1]
     assert not hasattr(b, 'open')
     assert u'Обновлено' in text
+    if mode == 'fort':
+        source = [dict(player=dict(dbID=i, userName=n, fullName=n)) for i,n in sorted(names.items())]
+        source.append(dict(player=None))
+        send = mod.fort_tooltips(lambda view, restricted, slots: slots)
+        rendered = send(view, True, source)
+        assert all(u'Экипаж' in slot['player']['fullName'].decode('utf8') for slot in rendered[:2])
+        assert source[0]['player']['fullName'] == 'Player' and rendered[-1]['player'] is None
+        assert send(Obj(), True, source) is source
+    if mode == 'train':
+        def training_rows(view):
+            return dict(listData=[dict(dbID=1, userName='Player', fullName='Player [CLAN]'),
+                                  dict(dbID=2, userName='Player_2', fullName='Player_2'),
+                                  dict(dbID=999, userName='Guest', fullName='Guest')])
+        make_rows = mod.training_tooltips(training_rows)
+        own = make_rows(view)['listData']
+        assert 'Player [CLAN]' in own[0]['fullName'] and own[0]['userName'] == 'Player'
+        assert u'Навык 89%' in own[0]['fullName'].decode('utf8')
+        assert u'Экипаж' in own[1]['fullName'].decode('utf8')
+        assert own[2]['fullName'] == 'Guest'
+        refreshed = []
+        view._showRosters = lambda *a: refreshed.append(make_rows(view))
+        b.refresh_tooltips()
+        b.refresh_tooltips()
+        assert len(refreshed) == 1
+        del view._showRosters
     if mode in ('squad', 'comp7'):
         # The Wulf view owns both hover and dismissal. No DialogsInterface or HTTP call.
         sys.modules['gui.impl'] = Obj(__path__=[])
@@ -192,6 +217,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert typed(manager, 'other', [{'dbID':3}], 1) == 'original'
     stamp, card = b.cards['1']
     b.cards['1'] = (stamp-26, card)
+    if mode == 'train':
+        assert make_rows(view)['listData'][0]['fullName'] == 'Player [CLAN]'
     assert u'Навык' not in b.read('1')[1]
     assert u'Комплектация не передана' in b.read('1')[1]
     assert 'rammer.png' not in b.read('1')[1]

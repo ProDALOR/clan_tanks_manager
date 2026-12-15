@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.10'
+VERSION = '0.6.11'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -975,6 +975,7 @@ class Room(object):
         self.rules = self.rules_key = None
         self.rules_at = 0
         self.vehicle_events = {}
+        self.tooltip_state = ()
 
     def wake(self):
         import BigWorld
@@ -1036,6 +1037,7 @@ class Room(object):
             current_setup = compact_setup(vehicle) if cd and vehicle and vehicle.intCD == cd else None
             key = (room, tuple(sorted(names.items())), current_setup, roles, candidate, empty)
             if self.last == key and sent - self.sent < 6.0:
+                self.refresh_tooltips()
                 return
             if cd and vehicle and vehicle.intCD == cd:
                 card = snapshot(vehicle, True, current_setup)
@@ -1067,6 +1069,7 @@ class Room(object):
                     pass
             self.last, self.sent = key, sent
             self.cards[self.player] = (sent, card)
+            self.refresh_tooltips()
             self.request(card, lambda resp: self.receive(room, sent, resp))
         except Exception:
             if not self.warned:
@@ -1088,12 +1091,37 @@ class Room(object):
                 self.cards[pid] = (sent - max(0, card['age']) / 1000., card)
             for pid in set(self.cards) - set(cards):
                 del self.cards[pid]
+            self.refresh_tooltips()
             self.warned = False
         except Exception:
             if not self.warned:
                 print '[Clan Tanks Manager] Sync failed:', getattr(response, 'responseCode', '?')
                 self.warned = True
             self.last = None
+
+    def refresh_tooltips(self):
+        renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
+        if not renderer or self is not _active or not hasattr(self.view, renderer):
+            return
+        now = time.time()
+        # Ignore timestamps and heartbeat-only updates. Rebuild only when the
+        # visible card changes or expires, using the game's own roster renderer.
+        state = [(pid, self.names[pid], card.get('body'), card.get('setup'), card.get('excluded'))
+                 for pid, (stamp, card) in self.cards.iteritems()
+                 if pid in self.names and 0 <= now-stamp < 25
+                 and (self.names[pid][1] or 0) == card.get('cd')]
+        state.sort(key=lambda row: row[0])
+        if tuple(state) == self.tooltip_state:
+            return
+        self.tooltip_state = tuple(state)
+        try:
+            if self.kind == 'train':
+                entity = self.view.prbEntity
+                self.view._showRosters(entity, entity.getRosters())
+            else:
+                self.view._updateMembersData()
+        except Exception as error:
+            hover_log(self.kind + ' refresh failed: ' + type(error).__name__)
 
     def read(self, pid, native=False):
         if pid not in self.names:
@@ -1221,7 +1249,54 @@ _hover_messages = set()
 def hover_log(message):
     if message not in _hover_messages:
         _hover_messages.add(message)
-        print '[Clan Tanks Manager] Platoon hover:', message
+        print '[Clan Tanks Manager] Hover:', message
+
+
+def tooltip_row(room, row):
+    # Work on a copy: the game also uses the original user data in chat and menus.
+    if not isinstance(row, dict):
+        return row
+    pid = str(row.get('dbID'))
+    if pid not in room.cards or pid not in room.names:
+        return row
+    name, cd, ready = room.names[pid]
+    if row.get('userName') and clean(row['userName']) != name:
+        return row
+    _, body, age = room.read(pid, native=True)
+    if age is None:
+        return row
+    full = clean(row.get('fullName') or name)
+    header = full + u'   ·   ' + ready_style(ready)[0]
+    hover_log(room.kind + ' row populated')
+    return dict(row, fullName=(header + u'\n\n' + body).encode('utf-8'))
+
+
+def training_tooltips(original):
+    # TrainingPlayerItemRendererBase calls the local Flash show(fullName)
+    # directly, bypassing both Python tooltip creation callbacks.
+    def make(view, *args, **kwargs):
+        result = original(view, *args, **kwargs)
+        room = _active
+        if room and room.kind == 'train' and room.view is view:
+            try:
+                return dict(result, listData=[tooltip_row(room, row) for row in result['listData']])
+            except Exception as error:
+                hover_log('training fallback: ' + type(error).__name__)
+        return result
+    return make
+
+
+def fort_tooltips(original):
+    def send(view, hasRestrictions, slots):
+        room = _active
+        if room and room.kind == 'fort' and room.view is view:
+            try:
+                slots = [dict(slot, player=tooltip_row(room, slot['player']))
+                         if slot.get('player') else slot for slot in slots]
+            except Exception as error:
+                hover_log('fort fallback: ' + type(error).__name__)
+        return original(view, hasRestrictions, slots)
+    return send
 
 
 def squad_layout(original):
@@ -1470,8 +1545,12 @@ def configure():
         from gui.Scaleform.daapi.view.lobby.fortifications.stronghold_battle_room import StrongholdBattleRoom
         from gui.Scaleform.framework.tooltip_mgr import ToolTip
         bind(TrainingRoomBase, 'train')
+        if hasattr(TrainingRoomBase, '_makeAccountsData'):
+            hook(TrainingRoomBase, '_makeAccountsData', training_tooltips)
         bind(BattleSessionWindow, 'special')
         bind(StrongholdBattleRoom, 'fort')
+        if hasattr(StrongholdBattleRoom, 'as_setMembersS'):
+            hook(StrongholdBattleRoom, 'as_setMembersS', fort_tooltips)
         hook(ToolTip, 'onCreateComplexTooltip', tooltip)
         hook(ToolTip, 'onCreateTypedTooltip', player_tooltip)
         try:
