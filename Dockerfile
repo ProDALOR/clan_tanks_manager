@@ -4,6 +4,7 @@ WORKDIR /build
 COPY Cargo.toml ./
 COPY scripts/build.py scripts/
 COPY client/mod_clan_cards.py client/
+COPY client/tooltip/ client/tooltip/
 RUN python scripts/build.py
 
 FROM node:22-alpine AS ui

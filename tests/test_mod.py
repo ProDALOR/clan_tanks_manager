@@ -38,7 +38,8 @@ devices = [Obj(userName='Test', isTrophy=False, isDeluxe=True),
            Obj(userName='Test', isTrophy=False)]
 kit = mod.compact_setup(Obj(optDevices=Obj(installed=devices)))
 assert [d.get('variant') for d in kit['optDevices']] == ['bond', 'trophy', 'trophyUp', 'exp3', None]
-assert u'Т+' in mod.quick_text(dict(body='test', setup=kit))
+equipment = mod.quick_text(dict(body='test', setup=kit))
+assert all('ctm/' + key + '.png' in equipment for key in ('optDevices','bond','trophy','trophyUp','exp3','blank'))
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
 assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
@@ -48,10 +49,10 @@ assert mod.MUTED in mod.quick_header('Player', None, None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
-assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', u'×10', u'Экипаж 5/5', mod.ACCENT))
+assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', 'ctm/digit1.png', u'Экипаж 5/5', mod.ACCENT))
 shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
     dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
-assert u'×250' in shells and 'Empty' not in shells and u'Пусто' not in shells
+assert all('ctm/digit%s.png' % n in shells for n in '250') and 'Empty' not in shells and u'Пусто' not in shells
 skills = dict(repair=Obj(userString=u'Ремонт', icon='repair.png'),
               missing=Obj(userString=u'Навык', icon=None),
               camouflage=Obj(userString=u'Маскировка', icon=None))
@@ -60,7 +61,7 @@ sys.modules['items'] = Obj(tankmen=Obj(SKILL_NAMES=skills.keys(),
 sys.modules['ResMgr'] = Obj(isFile=lambda path: path.endswith(('medium/repair.png', 'medium/camouflage.png')))
 crew_preview = mod.quick_text(dict(body=u'Танк\nЭкипаж 2/2\nКомандир 100% — Ремонт 100%, Навык 89%\nМеханик-водитель 92% — без навыков'))
 assert 'medium/repair.png' in crew_preview and '100%' not in crew_preview
-assert all(x in crew_preview for x in (u'Командир', u'Механик-водитель', u'Без навыков', u'Навык', '89%', '92%'))
+assert all(x in crew_preview for x in ('ctm/commander.png', 'ctm/driver.png', u'Без навыков', u'Навык', '89%', '92%'))
 assert 'medium/camouflage.png' in mod.perk_icons()[u'Маскировка'] and u'Навык' not in mod.perk_icons()
 for key in ('items', 'ResMgr'):
     del sys.modules[key]
@@ -411,7 +412,7 @@ try:
     space.isModelLoaded=True
     space.onVehicleChanged[0]()
     mod.milestone('hangar')
-    assert len(queue)==1 and queue[0][0]==10 and not mod.allowed()
+    assert len(queue)==1 and queue[0][0]==0 and not mod.allowed()
     space.onSpaceDestroy[0]()
     queue.pop()[1]()
     assert not mod.allowed() and not queue

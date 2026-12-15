@@ -23,5 +23,8 @@ try:
     with zipfile.ZipFile('dist/clan.cards_%s.mtmod' % version, 'w', zipfile.ZIP_STORED) as out:
         out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Tanks Manager</name><description>Clan room vehicle cards</description></root>' % version)
         out.write(path, 'res/scripts/client/gui/mods/' + name + '.pyc')
+        for label in sorted(os.listdir('client/tooltip')):
+            if label.endswith('.png'):
+                out.write('client/tooltip/' + label, 'res/gui/maps/ctm/' + label)
 finally:
     os.unlink(path)

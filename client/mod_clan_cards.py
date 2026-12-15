@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.17'
+VERSION = '0.6.18'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -104,8 +104,7 @@ def fields(obj, keys):
     return result
 
 
-VARIANTS = {'bond': u'Б', 'trophy': u'Т', 'trophyUp': u'Т+',
-            'exp1': u'Э1', 'exp2': u'Э2', 'exp3': u'Э3'}
+VARIANTS = ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3')
 
 
 def equipment_variant(item, data):
@@ -214,7 +213,13 @@ SHELL_LABELS = {'ARMOR_PIERCING': u'ББ', 'ARMOR_PIERCING_CR': u'БП',
                 'HOLLOW_CHARGE': u'КС', 'HIGH_EXPLOSIVE': u'ОФ'}
 
 
-GRADE_COLORS = {'bond': '#D5A5FF', 'trophy': '#FFBE72', 'trophyUp': '#FFBE72'}
+# Equal-height transparent canvases keep the Scaleform image baselines aligned.
+ROLES = {u'командир': 'commander', u'наводчик': 'gunner', u'механик-водитель': 'driver',
+         u'радист': 'radioman', u'заряжающий': 'loader'}
+
+
+def tile(key, width, height=42):
+    return game_image('ctm', key, width, height)
 
 
 def setup_rows(setup):
@@ -222,28 +227,32 @@ def setup_rows(setup):
         items = setup.get(key)
         if not isinstance(items, list):
             continue
-        parts = []
+        parts, notes = [], []
         shell = key == 'shells'
         for item in items[:6]:
             if not isinstance(item, dict) or (shell and item.get('count') == 0):
                 continue
             code = item.get('icon')
             icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 42, 42)
-            label = clean(item.get('name') or u'—')
-            if shell:
-                label = SHELL_LABELS.get(code, label)
             variant = item.get('variant') if key == 'optDevices' else None
-            mark = VARIANTS.get(variant)
-            part = icon or font(label, BRIGHT, 13)
-            if mark:
-                part += font(mark, GRADE_COLORS.get(variant, '#7BD8FF'), 13)
+            if not icon:
+                name = clean(item.get('name') or u'—')
+                notes.append(u'%d. %s' % (len(parts) + 1, SHELL_LABELS.get(code, name) if shell else name))
+                icon = tile('blank', 42)
             if shell and isinstance(item.get('count'), (int, long)):
-                count = u'×%d' % item['count']
-                part += font(count, BRIGHT, 14)
-            parts.append(part)
-        if parts:
-            yield font(title, MUTED, 15) + u'    ' + u'    '.join(parts)
-
+                count = item['count']
+                if 0 < count <= 999:
+                    badge = u''.join(tile('digit' + d if d != ' ' else 'blank', w)
+                                     for d, w in zip(str(count).center(3), (11, 12, 11)))
+                else:
+                    badge = font(u'×%d' % count, BRIGHT, 14)
+            else:
+                badge = tile(variant if variant in VARIANTS else 'blank', 34)
+            parts.append(icon + badge)
+        for start in range(0, len(parts), 3):
+            yield tile(key if not start else 'blank', 116) + u'  '.join(parts[start:start+3])
+        if notes:
+            yield font(u'    '.join(notes), MUTED, 13)
 
 
 _perk_icons = None
@@ -288,11 +297,10 @@ def crew_rows(rows):
         if not match:
             continue
         role, level, skills = match.groups()
-        label = font(role, BRIGHT, 14)
-        if level != '100':
-            label += u' ' + font(level + u'%', WAITING, 13)
+        code = ROLES.get(role.lower())
+        label = tile(code, 116, 28) if code else font(role, BRIGHT, 14)
         parts = []
-        width = len(role) * 7 + 24
+        width = 116
         for skill in skills.split(u', ')[:12]:
             name, sep, progress = skill.rpartition(u' ')
             if not sep or not re.match(ur'^\d{1,3}%$', progress):
@@ -303,13 +311,15 @@ def crew_rows(rows):
                 item += u' ' + font(progress, WAITING, 13)
             size = (36 if icon else len(name) * 7 + 8) + (32 if progress != '100%' else 0)
             if parts and width + size > 368:
-                yield label + u'     ' + u'  '.join(parts)
-                label, parts, width = u'', [], 18
+                yield label + u' '.join(parts)
+                label, parts, width = tile('blank', 116, 28), [], 116
             width += size
             parts.append(item)
         if not parts:
             parts.append(font(u'Без навыков', MUTED, 13))
-        yield label + u'     ' + u'  '.join(parts)
+        if level != '100':
+            parts.append(font(u'Роль %s%%' % level, WAITING, 13))
+        yield label + u' '.join(parts)
 
 
 def quick_text(card, model=None, age=None):
@@ -1563,8 +1573,7 @@ def model_ready(*args, **kwargs):
         return
     import BigWorld
     epoch = _epoch
-    _start_timer = BigWorld.callback(10.0, lambda: activate(epoch))
-    print '[Clan Tanks Manager] Hangar loaded, deferred start in 10 s'
+    _start_timer = BigWorld.callback(0.0, lambda: activate(epoch))
 
 
 @measured

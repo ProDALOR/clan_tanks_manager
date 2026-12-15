@@ -15,6 +15,10 @@ archive = dist / f'ClanTanksManager-Mod-{version}.zip'
 example = root / 'client/config.example.json'
 with ZipFile(mod) as package:
     assert package.testzip() is None
+    for label in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'optDevices',
+                  'shells', 'consumables', 'battleBoosters', 'commander', 'gunner', 'loader',
+                  'driver', 'radioman', *(f'digit{n}' for n in range(10))):
+        assert package.read(f'res/gui/maps/ctm/{label}.png').startswith(b'\x89PNG')
     assert ElementTree.fromstring(package.read('meta.xml')).findtext('version') == version
     assert package.read('res/scripts/client/gui/mods/mod_clan_cards.pyc')[:4] == bytes.fromhex('03f30d0a')
 assert not json.loads(example.read_text(encoding='utf-8-sig'))['key']

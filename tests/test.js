@@ -130,7 +130,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await p.locator('.selection .invalid').count(),1)
     await p.locator('button.teamRow').first().hover()
     await p.waitForSelector('.setupPopup .quick')
-    assert.deepEqual(await p.locator('.setupPopup .slot[data-variant] b').allTextContents(),['Б','Т↑','Э2'])
+    assert.deepEqual(await p.locator('.setupPopup .slot[data-variant] b').allTextContents(),['БОН','ТР+','Т2'])
+    assert.deepEqual(await p.locator('.setupPopup .slot[data-variant] b').evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).backgroundColor)),
+      ['rgb(190, 140, 255)','rgb(255, 121, 193)','rgb(255, 205, 83)'])
     assert.match(await p.locator('.setupPopup').innerText(),/Досылатель/)
     await p.locator('button.teamRow').last().hover()
     assert.match(await p.locator('.setupPopup').innerText(),/Выбор неизвестен/)

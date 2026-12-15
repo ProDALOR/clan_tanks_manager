@@ -22,3 +22,5 @@ scripts/**
 !client/
 client/**
 !client/mod_clan_cards.py
+!client/tooltip/
+!client/tooltip/*.png
