@@ -2,6 +2,18 @@
 
 Окно командира для «Мира танков» 1.47.0.0. Сервер на Rust (Axum и Tokio), интерфейс на React, клиентский мод для Python 2.7. В установленной сборке Node.js не нужен. Для передачи статуса игрока и текущих слотов используйте клиент 0.6.3.
 
+## Автоматические сборки
+
+[GitHub Actions](https://github.com/ProDALOR/clan_tanks_manager/actions/workflows/publish.yml) запускается при каждом push в main и вручную через Run workflow на main. После тестов и проверки контейнера публикуются образы `ghcr.io/prodalor/clan_tanks_manager:latest` и `sha-<полный SHA коммита>`. Для загрузки образа выполните
+
+```sh
+docker pull ghcr.io/prodalor/clan_tanks_manager:latest
+```
+
+Первая успешная сборка новой версии также публикует образ с тегом версии, например `0.6.3`, и создаёт [GitHub Release](https://github.com/ProDALOR/clan_tanks_manager/releases/latest) с тегом `v0.6.3`. В релизе есть отдельный файл мода, ZIP для установки в папку игры и SHA256SUMS.txt. Пример конфигурации внутри ZIP имеет отдельное имя, чтобы сохранить настройки установленного клиента. Для первой установки скопируйте `mods/configs/clan_cards.example.json` в `mods/configs/clan_cards.json`.
+
+Для нового релиза обновите версию в Cargo.toml и VERSION в client/mod_clan_cards.py, обновите Cargo.lock командой `cargo check` и отправьте изменения в main. Уже опубликованные версии остаются без изменений. Для публикации используется встроенный GITHUB_TOKEN. Видимость пакета GHCR настраивается отдельно от видимости репозитория.
+
 ## Docker
 
 Контейнер запускает сервер Rust и сайт React. Мод устанавливается в клиент игры на Windows отдельно. Для сборки из исходников нужны Docker с Linux-контейнерами и Compose v2. Команды выполняются в корне проекта.

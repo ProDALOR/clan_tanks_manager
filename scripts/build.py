@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import py_compile
 import tempfile
@@ -10,12 +11,17 @@ os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if not os.path.isdir('dist'):
     os.makedirs('dist')
 name = 'mod_clan_cards'
+with open('Cargo.toml', 'rb') as manifest:
+    version = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"', manifest.read()).group(1)
+with open('client/' + name + '.py', 'rb') as source:
+    if "VERSION = '%s'" % version not in source.read().splitlines():
+        sys.exit('Client VERSION must match Cargo.toml')
 fd, path = tempfile.mkstemp()
 os.close(fd)
 try:
     py_compile.compile('client/' + name + '.py', path, name + '.py', doraise=True)
-    with zipfile.ZipFile('dist/clan.cards_0.6.3.mtmod', 'w', zipfile.ZIP_STORED) as out:
-        out.writestr('meta.xml', '<root><id>clan.cards</id><version>0.6.3</version><name>Clan Cards</name><description>Clan room vehicle cards</description></root>')
+    with zipfile.ZipFile('dist/clan.cards_%s.mtmod' % version, 'w', zipfile.ZIP_STORED) as out:
+        out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Cards</name><description>Clan room vehicle cards</description></root>' % version)
         out.write(path, 'res/scripts/client/gui/mods/' + name + '.pyc')
 finally:
     os.unlink(path)
