@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.16'
+VERSION = '0.6.17'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -257,16 +257,21 @@ def perk_icons():
         try:
             import ResMgr
             from items import tankmen
-            from gui.shared.gui_items.Tankman import getSkillUserName, getSkillIconName
+            config = tankmen.getSkillsConfig()
             for key in tankmen.SKILL_NAMES:
                 try:
-                    code = clean(getSkillIconName(key)).split('/')[-1].split('.')[0]
+                    skill = config.getSkill(key)
+                    # Some entries have no icon. The client's localized icon
+                    # accessor attempts to UTF-8 decode None and logs an error.
+                    if not skill or not skill.userString:
+                        continue
+                    code = clean(skill.icon or key).split('/')[-1].split('.')[0]
                     if not re.match(r'^[A-Za-z0-9_-]{1,70}\Z', code):
                         continue
                     for size in ('medium', 'big', '22x22'):
                         folder = 'icons/tankmen/skills/' + size
                         if ResMgr.isFile('gui/maps/%s/%s.png' % (folder, code.encode('ascii'))):
-                            icons[clean(getSkillUserName(key))] = game_image(folder, code, 28, 28)
+                            icons[clean(skill.userString)] = game_image(folder, code, 28, 28)
                             break
                 except Exception:
                     continue

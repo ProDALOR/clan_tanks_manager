@@ -52,16 +52,17 @@ assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый'
 shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
     dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
 assert u'×250' in shells and 'Empty' not in shells and u'Пусто' not in shells
-for package in ('gui', 'gui.shared', 'gui.shared.gui_items'):
-    sys.modules[package] = Obj(__path__=[])
-sys.modules['items'] = Obj(tankmen=Obj(SKILL_NAMES=['repair', 'missing']))
-sys.modules['gui.shared.gui_items.Tankman'] = Obj(getSkillUserName=lambda key: u'Ремонт',
-                                                 getSkillIconName=lambda key: key + '.png')
-sys.modules['ResMgr'] = Obj(isFile=lambda path: path.endswith('medium/repair.png'))
+skills = dict(repair=Obj(userString=u'Ремонт', icon='repair.png'),
+              missing=Obj(userString=u'Навык', icon=None),
+              camouflage=Obj(userString=u'Маскировка', icon=None))
+sys.modules['items'] = Obj(tankmen=Obj(SKILL_NAMES=skills.keys(),
+                                     getSkillsConfig=lambda: Obj(getSkill=skills.get)))
+sys.modules['ResMgr'] = Obj(isFile=lambda path: path.endswith(('medium/repair.png', 'medium/camouflage.png')))
 crew_preview = mod.quick_text(dict(body=u'Танк\nЭкипаж 2/2\nКомандир 100% — Ремонт 100%, Навык 89%\nМеханик-водитель 92% — без навыков'))
 assert 'medium/repair.png' in crew_preview and '100%' not in crew_preview
 assert all(x in crew_preview for x in (u'Командир', u'Механик-водитель', u'Без навыков', u'Навык', '89%', '92%'))
-for key in ('items', 'gui.shared.gui_items.Tankman', 'ResMgr'):
+assert 'medium/camouflage.png' in mod.perk_icons()[u'Маскировка'] and u'Навык' not in mod.perk_icons()
+for key in ('items', 'ResMgr'):
     del sys.modules[key]
 tank = Obj(intCD=700, userName='Тестовая машина', level=10, xp=100, isElite=True,
            gun=Obj(userName='Модуль'), optDevices=group, consumables=group,
