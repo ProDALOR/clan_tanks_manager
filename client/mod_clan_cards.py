@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.36'
+VERSION = '0.6.37'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1371,7 +1371,7 @@ def tooltip_hidden(original):
 def tooltip(original):
     def show(manager, tooltipID, *args, **kwargs):
         room = _active
-        if room and tooltipID and not (room.panel and room.panel.drawing):
+        if room and tooltipID and not (room.panel and any(p.drawing for p in room.panel.children.itervalues())):
             try:
                 text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
                 room.hover = None
@@ -1554,7 +1554,7 @@ class HorizontalHover(object):
                 hover_log('horizontal window hidden')
                 self.stop()
                 return
-            if room and room.panel and room.panel.hover:
+            if room and room.panel and any(p.hover for p in room.panel.children.itervalues()):
                 self.clear()
             elif room and room.kind in ('squad', 'comp7'):
                 self.update(view, room, window)

@@ -405,11 +405,34 @@ panel.refresh()
 panel.refresh()
 assert len(messages)==1 and not requests
 assert [r['key'] for r in messages[-1]['rows']]==['p:1','','p:2']
-panel.action('click','p:2')
+root=panel
+ctm_roster._registered=True
+old_app=ctm_roster.app
+for package in ('gui.Scaleform','gui.Scaleform.framework','gui.Scaleform.framework.managers','frameworks'):
+    sys.modules.setdefault(package,Obj(__path__=[]))
+sys.modules['gui.Scaleform.framework.managers.loaders']=Obj(SFViewLoadParams=lambda alias,name:name)
+sys.modules['frameworks.wulf']=Obj(WindowLayer=Obj(WINDOW=7))
+views=[]
+front=[]
+ctm_roster.app=lambda:Obj(loadView=views.append,containerManager=Obj(as_bringToFrontS=lambda layer,name:front.append(name)))
+def show_child(name, target):
+    child=ctm_roster._pending.pop(name)
+    child.view=Obj(flashObject=Obj(as_setPanel=target.append),destroy=lambda:None)
+    child.fetch(child.expanded)
+    child.refresh()
+    return child
+root.action('click','p:2')
+root.action('click','p:2')
+assert len(views)==1 and not requests
+messages=[]
+panel=show_child(views[0], messages)
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
 assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
 tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
-answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(tasks=[dict(label='Win',value=1,goal=5)])))
+answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dict(label='Win',value=1,goal=5),
+    dict(label='Done',done=True),dict(label='Unknown')])))
+assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
+assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][2]
 assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
 assert messages[-1]['choices']['ready'][1]['text']==u'Готов'
 panel.action('click','tasks')
@@ -418,7 +441,7 @@ panel.action('click','back')
 assert len(messages[-1]['rows'])==15 and '23' in messages[-1]['info']
 panel.action('click','pick:ready:ready')
 assert '11 ' in messages[-1]['info']
-assert len(messages[-1]['rows'])==15
+assert len(messages[-1]['rows'])==14
 panel.action('click','reset')
 panel.action('click','next')
 assert panel.offset>0
@@ -427,8 +450,8 @@ panel.action('click','pick:level:10')
 assert panel.level==10
 panel.action('click','pick:type:1')
 assert panel.kind==1
-panel.action('click','p:2')
-panel.action('click','p:2')
+root.action('click','p:2')
+assert front==views and panel.level==10 and panel.kind==1
 assert len(requests)==1
 panel.action('click','v:2:1005')
 def expanded():
@@ -438,6 +461,8 @@ def expanded():
     return rows[keys.index('v:2:1005')+1]
 assert u'Загрузка' in expanded()['cells'][0]
 answer(-1,cd=1005,age=0,body=u'Demo\nЭкипаж 4/5',snapshot=True,setup=card['setup'])
+assert expanded()['height']==38 and sum(r['height']+1 for r in messages[-1]['rows'])<=315
+assert any('width="32" height="32"' in cell for cell in expanded()['cells'])
 assert expanded()['key']=='kit:2:1005' and '4/5' in expanded()['cells'][-1]
 assert not messages[-1]['detail'] and panel.level==10
 tips=[]
@@ -459,9 +484,15 @@ assert messages[-1]['rows'][-2]['key']==bottom
 assert messages[-1]['rows'][-1]['key']=='kit:'+bottom[2:]
 panel.action('click','pick:ready:repair')
 assert not panel.detail and not any(r['key'].startswith('kit:') for r in messages[-1]['rows'])
-panel.action('click','p:1')
-assert len(requests)==4
-panel.close()
+root.action('click','p:1')
+second=[]
+another=show_child(views[-1],second)
+assert len(requests)==4 and len(root.children)==2 and views[0]!=views[1]
+assert second[-1]['slot']==2 and another.status=='' and panel.status=='repair'
+root.close()
+assert not root.children and not another.view and not panel.view
+ctm_roster.app=old_app
+ctm_roster._registered=False
 answer(-1,tanks=tanks)
 assert not panel.garages and closed==[True]
 sys.modules['BigWorld'].fetchURL=fetch

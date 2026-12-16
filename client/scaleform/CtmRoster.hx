@@ -185,7 +185,7 @@ class CtmRoster extends AbstractWindowView {
             var image=html.indexOf("<img")==0;
             f.visible=html!="";
             f.width=width;
-            f.height=22;
+            f.height=r.height+2;
             f.htmlText=html;
             // Each image has a dedicated field, including the 2px Flash gutter.
             var w:Float=f.textWidth;
@@ -197,7 +197,8 @@ class CtmRoster extends AbstractWindowView {
                 }
             }
             f.x=x+Math.max(0,Math.round((width-w-4)/2));
-            f.y=Math.max(0,Math.round((20-h-4)/2));
+            var innerHeight = r.bars.length>0 ? 17 : r.height;
+            f.y=Math.max(0,Math.round((innerHeight-h-4)/2));
             x+=width;
         }
         for(i in count...clip.numChildren) clip.getChildAt(i).visible=false;
@@ -226,8 +227,14 @@ class CtmRoster extends AbstractWindowView {
             window.title=data.title;
             if (!placed && stage!=null) {
                 placed=true;
-                window.x=Math.max(0,stage.stageWidth-460);
-                window.y=Math.max(0,Math.min(104,stage.stageHeight-480));
+                var slot:Int=data.slot;
+                var columns=1;
+                while ((columns+1)*440+20<=stage.stageWidth) columns++;
+                var row=Std.int(slot/columns);
+                var y=Math.min(104,stage.stageHeight-480)+row*456;
+                if(y>stage.stageHeight-466) y=40+(row*46)%Std.int(Math.max(1,stage.stageHeight-500));
+                window.x=Math.max(0,stage.stageWidth-460-(slot%columns)*440);
+                window.y=Math.max(0,y);
             }
         }
         info.text=data.info;
@@ -244,6 +251,7 @@ class CtmRoster extends AbstractWindowView {
             buttons[i].visible=!opened || i>=4;
             label(buttons[i],data.labels[i]);
         }
+        var top=38;
         for (i in 0...list.length) {
             var clip=list[i];
             var r:Dynamic=data.rows[i];
@@ -254,8 +262,32 @@ class CtmRoster extends AbstractWindowView {
             clip.buttonMode=r.key!="";
             clip.graphics.clear();
             clip.graphics.beginFill(r.color,0.82);
-            clip.graphics.drawRect(0,0,408,20);
+            var height:Int=r.height;
+            clip.y=top;
+            top+=height+1;
+            clip.graphics.drawRect(0,0,408,height);
             clip.graphics.endFill();
+            if(height==38 && r.cells.length>1){
+                clip.graphics.beginFill(0x736144,0.75);
+                clip.graphics.drawRect(176,5,1,28);
+                clip.graphics.drawRect(303,5,1,28);
+                clip.graphics.endFill();
+            }
+            var bars:Array<Dynamic>=r.bars;
+            for(j in 0...bars.length){
+                var percent:Int=bars[j];
+                var span=408/bars.length;
+                var x=j*span+7;
+                var width=span-14;
+                clip.graphics.beginFill(percent<0 ? 0x333434 : 0x505054);
+                clip.graphics.drawRect(x,17,width,3);
+                clip.graphics.endFill();
+                if(percent>0){
+                    clip.graphics.beginFill(percent>=100 ? 0x65D9A5 : 0xFFAF52);
+                    clip.graphics.drawRect(x,17,Math.max(1,Math.round(width*percent/100)),3);
+                    clip.graphics.endFill();
+                }
+            }
             layout(clip,r);
         }
     }
