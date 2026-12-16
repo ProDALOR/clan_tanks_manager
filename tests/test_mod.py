@@ -496,16 +496,23 @@ try:
     sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
     mod.inventory = lambda: {tank.intCD: tank}
     mod.export_hangar(False)
+    delayed = []
+    sys.modules['BigWorld'].callback=lambda delay,f:delayed.append(f)
     scripts = []
     mod.PROGRESSION_JS = 'test'
     browser = Obj(executeJavascript=lambda js,frame:scripts.append((js,frame)))
-    listener = Obj(_EventListener__browserProxy=browser)
+    listener = Obj()
+    mod.progression_listener(lambda *args:None)(listener,browser)
     finish = mod.progression_finish(lambda *args: 77)
     assert finish(listener,3,True,'https://example.org/personal-progression/',200)==77 and not scripts
     finish(listener,4,True,mod.PROGRESSION_ORIGIN+'personal-progression/',200)
     assert scripts==[('test',4)]
     message = mod.progression_message(lambda *args: 42)
     assert message(listener,1,'ordinary',1,'',1)==42
+    message(listener,1,'CTM_PROGRESS:"ready"',1,'',1)
+    delayed.pop()()
+    assert scripts==[('test',4)]
+    sys.modules['BigWorld'].callback=lambda delay,f:f()
     event = dict(season=u'Сезон', title=u'Этап', dates='', level=None, locked=True,
                  tasks=[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)])
     message(listener,1,'CTM_PROGRESS:'+json.dumps(event),1,'',1)

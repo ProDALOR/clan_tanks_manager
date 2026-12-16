@@ -407,10 +407,13 @@ function usePreviews(entries,refresh){
   },[request,refresh])
   return cache
 }
+function EventMark({score}){
+  if(!score?.bars)return <span className="eventMark noScore" title={score?.title||'Откройте «Личную прогрессию» в игре для отправки данных'}><Icon name="flag"/>{score?.label||'Нет отчёта'}</span>
+  return <span className={'eventMark '+score.state} title={score.title}><Icon name="flag"/>{score.label}</span>
+}
 function TaskBars({score}){
-  if(!score)return <span className="eventMark noScore" title="Прогресс события не передан"><Icon name="flag"/>Нет данных события</span>
+  if(!score?.bars)return null
   return <div className={'taskSummary'+(score.locked||score.stale?' paused':'')}>
-    <span className="eventMark" title={score.title}><Icon name="flag"/>{score.label}</span>
     <div className="taskBars">{score.bars.map(({title,name,pct,counter},i)=><div key={i} className={'taskBar'+(pct===100?' complete':'')} title={title+' · '+counter}>
       <div><span>{name}</span><b>{pct===100?'✓':counter}</b></div>
       {pct===100?null:pct==null?<i className="unknownBar"/>:<progress max="100" value={pct} aria-label={title} aria-valuetext={counter}/>}
@@ -418,8 +421,8 @@ function TaskBars({score}){
   </div>
 }
 function VehicleOptions({entry,open,cache,more}){
-  const {p,choices,vehicles,opened}=entry
-  return <div className={'alternatives'+(opened?' expanded':'')} aria-label={'Техника · '+p.name}>
+  const {p,choices,vehicles}=entry
+  return <div className="alternatives expanded" aria-label={'Техника · '+p.name}>
     {vehicles.map(t=>{
       const setup=knownSetup(p,t)||cache.get(previewKey(p,t))
       return <button key={t.cd} className="optionTank" onClick={()=>open({p,t})} aria-label={t.name+' · '+states[status(p,t)]}>
@@ -430,34 +433,35 @@ function VehicleOptions({entry,open,cache,more}){
         </span>:<small>Нет комплектации</small>}
       </button>
     })}
-    {opened&&vehicles.length<choices.length&&<button className="moreChoices" onClick={more}>Ещё {Math.min(24,choices.length-vehicles.length)} из {choices.length-vehicles.length}</button>}
+    {vehicles.length<choices.length&&<button className="moreChoices" onClick={more}>Ещё {Math.min(24,choices.length-vehicles.length)} из {choices.length-vehicles.length}</button>}
   </div>
 }
 function TeamRow({clan,sorting,entry,pin,setPeek,toggle,cache,more,open,score}){
-  const {p,choices,opened,vehicles}=entry
+  const {p,choices,opened}=entry
   const t=chosenTank(p)
   const reason=restriction(p,t)
   const fault=issue(p,t)
-  const show=e=>setPeek({id:p.id,rect:e.currentTarget.getBoundingClientRect()})
+  const canExpand=!t&&choices.length>0
+  const show=e=>{if(!canExpand)setPeek({id:p.id,rect:e.currentTarget.getBoundingClientRect()})}
   return <div className="rosterPlayer">
     <div className="teamEntry">
       <button className="teamRow" data-issue={reason?'blocked':p.ready===false?'waiting':undefined} data-player={p.id}
         onMouseEnter={e=>{if(matchMedia('(hover:hover)').matches)show(e)}} onMouseLeave={()=>setPeek(null)}
         onFocus={e=>{if(e.target.matches(':focus-visible'))show(e)}} onBlur={()=>setPeek(null)}
-        onClick={()=>{setPeek(null);pin(old=>old===p.id?null:p.id)}}>
-        <span className="identity" title={p.name}><strong>{p.seen?.commander&&<b className="captain" title="Командир">★ </b>}{p.name}{p.clan!==clan&&<em className="affiliation">{p.clan?'['+p.clan+']':p.guest?'Гость':''}</em>}</strong><ChangeMark cd={p.current}/></span>
+        aria-expanded={canExpand?opened:undefined} onClick={()=>{setPeek(null);if(canExpand)toggle();else pin(old=>old===p.id?null:p.id)}}>
+        <span className="identity" title={p.name}><strong>{p.seen?.commander&&<b className="captain" title="Командир">★ </b>}{p.name}{p.clan!==clan&&<em className="affiliation">{p.clan?'['+p.clan+']':p.guest?'Гость':''}</em>}</strong><ChangeMark cd={p.current}/><EventMark score={score}/></span>
         <span className="selection">{t?<><Picture v={t}/><span title={t.name}>{t.name}{reason?<small className="invalid">{reason}</small>:fault?<small className="vehicleFault">{fault}</small>:null}</span></>:<span className="muted">{selectionLabel(p)}</span>}</span>
         <span className="lastSignal">{p.seen?.group==='observer'?<small>Наблюдатель</small>:<SelectedStatus ready={p.ready}/>}</span>
       </button>
       <button className="expandVehicles" disabled={!choices.length} aria-expanded={opened&&!!choices.length} aria-label={'Техника '+p.name+' · '+choices.length} title={p.tanks.length?'Подходящих машин · '+choices.length:'Нет ангара'} onClick={()=>{setPeek(null);toggle()}}><Icon name="tank"/>{p.tanks.length?choices.length:'—'}<Icon name="right"/></button>
     </div>
     {(sorting||needsOptions(p)||opened)&&<TaskBars score={score}/>}
-    {vehicles.length>0?<VehicleOptions entry={entry} cache={cache} more={more} open={open}/>:needsOptions(p)&&<small className="unavailable">{choices.length?'Других машин нет':p.tanks.length?'Нет подходящих машин':'Ангар не передан'}</small>}
+    {opened&&<VehicleOptions entry={entry} cache={cache} more={more} open={open}/>}
   </div>
 }
 function progressRank(score,sort){
   const task=score?.priorities
-  if(sort==='missing')return task?1:0
+  if(sort==='missing')return score?.bars?1:0
   if(!task)return Infinity
   if(sort==='done')return task.complete?0:1
   if(task.complete)return 10000
@@ -487,7 +491,7 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
   const {options,clans}=useMemo(()=>{
     const options=new Map(), clans=new Map()
     for(const p of room.people){
-      if(p.tanks.length){
+      if(p.clan){
         if(!clans.has(p.clan))clans.set(p.clan,[])
         clans.get(p.clan).push(p)
       }
@@ -508,7 +512,7 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
   const rows=candidates.filter(match).sort((a,b)=>rank(a)-rank(b)||roleRank(a)-roleRank(b)||Number(!!b.seen?.commander)-Number(!!a.seen?.commander))
   const entries=rows.map(p=>{
     const choices=options.get(p.id),opened=expanded===p.id&&choices.length>0
-    const vehicles=opened?choices.slice(0,limit):searching?choices.slice(0,2):needsOptions(p)?choices.slice(0,3).filter(t=>t.cd!==p.current).slice(0,2):[]
+    const vehicles=opened?choices.slice(0,limit):[]
     return {p,choices,opened,vehicles}
   })
   const cache=usePreviews(entries,refresh)
@@ -546,7 +550,7 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
     <div className={'rosterColumns'+(columns.length===2?' split':'')}>
       {columns.map(([key,title,team])=><section className={'teamList '+key} aria-label={title} key={key}>
         <h2>{title} <b>{team.length}</b><ClassTotals team={team}/><small>Готовы {team.filter(({p})=>p.ready===true).length} / {team.length}</small></h2>
-        {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.clan]?.[entry.p.id]}
+        {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.clan]?.[entry.p.id]||events[entry.p.clan]?.fallback}
           pin={pin} setPeek={setPeek} open={open} cache={cache} more={()=>setLimit(n=>n+24)}
           toggle={()=>{setLimit(24);expand(entry.opened?null:entry.p.id)}}/>)}
       </section>)}
@@ -641,7 +645,7 @@ function Modal({clan,data,close}){
   const {p,t}=data
   return <dialog id="panel" ref={ref} onCancel={close} onClick={e=>{if(e.target===ref.current)close()}}><div className="inner"><button id="close" aria-label="Закрыть" onClick={close}><Icon name="close"/></button>
     {p?<><div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name}{p.clan&&p.clan!==clan&&' ['+p.clan+']'}</p></div><div id="body"><Details p={p} t={t}/></div></>:<>
-    <h2>Игроки и команды</h2><p>Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде нажмите на строку, чтобы закрепить карточку. Кнопка справа открывает подходящие машины игрока. «Готовы» показывает игроков, подтвердивших готовность. «Исправная техника» ищет машины в ангаре с учётом правил команды. Сортировка по задачам работает отдельно в составе и резерве.</p><h3>События</h3><p>Откройте «Личную прогрессию» в игре. Мод отправит данные вашего игрока автоматически. На вкладке «События» выберите этап и нажмите на заголовок задачи, чтобы отсортировать игроков.</p><h3>Оборудование</h3><p>Фиолетовая метка БОН — боновое оборудование. Розовые ТР и ТР+ — трофейное и улучшенное трофейное. Золотые Т1, Т2 и Т3 — уровни экспериментального оборудования. Старые моды могут не передавать улучшение.</p><p>В игре F6 открывает состав команды. Нажмите на ник, чтобы раскрыть список машин. Наведите на машину для просмотра комплектации. F7 — сайт, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
+    <h2>Игроки и команды</h2><p>Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде нажмите на игрока без выбранной машины, чтобы раскрыть список техники. Если машина выбрана, нажатие закрепит её карточку. Кнопка справа открывает подходящие машины игрока. «Готовы» показывает игроков, подтвердивших готовность. «Исправная техника» ищет машины в ангаре с учётом правил команды. Сортировка по задачам работает отдельно в составе и резерве.</p><h3>События</h3><p>Откройте «Личную прогрессию» в игре. Мод отправит данные вашего игрока автоматически. На вкладке «События» выберите этап и нажмите на заголовок задачи, чтобы отсортировать игроков.</p><h3>Оборудование</h3><p>Фиолетовая метка БОН — боновое оборудование. Розовые ТР и ТР+ — трофейное и улучшенное трофейное. Золотые Т1, Т2 и Т3 — уровни экспериментального оборудования. Старые моды могут не передавать улучшение.</p><p>В игре F6 открывает состав команды. Нажмите на ник, чтобы раскрыть список машин. Наведите на машину для просмотра комплектации. F7 — сайт, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
   </div></dialog>
 }
 function PlayerTip({p,t,rect}){

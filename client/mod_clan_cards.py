@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.31'
+VERSION = '0.6.32'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -2011,10 +2011,19 @@ PROGRESSION_ORIGIN = 'https://shevents-ru-static.lstprod.net/'
 _progress_sent = None
 
 
+def progression_listener(original):
+    def init(listener, browser):
+        from _weakref import ref
+        original(listener,browser)
+        listener._ctm_browser = ref(browser)
+        listener._ctm_progress = None
+    return init
+
+
 def progression_begin(original):
     def begin(listener, frameId, isMainFrame, url):
         if isMainFrame:
-            listener._ctm_progress = False
+            listener._ctm_progress = None
         return original(listener, frameId, isMainFrame, url)
     return begin
 
@@ -2022,17 +2031,32 @@ def progression_begin(original):
 def progression_finish(original):
     def finish(listener, frameId, isMainFrame, url, httpStatusCode):
         result = original(listener, frameId, isMainFrame, url, httpStatusCode)
+        if not (isMainFrame and _publishing and PROGRESSION_JS and isinstance(url,basestring)
+                and url.startswith(PROGRESSION_ORIGIN) and allowed()):
+            return result
         try:
-            if isMainFrame and _publishing and allowed() and PROGRESSION_JS and url.startswith(PROGRESSION_ORIGIN):
-                listener._ctm_progress = (_epoch, account_id())
-                browser = listener._EventListener__browserProxy
+            token = listener._ctm_progress = (_epoch, account_id())
+            listener._ctm_ready = False
+            def install(attempt=0):
+                if (listener._ctm_progress is not token or listener._ctm_ready or
+                        token[0]!=_epoch or not _publishing or not allowed()):
+                    return
+                browser = listener._ctm_browser()
+                if not browser:
+                    return
                 try:
-                    browser.executeJavascript(PROGRESSION_JS, frameId)
-                except (TypeError, ValueError):
-                    browser.executeJavascript(PROGRESSION_JS, '')
-                print '[Clan Tanks Manager] Event page loaded'
-        except Exception as error:
-            print '[Clan Tanks Manager] Event page unavailable', type(error).__name__
+                    browser.executeJavascript(PROGRESSION_JS, frameId if not attempt else '')
+                    print '[Clan Tanks Manager] Event reader started', attempt
+                except Exception:
+                    print '[Clan Tanks Manager] Event reader start failed', attempt
+                    traceback.print_exc()
+                if not attempt and not listener._ctm_ready:
+                    import BigWorld
+                    BigWorld.callback(2.0,lambda:install(1))
+            install()
+        except Exception:
+            print '[Clan Tanks Manager] Event page unavailable'
+            traceback.print_exc()
         return result
     return finish
 
@@ -2057,20 +2081,29 @@ def publish_progress(data):
         return
     clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
     if not clan:
+        print '[Clan Tanks Manager] Progress skipped: clan unavailable'
         return
     body = compact_json(dict(player=account_id(), clan=clan, name=clean(BigWorld.player().name), event=data))
     if len(body) > 32768 or (_progress_sent and _progress_sent[0] == body and time.time()-_progress_sent[1]<300):
         return
     print '[Clan Tanks Manager] Progress read', len(data['tasks']), 'tasks, counters', sum(t['value'] is not None for t in data['tasks']), 'locked', data['locked']
     epoch = _epoch
+    attempts = [0]
+    def send():
+        if epoch==_epoch and _publishing and allowed() and not (_progress_sent and _progress_sent[1]>=started):
+            attempts[0]+=1
+            BigWorld.fetchURL(str(_base+'/v1/progress'),received,headers,8.0,'POST',body)
+    started = time.time()
     def received(response):
         global _progress_sent
         code = getattr(response, 'responseCode', None)
         print '[Clan Tanks Manager] Progress HTTP', code, 'tasks', len(data['tasks'])
         if epoch == _epoch and code == 200:
             _progress_sent = (body,time.time())
+        elif epoch==_epoch and attempts[0]<3 and (not code or code<0 or code>=500 or code in (408,429)):
+            BigWorld.callback(2.0*attempts[0],send)
     headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
-    BigWorld.fetchURL(_base + '/v1/progress', received, headers, 8.0, 'POST', body)
+    send()
 
 
 def progression_message(original):
@@ -2082,6 +2115,7 @@ def progression_message(original):
             if (_publishing and allowed() and len(message)<=32768 and
                     getattr(listener, '_ctm_progress', None) == (_epoch, account_id())):
                 data = json.loads(message[len(prefix):])
+                listener._ctm_ready = True
                 if data == 'ready':
                     print '[Clan Tanks Manager] Progress reader ready'
                 elif isinstance(data, dict) and 'probe' in data:
@@ -2118,6 +2152,7 @@ def configure():
             _publishing = True
             try:
                 from MTWebBrowser import EventListener
+                hook(EventListener, '__init__', progression_listener)
                 hook(EventListener, 'onBeginLoadingFrame', progression_begin)
                 hook(EventListener, 'onFinishLoadingFrame', progression_finish)
                 hook(EventListener, 'onAddConsoleMessage', progression_message)

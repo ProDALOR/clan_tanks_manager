@@ -432,8 +432,7 @@ class Panel(object):
                 tanks = [t for t in tanks if t['level'] in allowed]
             score = self.progress.get(pid,{}).get('score') or {}
             tasks = score.get('tasks') or []
-            if tasks:
-                entries.append(('tasks',score))
+            entries.append(('tasks',score) if tasks else ('',u'Событие · нет отчёта'))
             matches = [t for t in tanks if (not self.level or self.level==t['level'])
                        and (not self.kind or t.get('type')==TYPES[self.kind-1][0])
                        and (not self.status or t.get('state','unknown')==self.status)]
@@ -473,12 +472,13 @@ class Panel(object):
             elif key=='tasks':
                 widths = [161,155,92]
                 tasks = value['tasks']
-                done = sum(t.get('done') is True for t in tasks)
+                tasks = [t for t in tasks if not t.get('repeat')]
+                done = sum(t.get('done') or bool(t.get('goal') and (t.get('value') or 0)>=t['goal']) for t in tasks)
                 level = value.get('level')
-                stage = u'Этап %d/%d'%(level['value'],level['goal']) if level else u''
-                label = u'Закрыты' if value.get('locked') else u'%d / %d'%(done,len(tasks))
+                stage = u'Награды %d/%d'%(level['value'],level['goal']) if level else u''
+                label = u'Закрыты' if value.get('locked') else u'Выполнено' if tasks and done==len(tasks) else u'%d / %d'%(done,len(tasks)) if tasks else u'Повторяемые'
                 cells = [m.font(u'Задачи события',m.ACCENT,13),m.font(stage,m.MUTED,13),
-                         m.font(label,m.READY if done==len(tasks) else m.WAITING,13)]
+                         m.font(label,m.READY if tasks and not value.get('locked') and done==len(tasks) else m.WAITING,13)]
                 bg = 0x332a1d
             elif key:
                 t = value
@@ -492,7 +492,7 @@ class Panel(object):
                          m.font(STATES.get(status,u'—'),m.READY if status=='ready' else RED,12)]
                 bg = 0x47351f if opened else 0x171816
             else:
-                cells = [m.font(value,m.ACCENT if value in (u'РЕЗЕРВ',u'Загрузка ангара…') else RED,13)]
+                cells = [m.font(value,m.MUTED if value.startswith(u'Событие') else m.ACCENT if value in (u'РЕЗЕРВ',u'Загрузка ангара…') else RED,13)]
                 widths = [408]
                 bg = 0x312c22
             rows.append(dict(key=key,cells=cells,widths=widths,color=bg))

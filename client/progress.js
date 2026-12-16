@@ -6,9 +6,10 @@
   const send = data => console.info('CTM_PROGRESS:' + JSON.stringify(data))
   const clean = s => (s || '').replace(/\s+/g,' ').trim()
   const text = node => clean(node && node.textContent)
-  const find = (root, part) => root.querySelector('[class*="' + part + '--"]')
-  const all = (root, part) => Array.from(root.querySelectorAll('[class*="' + part + '--"]'))
-  const has = (node, part) => String(node.className).includes(part+'--') || !!find(node,part)
+  const selector = part => ['--','__','_'].map(sep=>'[class*="'+part+sep+'"]').join(',')+',.'+part
+  const find = (root, part) => root.querySelector(selector(part))
+  const all = (root, part) => Array.from(root.querySelectorAll(selector(part)))
+  const has = (node, part) => node.matches(selector(part)) || !!find(node,part)
   function ratio(s) {
     const m = clean(s).match(/(\d{1,3}(?: \d{3})+|\d+)\s*\/\s*(\d{1,3}(?: \d{3})+|\d+)/)
     if (!m) return null
@@ -21,7 +22,7 @@
     const numbers = ratio(text(progress)) || ratio(text(node))
     const repeat = has(node,'TaskCard_inProgressRepeated') || has(node,'TaskCard_completedRepeated') ||
       /возобновляем|повторяем/i.test(text(node))
-    const done = has(node,'TaskCard_completed') || has(node,'QuestCard_completed')
+    const done = !!(numbers && numbers.value>=numbers.goal) || has(node,'TaskCard_completed') || has(node,'QuestCard_completed')
     const clone = content.cloneNode(true)
     clone.querySelectorAll('[class*="TaskCard_progress"],[class*="TaskCard_reward"],[class*="TaskCard_types"],[class*="QuestCard_taskProgress"],[class*="TaskReward_"]').forEach(el=>el.remove())
     const label = clean(text(clone).replace(/(?:возобновляемая|повторяемая) задача/ig,'')
@@ -39,8 +40,7 @@
     if (!nodes.length) nodes = all(page,'QuestCard_base')
     const tasks = nodes.map(task).filter(Boolean)
     const levels = all(page,'ProgressionLevel_base')
-    const last = levels[levels.length-1]
-    const level = last && (ratio(text(find(last,'ProgressionLevel_token'))) || ratio(text(last)))
+    const level = levels.reverse().map(node=>ratio(text(find(node,'ProgressionLevel_token') || node))).find(Boolean)
     const locked = !!find(page,'ProgressionHeader_lockIcon') || /станет доступно/i.test(text(find(page,'ProgressionHeader_base')))
     if (!tasks.length || tasks.length>32 || (!locked && !tasks.some(t=>t.goal || t.done))) return
     return {season,title:title||season,dates,locked,level:level||null,tasks}
@@ -66,4 +66,5 @@
   new MutationObserver(schedule).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']})
   document.addEventListener('visibilitychange',schedule)
   schedule()
+  setTimeout(schedule,2500)
 })()
