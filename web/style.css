@@ -875,3 +875,9 @@ main.wrap{padding-bottom:32px}
 .roomSummary{font-size:12px;color:#c1cad6;font-variant-numeric:tabular-nums}
 .team .teamHead{flex-wrap:wrap}
 @media(max-width:760px){.roomSummary{width:100%}}
+
+.filters .toggleAll{height:34px;padding:0 9px;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;color:#ffaf8a;font-size:12px;border:1px solid #444a54;border-radius:6px;background:#202630}
+.filters .toggleAll svg{width:14px;height:14px}
+.filters .toggleAll[aria-expanded=true] svg{transform:rotate(90deg)}
+.filters .toggleAll:hover:not(:disabled){border-color:var(--accent)}
+.filters .toggleAll:disabled{opacity:.5;cursor:default}

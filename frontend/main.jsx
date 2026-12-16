@@ -484,9 +484,8 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
   const [sort,order]=useState('')
   const [category,show]=useState('all')
   const [filters,setFilters]=useState(blank)
-  const [expanded,expand]=useState(null)
+  const [expanded,expand]=useState(()=>new Map())
   const [events,publish]=useState({})
-  const [limit,setLimit]=useState(24)
   const searching=Object.values(filters).some(Boolean)
   const {options,clans}=useMemo(()=>{
     const options=new Map(), clans=new Map()
@@ -511,15 +510,30 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
   const rank=p=>sort?progressRank(events[p.clan]?.[p.id],sort):0
   const rows=candidates.filter(match).sort((a,b)=>rank(a)-rank(b)||roleRank(a)-roleRank(b)||Number(!!b.seen?.commander)-Number(!!a.seen?.commander))
   const entries=rows.map(p=>{
-    const choices=options.get(p.id),opened=expanded===p.id&&choices.length>0
-    const vehicles=opened?choices.slice(0,limit):[]
+    const choices=options.get(p.id),opened=expanded.has(p.id)&&choices.length>0
+    const vehicles=opened?choices.slice(0,expanded.get(p.id)):[]
     return {p,choices,opened,vehicles}
   })
+  const available=entries.filter(entry=>entry.choices.length)
+  const allOpen=available.length>0&&available.every(entry=>entry.opened)
+  function toggleAll(){
+    setPeek(null)
+    const page=available.length>8?6:24
+    expand(allOpen?new Map():new Map(available.map(({p})=>[p.id,expanded.get(p.id)||page])))
+  }
+  function changeList(id,count){
+    expand(prev=>{
+      const next=new Map(prev)
+      if(count)next.set(id,count)
+      else next.delete(id)
+      return next
+    })
+  }
   const cache=usePreviews(entries,refresh)
   const columns=[['main','Состав',entries.filter(({p})=>!reserve(p))],['reserve','Резерв',entries.filter(({p})=>reserve(p))]].filter(([, ,team])=>team.length)
   const main=room.people.filter(p=>!reserve(p)&&p.seen?.group!=='observer')
   const reserveCount=room.people.filter(reserve).length
-  const reset=()=>{setFilters(blank);show('all');order('');expand(null)}
+  const reset=()=>{setFilters(blank);show('all');order('');expand(new Map())}
   const target=rows.find(p=>p.id===(pinned||peek?.id))
   useEffect(()=>{if(pinned&&!target)pin(null)},[pinned,target])
   const vehicle=target&&chosenTank(target)
@@ -541,18 +555,22 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
       </span>
       <div className="counts">{groups.filter(([id,,check])=>id===category||['all','yes','no'].includes(id)||room.people.some(check)).map(([id,title,check])=><button key={id} className={'count '+id} title={title+' · включая резерв'} aria-pressed={category===id} onClick={()=>show(category===id?'all':id)}>{title} <b>{candidates.filter(check).length}</b></button>)}</div>
     </div>
-    <VehicleFilters team people={room.people} filters={filters} filter={(key,value)=>{setLimit(24);setFilters({...filters,[key]:value})}} reset={reset} active={category!=='all'||!!sort}>
+    <VehicleFilters team people={room.people} filters={filters} filter={(key,value)=>setFilters({...filters,[key]:value})} reset={reset} active={category!=='all'||!!sort}>
       <select className="taskOrder" aria-label="Сортировка по задачам" value={sort} onChange={e=>order(e.target.value)}>
         <option value="">Порядок команды</option><option value="near">Ближе к цели</option>
         <option value="few">Меньше выполнено</option><option value="done">Всё выполнено</option><option value="missing">Нет данных задач</option>
       </select>
+      <button className="toggleAll" disabled={!available.length} aria-expanded={allOpen} onClick={toggleAll}
+        title="Техника игроков состава и резерва с учётом фильтров">
+        <Icon name="right"/>{allOpen?'Свернуть всех':'Развернуть всех'}
+      </button>
     </VehicleFilters>
     <div className={'rosterColumns'+(columns.length===2?' split':'')}>
       {columns.map(([key,title,team])=><section className={'teamList '+key} aria-label={title} key={key}>
         <h2>{title} <b>{team.length}</b><ClassTotals team={team}/><small>Готовы {team.filter(({p})=>p.ready===true).length} / {team.length}</small></h2>
         {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.clan]?.[entry.p.id]||events[entry.p.clan]?.fallback}
-          pin={pin} setPeek={setPeek} open={open} cache={cache} more={()=>setLimit(n=>n+24)}
-          toggle={()=>{setLimit(24);expand(entry.opened?null:entry.p.id)}}/>)}
+          pin={pin} setPeek={setPeek} open={open} cache={cache} more={()=>changeList(entry.p.id,entry.vehicles.length+24)}
+          toggle={()=>changeList(entry.p.id,entry.opened?0:24)}/>)}
       </section>)}
       {!rows.length&&<div id="empty">Нет подходящих игроков <button id="clear" onClick={reset}>Сбросить фильтры</button></div>}
     </div>
