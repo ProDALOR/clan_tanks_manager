@@ -30,7 +30,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
   const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
-    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/progress','/v1/hangars']
+    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/player','/v1/tank','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
     const secured=path.startsWith('/v1/')
@@ -208,6 +208,23 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const roster=[{player:'31',name:'Aster',ready:true,cd:1,group:'main'},{player:'32',name:'Beta',ready:false,cd:1,group:'reserve'},{player:'34',name:'Guest',ready:false,cd:null}]
     const card={cd:1,body:'test',ready:true,roster,rules:{levels:[10],blocked:[1],slot:[]},setup:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond'},{name:'Трофейная оптика',icon:'coatedOptics',variant:'trophyUp'},{name:'Система Т2',variant:'exp2',icon:'modernizedAimDrivesAimingStabilizer'}]}}
     assert.equal((await post('sync',{player:'31',room:{kind:'squad',id:'4'},seq:4,card})).status,200)
+    const lookup={player:'31',room:{kind:'squad',id:'4'}}
+    assert.equal((await post('player',lookup,'bad')).status,401)
+    const activeCard=await (await post('player',lookup)).json()
+    assert.equal(activeCard.cd,1)
+    assert.equal(activeCard.ready,true)
+    assert.equal(await (await post('player',{...lookup,room:{kind:'train',id:'4'}})).json(),null)
+    assert.equal((await post('tank',{...lookup,cd:0})).status,400)
+    assert.equal(await (await post('tank',{...lookup,cd:333})).json(),null)
+    const exact=await (await post('tank',{...lookup,cd:1})).json()
+    assert.deepEqual(exact.setup,activeCard.setup)
+    const snap=await (await post('tank',{...lookup,cd:2})).json()
+    assert.equal(snap.snapshot,true)
+    assert.equal(snap.cd,2)
+    assert.equal(snap.ready,undefined)
+    assert.equal(snap.setup.optDevices[0].variant,'bond')
+    assert.equal(snap.setup.optDevices[0].intCD,undefined)
+    assert.equal(snap.details,undefined)
     await p.waitForFunction(()=>document.querySelector('.selection')?.textContent.includes('ИС-7'))
     assert.equal(await p.locator('button.teamRow').count(),3)
     assert.equal(await p.locator('.confirm.yes').count(),1)

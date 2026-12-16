@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.27'
+VERSION = '0.6.28'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1019,6 +1019,20 @@ def lookup(text, names):
     return matches[0] if len(matches) == 1 else None
 
 
+def usable_card(card):
+    return card.get('setup') or u'\n' in card.get('body', u'')
+
+
+def valid_card(card):
+    if not isinstance(card, dict):
+        return False
+    body = card.get('body')
+    return (isinstance(body, basestring) and len(body) <= 2400 and
+            not re.search(ur'[<>{}&]', body) and
+            isinstance(card.get('age'), (int, long, float)) and
+            (card.get('setup') is None or isinstance(card['setup'], dict)))
+
+
 class Room(object):
     def __init__(self, view, kind):
         import account_helpers
@@ -1034,6 +1048,9 @@ class Room(object):
         self.vehicle_events = {}
         self.tooltip_state = ()
         self.waiting = {}
+        self.lookups = {}
+        self.snapshots = {}
+        self.web_only = False
         self.hover = None
         self.retry_after = 0
         self.roster_missing = None
@@ -1077,6 +1094,8 @@ class Room(object):
                 elif time.time() - self.roster_missing >= 2:
                     self.cards.clear()
                     self.names.clear()
+                    self.lookups.clear()
+                    self.snapshots.clear()
                     self.waiting.clear()
                     self.hover = None
                     self.tooltip_state = ()
@@ -1085,6 +1104,8 @@ class Room(object):
             if room != self.room:
                 self.cards.clear()
                 self.vehicle_events.clear()
+                self.lookups.clear()
+                self.snapshots.clear()
                 self.waiting.clear()
                 self.hover = None
                 self.tooltip_state = ()
@@ -1095,10 +1116,12 @@ class Room(object):
                     name, known, ready = names[pid]
                     if not known or time.time()-stamp < 1:
                         names[pid] = name, event_cd, ready
+            previous_names = self.names
             self.room, self.names = room, names
-            for pid in set(self.cards) | set(self.waiting):
+            for pid in set(self.cards) | set(self.waiting) | set(self.lookups):
                 if pid not in names:
                     self.cards.pop(pid, None)
+                    self.lookups.pop(pid, None)
                     self.waiting.pop(pid, None)
                 elif pid in self.cards and names[pid][1] and names[pid][1] != self.cards[pid][1].get('cd'):
                     del self.cards[pid]
@@ -1148,8 +1171,13 @@ class Room(object):
             # A squad may report no local selection while a peer sees it.
             if not squad or cd or empty or self.player not in self.cards:
                 self.cards[self.player] = (sent, card)
-            self.refresh_tooltips()
             self.request(card, lambda resp: self.receive(room, sent, resp))
+            # The observer's report can arrive before the owner's new selection.
+            # Prefetch a change, never fan out on first entering a large room.
+            for pid, (_, selected, _) in names.iteritems():
+                if selected and pid in previous_names and previous_names[pid][1] != selected:
+                    self.lookup_card(pid)
+            self.refresh_tooltips()
         except Exception:
             if not self.warned:
                 traceback.print_exc()
@@ -1165,11 +1193,9 @@ class Room(object):
             for pid, card in cards.iteritems():
                 if pid not in self.names or not isinstance(card, dict):
                     continue
-                body, age = card.get('body'), card.get('age')
-                if not isinstance(body, basestring) or not isinstance(age, (int, long, float)):
+                if not valid_card(card):
                     continue
-                if len(body) > 2400 or re.search(ur'[<>{}&]', body):
-                    continue
+                age = card['age']
                 known = self.names[pid][1]
                 if (known or pid in self.vehicle_events) and (known or 0) != card.get('cd'):
                     continue
@@ -1193,6 +1219,92 @@ class Room(object):
                 self.warned = True
             self.retry_after = time.time() + 3
 
+    def lookup_card(self, pid):
+        if not _base or not self.room or pid not in self.names or self is not _active or not allowed():
+            return
+        import BigWorld
+        room, cd = self.room, self.names[pid][1] or 0
+        if not cd and (self.web_only or self.kind not in ('squad', 'comp7') or pid in self.vehicle_events):
+            return
+        now = time.time()
+        stamp, live = self.cards.get(pid, (0, {}))
+        if now-stamp < 25 and (not cd or live.get('cd') == cd) and usable_card(live):
+            return
+        cached = self.snapshots.get((pid, cd))
+        if cached and now-cached[0] < 25:
+            return
+        last = self.lookups.get(pid)
+        if last and last[0] == cd and now-last[1] < 4:
+            return
+        if sum(1 for _, start in self.lookups.values() if now-start < .25) >= 4:
+            return
+        token = self.lookups[pid] = (cd, now)
+        self.waiting[pid] = token
+
+        def current():
+            return (self is _active and self.room == room and allowed() and
+                    self.lookups.get(pid) is token and pid in self.names and
+                    (self.names[pid][1] or 0) == cd and (cd or pid not in self.vehicle_events))
+
+        def fetch_snapshot():
+            # The deployed website also exposes an exact single-vehicle read.
+            # Never send the mod credential to a public web route.
+            if not cd:
+                return
+            import hashlib
+            public = hashlib.sha256(str(pid)).hexdigest()[:16]
+            url = '%s/api/tank/%s/%d' % (_base, public, cd)
+            BigWorld.fetchURL(str(url), lambda r: received(r, True), [], 2.0, 'GET')
+
+        def received(response, web=False):
+            if not current():
+                return
+            try:
+                code = response.responseCode
+                if not web and code in (404, 405):
+                    self.web_only = True
+                    fetch_snapshot()
+                    return
+                card = json.loads(response.body) if code == 200 and len(response.body) <= 131072 else None
+                if web and isinstance(card, dict):
+                    card = dict(cd=card.get('cd'), body=card.get('body'), age=0, snapshot=True,
+                                setup=(card.get('details') or {}).get('loadout'))
+                if valid_card(card) and card.get('cd') and (not cd or card['cd'] == cd) and usable_card(card):
+                    if card.get('snapshot') and cd:
+                        # Keep only what the tooltip renders, including on web fallback.
+                        gear = card.get('setup') or {}
+                        card['setup'] = {key: [{k: item[k] for k in ('icon','name','variant','count') if k in item}
+                            for item in gear[key][:6] if isinstance(item, dict)]
+                            for key, _ in GROUPS if isinstance(gear.get(key), list)}
+                        if len(self.snapshots) >= 32:
+                            del self.snapshots[min(self.snapshots, key=lambda k:self.snapshots[k][0])]
+                        self.snapshots[pid, cd] = (now, card)
+                        hover_log('tank snapshot received' if web else 'compact snapshot received')
+                    elif not card.get('snapshot'):
+                        stamp = now - max(0, card['age']) / 1000.
+                        previous, old = self.cards.get(pid, (0, {}))
+                        if stamp >= previous or not usable_card(old):
+                            self.cards[pid] = (stamp, card)
+                            hover_log('live player card received')
+                else:
+                    self.waiting[pid] = (cd, 0)
+                self.refresh_tooltips()
+            except Exception as error:
+                hover_log('lookup response: ' + type(error).__name__)
+
+        try:
+            if self.web_only:
+                fetch_snapshot()
+            else:
+                data = dict(room=room, player=pid)
+                if cd:
+                    data['cd'] = cd
+                url = _base + ('/v1/tank' if cd else '/v1/player')
+                headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
+                BigWorld.fetchURL(str(url), received, headers, 2.0, 'POST', json.dumps(data))
+        except Exception as error:
+            hover_log('lookup: ' + type(error).__name__)
+
     def state(self, pid):
         name, cd, ready = self.names[pid]
         stamp, card = self.cards.get(pid, (0, {}))
@@ -1204,21 +1316,23 @@ class Room(object):
             cd = card.get('cd')
         if not cd or cd != card.get('cd'):
             card = {}
-        complete = card.get('setup') or u'\n' in card.get('body', u'')
-        if complete:
+        if usable_card(card):
             self.waiting.pop(pid, None)
             if ready is None:
                 ready = card.get('ready')
-            return (name, cd, ready, card.get('body'), card.get('setup'), bool(card.get('excluded')))
+            return (name, cd, ready, card.get('body'), card.get('setup'), bool(card.get('excluded')), False)
+        snapshot_at, snapshot = self.snapshots.get((pid, cd), (0, None))
+        if snapshot and now-snapshot_at < 25:
+            return (name, cd, ready, snapshot['body'], snapshot.get('setup'), False, True)
         if cd or infer:
             if self.waiting.get(pid, (None,))[0] != (cd or 0):
                 self.waiting[pid] = (cd or 0, now)
-            loading = now - self.waiting[pid][1] < 7
+            loading = now - self.waiting[pid][1] < 2
             message = u'Загрузка данных…' if loading else u'Комплектация не передана' if cd else u'Выбор неизвестен'
         else:
             self.waiting.pop(pid, None)
             message = u'Танк не выбран'
-        return (name, cd, ready, message, None, False)
+        return (name, cd, ready, message, None, False, False)
 
     def refresh_tooltips(self):
         if self is not _active:
@@ -1254,12 +1368,16 @@ class Room(object):
     def read(self, pid, full_name=None, persistent=False):
         if pid not in self.names:
             return
-        name, cd, ready, body, setup, excluded = self.state(pid)
-        fresh = setup or u'\n' in body
+        if not persistent:
+            self.lookup_card(pid)
+        name, cd, ready, body, setup, excluded, snapshot = self.state(pid)
+        fresh = not snapshot and (setup or u'\n' in body)
         age = int(time.time()-self.cards[pid][0]) if fresh else None
         rows = visible_members({pid: (name, cd, ready)})
         card = dict(cd=cd, body=body, setup=setup, excluded=excluded)
         header = quick_header(full_name or name, ready)
+        if snapshot:
+            header += u'   ' + font(u'Снимок ангара', MUTED, 12)
         return header, quick_text(card, rows[0] if rows else None, None if persistent else age)
 
 

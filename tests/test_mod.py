@@ -330,6 +330,49 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert '1' not in b.cards
     b.close()
     mod._active = None
+# Simulate the observer changing selection before the owner can publish it.
+mod._base = mod.server_base(sys.argv[1])
+mod._active = room = mod.Room(view, 'squad')
+room.room = {'kind':'squad','id':'8'}
+room.sent = time.time()
+room.names = {'1':('Player', 788, True)}
+requests = []
+sys.modules['BigWorld'].fetchURL = lambda *args: requests.append(args)
+assert u'Загрузка' in room.read('1')[1]
+room.read('1')
+assert len(requests)==1 and requests[0][0].endswith('/v1/tank')
+assert json.loads(requests[0][-1]) == dict(player='1',room=room.room,cd=788)
+room.names['1'] = ('Player', 789, True)
+room.read('1')
+def answer(index, **kw):
+    requests[index][1](Obj(responseCode=200,body=json.dumps(kw)))
+answer(0,cd=788,age=0,body='Late\nold',snapshot=True)
+assert not room.snapshots and not room.cards
+answer(1,cd=789,age=80000,body='Garage\ninfo',snapshot=True,setup=card['setup'])
+header, content = room.read('1')
+assert u'Снимок ангара' in header and 'rammer.png' in content and len(requests)==2
+room.receive(room.room,room.sent,Obj(responseCode=200,body=json.dumps({'1':dict(card,cd=789,age=0)})))
+header, content = room.read('1')
+assert u'Снимок ангара' not in header and u'Навык' in content and len(requests)==2
+room.cards.clear()
+room.names['1'] = ('Player', None, True)
+room.read('1')
+assert len(requests)==3 and requests[-1][0].endswith('/v1/player')
+answer(2,cd=789,age=0,body='Current\ninfo',setup=card['setup'])
+assert 'rammer.png' in room.read('1')[1]
+room.names['1'] = ('Player', 790, True)
+room.read('1')
+requests[-1][1](Obj(responseCode=404))
+assert requests[-1][0].endswith('/api/tank/6b86b273ff34fce1/790') and requests[-1][2]==[]
+answer(-1,cd=790,body='Public\ninfo',details={'loadout':card['setup']})
+assert u'Снимок ангара' in room.read('1')[0]
+room.names['1'] = ('Player', 791, True)
+room.read('1')
+mod._active = None
+answer(-1,cd=791,body='Late\ninfo')
+assert ('1',791) not in room.snapshots
+sys.modules['BigWorld'].fetchURL = fetch
+mod._base = None
 print 'Client simulation OK'
 old_inventory = mod.inventory
 mod.inventory = lambda: {1:Obj(intCD=1,level=10,descriptor=1,shells=Obj(installed=Obj(getItems=lambda:[]))),

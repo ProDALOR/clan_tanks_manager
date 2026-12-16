@@ -138,6 +138,34 @@ fn roster(card: &V, owner: &str) -> Result<Vec<Member>, Code> {
     Ok(rows)
 }
 
+fn compact_items(key: &str, items: &[V]) -> Result<V, Code> {
+    let mut clean = Vec::new();
+    for item in items {
+        let name = item["name"]
+            .as_str()
+            .filter(|n| text(n, 100))
+            .ok_or(Code::BAD_REQUEST)?;
+        let icon = item["icon"].as_str().unwrap_or("");
+        if icon.len() > 70
+            || !icon
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        {
+            return Err(Code::BAD_REQUEST);
+        }
+        let mut slot = json!({"name":name,"icon":icon,"count":item["count"].as_u64()});
+        if key == "optDevices"
+            && matches!(
+                item["variant"].as_str(),
+                Some("bond" | "trophy" | "trophyUp" | "exp1" | "exp2" | "exp3")
+            )
+        {
+            slot["variant"] = item["variant"].clone();
+        }
+        clean.push(slot);
+    }
+    Ok(V::Array(clean))
+}
 fn setup(card: &V) -> Result<V, Code> {
     let Some(value) = card.get("setup") else {
         return Ok(V::Null);
@@ -157,32 +185,7 @@ fn setup(card: &V) -> Result<V, Code> {
             .as_array()
             .filter(|v| v.len() <= 6)
             .ok_or(Code::BAD_REQUEST)?;
-        let mut clean = Vec::new();
-        for item in items {
-            let name = item["name"]
-                .as_str()
-                .filter(|n| text(n, 100))
-                .ok_or(Code::BAD_REQUEST)?;
-            let icon = item["icon"].as_str().unwrap_or("");
-            if icon.len() > 70
-                || !icon
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-            {
-                return Err(Code::BAD_REQUEST);
-            }
-            let mut slot = json!({"name":name,"icon":icon,"count":item["count"].as_u64()});
-            if key == "optDevices"
-                && matches!(
-                    item["variant"].as_str(),
-                    Some("bond" | "trophy" | "trophyUp" | "exp1" | "exp2" | "exp3")
-                )
-            {
-                slot["variant"] = item["variant"].clone();
-            }
-            clean.push(slot);
-        }
-        result[key] = V::Array(clean);
+        result[key] = compact_items(key, items)?;
     }
     Ok(result)
 }
@@ -1326,6 +1329,82 @@ struct Change {
     seq: u64,
 }
 /// Синхронизировать команду
+#[derive(Deserialize, utoipa::ToSchema)]
+struct PlayerRequest {
+    room: RoomKey,
+    player: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct TankRequest {
+    room: RoomKey,
+    player: String,
+    cd: u64,
+}
+
+// Only a matching live slot can supply readiness. A garage snapshot is explicitly
+// marked and never establishes which vehicle a player has selected.
+fn lookup_card(app: &Shared, room: RoomKey, player: String, requested: Option<u64>) -> Reply {
+    if !numeric(&player) || requested == Some(0) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let key = RoomInput::Key(room).into_key()?;
+    let db = app.db.lock().unwrap();
+    let at = now();
+    if let Some(slot) = db.slots.get(&player)
+        && slot.room == key
+        && at.saturating_sub(slot.at) < 25000
+        && slot.cd != 0
+        && requested.is_none_or(|cd| cd == slot.cd)
+        && (slot.setup.is_object() || slot.body.contains('\n'))
+    {
+        return Ok(Json(
+            json!({"cd":slot.cd,"body":slot.body,"ready":slot.ready,
+            "setup":slot.setup,"excluded":slot.excluded,"age":at.saturating_sub(slot.at)}),
+        ));
+    }
+    if let Some(cd) = requested
+        && let Some(h) = db.hangars.get(&player)
+        && at.saturating_sub(h.at) < 86400000
+        && let Some(tank) = h.tanks.iter().find(|t| t["cd"] == cd)
+    {
+        let loadout = &tank["details"]["loadout"];
+        let mut gear = json!({});
+        for group in ["optDevices", "shells", "consumables", "battleBoosters"] {
+            if let Some(items) = loadout[group].as_array()
+                && let Ok(slots) = compact_items(group, &items[..items.len().min(6)])
+            {
+                gear[group] = slots;
+            }
+        }
+        return Ok(Json(json!({"cd":cd,"body":tank["body"],"setup":gear,
+            "snapshot":true,"age":at.saturating_sub(h.at)})));
+    }
+    Ok(Json(V::Null))
+}
+
+/// Текущая карточка одного участника в указанной команде.
+#[utoipa::path(post,path="/v1/player",tag="Мод",operation_id="mod_player",
+security(("modToken"=[])),request_body=PlayerRequest,
+responses((status=200,description="Текущая машина или null, если выбор неизвестен",body=Object),
+(status=400,description="Некорректный игрок или команда"),(status=401,description="Требуется токен мода")))]
+async fn mod_player(
+    State(app): State<Shared>,
+    _access: Access,
+    Json(q): Json<PlayerRequest>,
+) -> Reply {
+    lookup_card(&app, q.room, q.player, None)
+}
+
+/// Комплектация конкретной машины. Снимок ангара помечен snapshot=true.
+#[utoipa::path(post,path="/v1/tank",tag="Мод",operation_id="mod_tank",
+security(("modToken"=[])),request_body=TankRequest,
+responses((status=200,description="Комплектация или null, возраст age в мс",body=Object),
+(status=400,description="Некорректный игрок, команда или машина"),(status=401,description="Требуется токен мода")))]
+async fn mod_tank(State(app): State<Shared>, _access: Access, Json(q): Json<TankRequest>) -> Reply {
+    lookup_card(&app, q.room, q.player, Some(q.cd))
+}
+
 /// room — объект с kind и строковым id или значение hangar. До 64 КиБ. seq возрастает. card=null означает выход. Для начала боя передайте battle, visit и seq. Ответ содержит карточки по номерам аккаунтов и при необходимости _needHangar или closed.
 #[utoipa::path(post,path="/v1/sync",tag="Мод",operation_id="main_sync",
 security(("modToken"=[])),request_body(content=Change,content_type="application/json"),
@@ -1644,6 +1723,8 @@ async fn serve(port: u16) {
         .merge(
             OpenApiRouter::default()
                 .routes(routes!(sync))
+                .routes(routes!(mod_player))
+                .routes(routes!(mod_tank))
                 .layer(DefaultBodyLimit::max(65536)),
         )
         .merge(
