@@ -496,30 +496,21 @@ try:
     sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
     mod.inventory = lambda: {tank.intCD: tank}
     mod.export_hangar(False)
-    delayed = []
-    sys.modules['BigWorld'].callback=lambda delay,f:delayed.append(f)
-    scripts = []
-    mod.PROGRESSION_JS = 'test'
-    browser = Obj(executeJavascript=lambda js,frame:scripts.append((js,frame)))
-    listener = Obj()
-    mod.progression_listener(lambda *args:None)(listener,browser)
-    finish = mod.progression_finish(lambda *args: 77)
-    assert finish(listener,3,True,'https://example.org/personal-progression/',200)==77 and not scripts
-    finish(listener,4,True,mod.PROGRESSION_ORIGIN+'personal-progression/',200)
-    assert scripts==[('test',4)]
-    message = mod.progression_message(lambda *args: 42)
-    assert message(listener,1,'ordinary',1,'',1)==42
-    message(listener,1,'CTM_PROGRESS:"ready"',1,'',1)
-    delayed.pop()()
-    assert scripts==[('test',4)]
-    sys.modules['BigWorld'].callback=lambda delay,f:f()
-    event = dict(season=u'Сезон', title=u'Этап', dates='', level=None, locked=True,
-                 tasks=[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)])
-    message(listener,1,'CTM_PROGRESS:'+json.dumps(event),1,'',1)
+    helpers=Obj(CLAN_SEASON_PROGRESS_PREFIX='clan_season_progress_26_2',
+        isClanSeasonProgressQuest=lambda k:k.startswith('reward'),isClanSeasonQuest=lambda k:k.startswith('task'),
+        getClanSeasonProgressLevel=lambda:5)
+    settings=Obj(getSprintNumber=lambda:5,getVisibleStartDate=lambda:1700000000,getVisibleEndDate=lambda:1701000000)
+    rewards=[Obj(getID=lambda:'reward') for i in range(6)]
+    quest=Obj(getID=lambda:'task',getUserName=lambda:u'Победы',isCompleted=lambda:False,
+              getStartTimeRaw=lambda:1700000000,getFinishTimeRaw=lambda:1701000000,bonusCond=Obj(getBonusLimit=lambda:1))
+    event=mod.clan_event(rewards+[quest],settings,helpers,lambda q:(0,20),1699999999)
+    assert event['locked'] and event['level']==dict(value=5,goal=6)
+    assert event['tasks']==[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)]
+    assert not mod.clan_event(rewards,settings,helpers,None,1701000000)
+    mod.publish_progress(event)
     report = json.load(urllib2.urlopen(mod._base+'/api/progress?clan=DEMO'))
-    assert report['event']['title']==u'Этап' and len(report['scores'])==1
-    mod.progression_begin(lambda *args: None)(listener,4,True,'https://example.org/')
-    assert not listener._ctm_progress
+    assert report['event']['title']==u'Этап 5' and len(report['scores'])==1
+    assert report['scores'].values()[0]['level']==dict(value=5,goal=6)
     endpoint = mod._base + '/api/hangars?clan=DEMO'
     public = json.load(urllib2.urlopen(endpoint))['players'][0]
     assert public['clan'] == 'DEMO' and public['name'] == 'Player_2'
@@ -529,21 +520,14 @@ try:
     tank.isReadyToPrebattle = lambda: True
     mod.export_hangar(False)
     detail = json.load(urllib2.urlopen(endpoint+'&name=Player_2'))['players'][0]['tanks'][0]
-    assert detail['state'] == 'ready' and detail['progress'] == 100
+    assert detail['state'] == 'ready' and 'progress' not in detail
     assert u'Командир' in detail['body']
     assert u'элитная' not in detail['body'] and u'открыто' not in detail['body']
     assert u'Элита' not in mod.quick_text(dict(body=u'Танк\nэлитная  •  открыто 4/4\nЭкипаж 4/4'))
     assert detail['schema'] == 2 and detail['details']['crew'][0]['skills'][0]['level'] == 89
-    assert detail['details']['research']['unlocked'] == [1]
-    assert detail['details']['modules']['gun']['name'] == u'Модуль'
-    calls = []
-    def season_stats(season):
-        calls.append(season)
-        return Obj(getBattlesCount=lambda: 42)
-    dossier = Obj(getComp7Stats=season_stats)
-    sys.modules['helpers'].dependency = Obj(instance=lambda _: Obj(items=Obj(getVehicleDossier=lambda cd: dossier)))
-    assert mod.vehicle_stats(1)['Comp7_4']['battles'] == 42
-    assert calls == ['1','2','3','4']
+    assert set(detail['details']) == {'crew', 'loadout'}
+    assert u'Модуль' not in detail['body']
+    assert detail['details']['loadout'] == mod.compact_setup(tank)
     assert public['timing']['start'] <= public['timing']['finish']
     assert public['version'] == mod.VERSION
     outgoing = []
@@ -553,8 +537,8 @@ try:
         outgoing.append(json.loads(payload))
         fetch(url, cb, headers, timeout, method, data)
     sys.modules['BigWorld'].fetchURL = record
+    tank.userName = u'Новое название'
     mod.export_hangar(False)
-    # The new season stats above change one tank. A repeat sends no tanks.
     assert len(outgoing[-1]['tanks']) == 1
     mod.export_hangar(False)
     assert outgoing[-1]['base'] and outgoing[-1]['tanks'] == []
@@ -629,10 +613,10 @@ try:
     assert not mod.allowed() and not queue
     mod.milestone('hangar')
     queue.pop()[1]()
-    assert mod.allowed() and len(queue)==2 and 0.1 < queue[0][0] <= 300 and queue[1][0]==5.0
+    assert mod.allowed() and len(queue)==3 and 0.1 < queue[0][0] <= 300 and queue[1][0]==4.0 and queue[2][0]==5.0
     for callback in late:
         callback(Obj(responseCode=409,body='{}'))
-    assert len(queue)==2
+    assert len(queue)==3
     messages=[]
     sys.modules['BigWorld'].fetchURL=lambda url,cb,headers,timeout,method,body:messages.append(json.loads(body))
     mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
@@ -646,7 +630,7 @@ try:
     queue[:]=[]
     mod.milestone('hangar')
     queue.pop()[1]()
-    assert 250<queue[0][0]<=253 and len(queue)==2
+    assert 250<queue[0][0]<=253 and len(queue)==3
     mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
     assert messages[-1]['visit']>messages[0]['visit']
     sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)

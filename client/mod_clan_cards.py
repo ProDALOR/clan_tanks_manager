@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.32'
+VERSION = '0.6.33'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -121,7 +121,7 @@ def equipment_variant(item, data):
 def item_info(item):
     if item is None:
         return None
-    data = fields(item, 'intCD userName level itemTypeName count defaultCount isPremium isBuiltIn isTrophy isUpgraded')
+    data = fields(item, 'userName level itemTypeName count isTrophy isUpgraded')
     data['name'] = data.pop('userName', u'')
     props = ('kind', 'iconName', 'icon') if data.get('itemTypeName') == 'shell' else ('iconName', 'icon')
     for prop in props:
@@ -364,98 +364,6 @@ def quick_text(card, model=None, age=None):
     return u'\n'.join(lines)
 
 
-def vehicle_stats(cd):
-    from helpers import dependency
-    from skeletons.gui.shared import IItemsCache
-    dossier = dependency.instance(IItemsCache).items.getVehicleDossier(cd)
-    modes = {}
-    groups = [('Random', {}), ('Clan', {}), ('FortBattles', {}), ('FortSorties', {}), ('Ranked', {})]
-    try:
-        from skeletons.gui.game_control import IComp7Controller
-        seasons = dependency.instance(IComp7Controller).getStatsSeasonsKeys()
-    except Exception:
-        seasons = ('1', '2', '3', '4')  # ProfileTechniquePage in 1.47
-    groups.extend(('Comp7', dict(season=s)) for s in seasons if s)
-    for mode, params in groups:
-        try:
-            block = getattr(dossier, 'get' + mode + 'Stats')(**params)
-            count = block.getBattlesCount()
-            if not count:
-                continue
-            row = dict(battles=int(count))
-            for key in ('WinsCount', 'SurvivedBattlesCount', 'AvgDamage', 'AvgXP',
-                        'AvgFrags', 'AvgDamageReceived', 'AvgEnemiesSpotted'):
-                try:
-                    value = getattr(block, 'get' + key)()
-                    if isinstance(value, (int, long, float)):
-                        row[key] = round(value, 2)
-                except Exception:
-                    pass
-            key = 'Comp7_' + str(params['season']) if params else mode
-            modes[key] = row
-        except Exception:
-            continue
-    return modes
-
-
-def expanded(v):
-    data = fields(v, 'xp dailyXPFactor health repairCost ammoMaxSize ammoMinSize nationID role typeUserName shortUserName chassisType '
-                  'isPremium isElite isFullyElite isSpecial isCollectible isEvent isUnique isRented rentalIsOver '
-                  'isInBattle isInPrebattle isInUnit isDisabled isLocked isBroken isAlive isCrewFull isAmmoFull '
-                  'isPostProgressionActive isPostProgressionExists isRoleSlotActive isSetupSwitchActive '
-                  'isAutoRepair isAutoEquip isAutoLoad isAutoLoadFull isAutoEquipFull isXPToTman')
-    data['roleName'] = data.get('role')
-    try:
-        data['stats'] = vehicle_stats(v.intCD)
-    except Exception:
-        pass
-    data['modules'], data['loadout'], data['presets'] = {}, {}, {}
-    for key in ('chassis', 'turret', 'gun', 'engine', 'radio', 'fuelTank'):
-        try:
-            data['modules'][key] = item_info(getattr(v, key))
-        except Exception:
-            pass
-    for key in ('optDevices', 'consumables', 'shells', 'battleBoosters', 'battleAbilities'):
-        try:
-            group = getattr(v, key)
-            data['loadout'][key] = loadout_info(group.installed)
-            layouts = group.setupLayouts
-            data['presets'][key] = dict(active=layouts.layoutIndex,
-                variants={str(i): loadout_info(items) for i, items in layouts.setups.iteritems()})
-        except Exception:
-            pass
-    data['crew'] = []
-    for slot, member in v.crew:
-        row = dict(slot=slot, filled=member is not None)
-        if member is not None:
-            row.update(fields(member, 'role roleUserName roleLevel realRoleLevel efficiencyRoleLevel rankUserName '
-                              'isInNativeTank isUntrained earnedSkillsCount chosenFreeSkillsCount newSkillCount'))
-            row['skills'] = [fields(s, 'name userName level isActive isFree') for s in member.skills]
-        data['crew'].append(row)
-    try:
-        data['maxHealth'] = int(v.descriptor.maxHealth)
-    except Exception:
-        pass
-    try:
-        data['research'] = dict(zip(('unlocked', 'remaining', 'total'),
-                                    [sorted(map(int, ids)) for ids in v.getEliteStatusProgress()]))
-    except Exception:
-        pass
-    try:
-        steps = []
-        for step in v.postProgression.iterOrderedSteps():
-            entry = fields(step, 'stepID level')
-            value = step.isReceived
-            entry['received'] = bool(value() if callable(value) else value)
-            if hasattr(step.action, 'getPurchasedID'):
-                entry['choice'] = step.action.getPurchasedID()
-            steps.append(entry)
-        data['fieldMods'] = steps
-    except Exception:
-        pass
-    return data
-
-
 @measured
 def post_sync(room, player, card, callback, battle=False):
     import BigWorld
@@ -546,10 +454,6 @@ def clean(value):
     return re.sub(ur'[<>{}&\x00-\x1f]', u' ', unicode(value)).strip()[:100]
 
 
-def equipment(group):
-    return u', '.join(clean(x.userName) for x in group.installed.getItems(True)) or u'нет'
-
-
 def compact_json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf8')
 
@@ -559,18 +463,16 @@ def snapshot(vehicle, selected, setup=None, encoded=None):
     if selected is None:
         status = u'в ангаре'
     lines = [u'%s  •  %s ур.  •  %s' % (clean(vehicle.userName), vehicle.level, status)]
-    for label, attr in [(u'Орудие', 'gun'), (u'Башня', 'turret'), (u'Двигатель', 'engine'),
-                        (u'Ходовая', 'chassis'), (u'Радиостанция', 'radio')]:
-        item = getattr(vehicle, attr, None)
-        if item:
-            lines.append(u'%s — %s' % (label, clean(item.userName)))
-    for label, attr in [(u'Оборудование', 'optDevices'), (u'Снаряжение', 'consumables')]:
-        try:
-            lines.append(label + u' — ' + equipment(getattr(vehicle, attr)))
-        except (AttributeError, TypeError):
-            lines.append(label + u' — н/д')
-    lines.append(u'Экипаж %d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew)))
+    crew = '%d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew))
+    lines.append(u'Экипаж ' + crew)
+    rows = []
     for idx, member in vehicle.crew:
+        if selected is None:
+            row = dict(filled=member is not None)
+            if member is not None:
+                row.update(fields(member, 'role roleUserName roleLevel'))
+                row['skills'] = [fields(skill, 'name userName level') for skill in member.skills]
+            rows.append(row)
         if member is None:
             lines.append(u'Место %d свободно' % (idx + 1))
             continue
@@ -580,20 +482,12 @@ def snapshot(vehicle, selected, setup=None, encoded=None):
     if selected is not None:
         card['setup'] = setup if setup is not None else compact_setup(vehicle)
     if selected is None:
-        percent = 100 if vehicle.isElite else None
-        try:
-            unlocked, _, total = vehicle.getEliteStatusProgress()
-            if total:
-                percent = 100 * len(unlocked) // len(total)
-        except (TypeError, AttributeError, ValueError):
-            pass
-        crew = '%d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew))
         card.update(schema=2, name=clean(vehicle.userName), level=int(vehicle.level), elite=bool(vehicle.isElite),
-                    progress=percent, state=readiness(vehicle), crew=crew,
+                    state=readiness(vehicle), crew=crew,
                     type=clean(getattr(vehicle, 'type', ''))[:30],
                     art=clean(getattr(vehicle, 'name', '')).split(':')[-1])
         try:
-            card['details'] = expanded(vehicle)
+            card['details'] = dict(loadout=compact_setup(vehicle), crew=rows)
             raw = compact_json(card)
         except Exception:
             card['details'] = dict(partial=True)
@@ -684,6 +578,7 @@ def send_hangar(owner, cards, full=False, encoded=None):
                     _last_upload = (owner, base, current)
             except Exception:
                 pass
+            sync_progress()
             progress(100, u'Clan Tanks Manager • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
         else:
             if _publishing and (not isinstance(code, (int, long)) or code <= 0 or code >= 500 or code in (408, 429)):
@@ -1987,6 +1882,7 @@ def activate(epoch):
         return
     if _publishing:
         schedule_export(remaining_delay())
+        BigWorld.callback(4.0,lambda:sync_progress() if epoch==_epoch else None)
     if _publishing or _config.get('enabled') is True:
         _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
     if _config.get('enabled') is True:
@@ -2005,60 +1901,109 @@ def server_base(url):
     return str(url)[:-len('/v1/sync')]
 
 
-# Replaced at package build time; there is no remote script or page download.
-PROGRESSION_JS = None
-PROGRESSION_ORIGIN = 'https://shevents-ru-static.lstprod.net/'
+# The native stronghold widget reads these same quest and token caches.
 _progress_sent = None
 
 
-def progression_listener(original):
-    def init(listener, browser):
-        from _weakref import ref
-        original(listener,browser)
-        listener._ctm_browser = ref(browser)
-        listener._ctm_progress = None
-    return init
+def clan_task(quest, counter):
+    value, goal = None, None
+    try:
+        value, goal = counter(quest)
+    except Exception:
+        pass
+    if not (isinstance(value,(int,long)) and 0<=value<=10**9 and
+            isinstance(goal,(int,long)) and 0<goal<=10**9):
+        value,goal = None,None
+    label = ''
+    for field in ('getDescription','getUserName'):
+        source = getattr(quest,field,lambda:None)()
+        if source:
+            if isinstance(source,str):
+                source = source.decode('utf8','replace')
+            label = clean(re.sub(ur'<[^>]+>',u' ',source))
+            if label and not label.startswith('#'):
+                break
+    if not label or label.startswith('#'):
+        conditions = quest.bonusCond.getConditions()
+        if conditions and len(conditions.items)==1:
+            label = clean(conditions.items[0].getUserString() or '')
+        if not label or label.startswith('#'):
+            return
+    limit = quest.bonusCond.getBonusLimit()
+    done = bool(quest.isCompleted()) or (goal is not None and value>=goal)
+    return dict(label=label,repeat=not limit or limit!=1,done=done,value=value,goal=goal)
 
 
-def progression_begin(original):
-    def begin(listener, frameId, isMainFrame, url):
-        if isMainFrame:
-            listener._ctm_progress = None
-        return original(listener, frameId, isMainFrame, url)
-    return begin
-
-
-def progression_finish(original):
-    def finish(listener, frameId, isMainFrame, url, httpStatusCode):
-        result = original(listener, frameId, isMainFrame, url, httpStatusCode)
-        if not (isMainFrame and _publishing and PROGRESSION_JS and isinstance(url,basestring)
-                and url.startswith(PROGRESSION_ORIGIN) and allowed()):
-            return result
+def clan_event(quests, settings, helpers, counter, now):
+    number = settings.getSprintNumber()
+    def timestamp(value):
+        stamp = long(value or 0)
+        return stamp//1000 if stamp>10**11 else stamp
+    start,end = timestamp(settings.getVisibleStartDate()),timestamp(settings.getVisibleEndDate())
+    if not number and not (start and end):
+        return
+    if end and now>=end:
+        return
+    dates = u''
+    if start and end:
+        dates = u' – '.join(time.strftime('%d.%m.%Y',time.gmtime(t)) for t in (start,end))
+    title = u'Этап '+clean(number) if number else u'Клановое событие'
+    season = u'Клановый сезон '+clean(helpers.CLAN_SEASON_PROGRESS_PREFIX.rsplit('progress_',1)[-1]).replace('_',u' · ')
+    rewards = [q for q in quests if helpers.isClanSeasonProgressQuest(q.getID())]
+    level = None
+    if rewards:
+        value = helpers.getClanSeasonProgressLevel()
+        if isinstance(value,(int,long)) and 0<=value<=len(rewards):
+            level = dict(value=value,goal=len(rewards))
+    tasks = []
+    for q in sorted(quests,key=lambda q:q.getID()):
+        if not helpers.isClanSeasonQuest(q.getID()) or helpers.isClanSeasonProgressQuest(q.getID()):
+            continue
         try:
-            token = listener._ctm_progress = (_epoch, account_id())
-            listener._ctm_ready = False
-            def install(attempt=0):
-                if (listener._ctm_progress is not token or listener._ctm_ready or
-                        token[0]!=_epoch or not _publishing or not allowed()):
-                    return
-                browser = listener._ctm_browser()
-                if not browser:
-                    return
-                try:
-                    browser.executeJavascript(PROGRESSION_JS, frameId if not attempt else '')
-                    print '[Clan Tanks Manager] Event reader started', attempt
-                except Exception:
-                    print '[Clan Tanks Manager] Event reader start failed', attempt
-                    traceback.print_exc()
-                if not attempt and not listener._ctm_ready:
-                    import BigWorld
-                    BigWorld.callback(2.0,lambda:install(1))
-            install()
-        except Exception:
-            print '[Clan Tanks Manager] Event page unavailable'
-            traceback.print_exc()
-        return result
-    return finish
+            finish = q.getFinishTimeRaw()
+            if finish<=now or (end and q.getStartTimeRaw()>=end) or (start and finish<=start):
+                continue
+            task = clan_task(q,counter)
+            if task:
+                tasks.append(task)
+        except Exception as error:
+            print '[Clan Tanks Manager] Quest unavailable',type(error).__name__
+    locked = bool(start and now<start)
+    print '[Clan Tanks Manager] Native progression: rewards',len(rewards),'quests',len(quests)-len(rewards),'tasks',len(tasks),'stage',number
+    if level or dates or (tasks and (locked or any(t['done'] or t['goal'] for t in tasks))):
+        return dict(season=season,title=title,dates=dates,locked=locked,level=level,tasks=tasks[:32])
+
+
+def sync_progress(attempt=0):
+    if not _publishing or not allowed() or not _base:
+        return
+    try:
+        import BigWorld
+        from helpers import dependency,time_utils
+        from gui.clans.clan_cache import g_clanCache
+        from gui.impl.lobby.stronghold import stronghold_helpers as helpers
+        from gui.server_events.conditions import getProgressFromQuestWithSingleAccumulative
+        from skeletons.gui.server_events import IEventsCache
+        if not g_clanCache.clanAbbrev:
+            return
+        settings = g_clanCache.strongholdEventProvider.getSettings()
+        if settings is not None:
+            cache = dependency.instance(IEventsCache)
+            quests = cache.getAllQuests(lambda q:helpers.isClanSeasonProgressQuest(q.getID()) or helpers.isClanSeasonQuest(q.getID()))
+            event = clan_event(quests.values(),settings,helpers,getProgressFromQuestWithSingleAccumulative,time_utils.getServerUTCTime())
+            if event:
+                publish_progress(event)
+                return
+        if not attempt:
+            epoch = _epoch
+            BigWorld.callback(8.0,lambda:sync_progress(1) if epoch==_epoch else None)
+        elif not settings:
+            print '[Clan Tanks Manager] Event settings unavailable'
+    except ImportError:
+        print '[Clan Tanks Manager] Native progression unavailable'
+    except Exception:
+        print '[Clan Tanks Manager] Native progression failed'
+        traceback.print_exc()
 
 
 def account_id():
@@ -2072,7 +2017,7 @@ def publish_progress(data):
     global _progress_sent
     if not isinstance(data, dict) or set(data) != set(('season','title','dates','locked','level','tasks')):
         return
-    if not isinstance(data['tasks'], list) or not 1 <= len(data['tasks']) <= 32:
+    if not isinstance(data['tasks'], list) or len(data['tasks'])>32 or (not data['tasks'] and not data['level'] and not data['dates']):
         return
     for task in data['tasks']:
         if not isinstance(task, dict) or set(task) != set(('label','repeat','done','value','goal')):
@@ -2106,29 +2051,6 @@ def publish_progress(data):
     send()
 
 
-def progression_message(original):
-    def message(listener, level, message, lineNumber, source, viewId):
-        prefix = 'CTM_PROGRESS:'
-        if not isinstance(message, basestring) or not message.startswith(prefix):
-            return original(listener, level, message, lineNumber, source, viewId)
-        try:
-            if (_publishing and allowed() and len(message)<=32768 and
-                    getattr(listener, '_ctm_progress', None) == (_epoch, account_id())):
-                data = json.loads(message[len(prefix):])
-                listener._ctm_ready = True
-                if data == 'ready':
-                    print '[Clan Tanks Manager] Progress reader ready'
-                elif isinstance(data, dict) and 'probe' in data:
-                    counts = data['probe']
-                    if isinstance(counts, list) and len(counts) == 5 and all(type(n) is int for n in counts):
-                        print '[Clan Tanks Manager] Progress elements', counts
-                else:
-                    publish_progress(data)
-        except Exception as error:
-            print '[Clan Tanks Manager] Progress ignored', type(error).__name__
-    return message
-
-
 def configure():
     global _config, _base, _publishing, _roster_ui
     try:
@@ -2150,14 +2072,6 @@ def configure():
         _config = config
         if config.get('publishHangar') is True:
             _publishing = True
-            try:
-                from MTWebBrowser import EventListener
-                hook(EventListener, '__init__', progression_listener)
-                hook(EventListener, 'onBeginLoadingFrame', progression_begin)
-                hook(EventListener, 'onFinishLoadingFrame', progression_finish)
-                hook(EventListener, 'onAddConsoleMessage', progression_message)
-            except (ImportError, AttributeError):
-                print '[Clan Tanks Manager] No event browser support'
         if config.get('enabled') is not True:
             return
         from gui.Scaleform.daapi.view.lobby.trainings.TrainingRoomBase import TrainingRoomBase

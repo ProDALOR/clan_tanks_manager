@@ -99,15 +99,15 @@ export function TeamEvents({clan,players,demo,refresh,publish}){
   useEffect(()=>{
     const snapshot=CTM_DEMO&&demo?sample(players):data
     const fallback=error?{label:'Нет связи',title:'Не удалось получить данные события'}:
-      !snapshot?{label:'Загрузка…'}:snapshot.event?{label:'Нет отчёта',title:snapshot.event.title+' · Откройте «Личную прогрессию» в игре'}:
-      {label:'Нет отчётов',title:'Игроки клана ещё не передали данные события. Откройте «Личную прогрессию» в игре.'}
+      !snapshot?{label:'Загрузка…'}:snapshot.event?{label:'Нет отчёта',title:snapshot.event.title+' · Для обновления нажмите F9 в ангаре'}:
+      {label:'Нет отчётов',title:'Игроки клана ещё не передали данные события. Для обновления нажмите F9 в ангаре.'}
     const scores={fallback}
     for(const [id,score] of Object.entries(snapshot?.scores||{})){
       const tasks=score.tasks.filter(t=>!t.repeat)
       const done=tasks.filter(t=>percent(t)===100).length
       const level=score.level
       const state=error?'stale':score.locked?'locked':tasks.length&&done===tasks.length?'done':'active'
-      const status={stale:'Нет связи',locked:'Закрыто',done:'Выполнено',active:'В процессе'}[state]
+      const status={stale:'Нет связи',locked:'Закрыто',done:'Выполнено',active:tasks.length?'В процессе':'Активно'}[state]
       const label=[status,level?level.value+'/'+level.goal:tasks.length?done+'/'+tasks.length:''].filter(Boolean).join(' · ')
       const lines=[snapshot.event.season,snapshot.event.title,snapshot.event.dates,status,level?'Прогресс '+level.value+'/'+level.goal:'',
         ...score.tasks.map(t=>shortLabel(t.label)+' · '+(t.done?'✓':t.value==null?'—':num(t.value)+' / '+num(t.goal))),
@@ -138,7 +138,7 @@ export default function Progress({clan,players,demo,refresh}){
     select(id);show('all');search('');order({key:'name',dir:1});clear()
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
-    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом CTM. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
+    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Данные кланового сезона передаются при синхронизации ангара с модом 0.6.33 или новее. Для обновления нажмите F9 в ангаре.</p>}
     {!!players.length&&<p>Игроков клана · {players.length}</p>}</section>
   const {rows,columns}=matrix(players,scores)
   const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','Недоступно'],['unknown','Нет данных']]
@@ -173,6 +173,7 @@ export default function Progress({clan,players,demo,refresh}){
       {groups.map(([key,title])=>(count(key)>0||filter===key)&&<button key={key} aria-pressed={filter===key} onClick={()=>show(key)}>{title} <b>{count(key)}</b></button>)}
       <input type="search" aria-label="Поиск игрока" placeholder="Поиск по нику" value={query} onChange={e=>search(e.target.value)}/>
     </div>
+    {!columns.length&&<p className="evGuide">Клиент пока не передал счётчики отдельных задач.</p>}
     <div className="evScroll">
       <table aria-label="Прогресс клана"><thead><tr>
         {heading('name','Игрок')}
@@ -189,7 +190,7 @@ export default function Progress({clan,players,demo,refresh}){
       {!visible.length&&<p>Нет подходящих игроков</p>}
     </div>
     <div className="evGuide">
-      <span>Данные обновляются при открытии «Личной прогрессии» в игре. Прочерк означает, что данных нет.</span>
+      <span>Данные обновляются при синхронизации ангара. Прочерк означает, что данных нет.</span>
       {columns.some(t=>t.repeat)&&<span>↻ Возобновляемые задачи считаются отдельно.</span>}
       <details><summary>Условия задач</summary>{columns.map(t=><p key={t.key}>{t.label}{t.repeat?' ↻':''}</p>)}</details>
     </div>

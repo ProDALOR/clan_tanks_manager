@@ -60,8 +60,8 @@ def panel_movie():
 fd, path = tempfile.mkstemp()
 os.close(fd)
 try:
-    with open('client/' + name + '.py', 'rb') as src, open('client/progress.js', 'rb') as parser:
-        code = src.read().replace("PROGRESSION_JS = None", "PROGRESSION_JS = " + repr(parser.read()))
+    with open('client/' + name + '.py', 'rb') as src:
+        code = src.read()
     with open(path + '.py', 'wb') as script:
         script.write(code)
     py_compile.compile(path + '.py', path, name + '.py', doraise=True)

@@ -14,7 +14,6 @@ function currentView(){
   const room=queryParams().get('room')
   return !room||room.startsWith('clan:')?'players':room
 }
-const dev=queryParams().get('dev')==='1'
 const age=at=>{
   if(!at)return 'Нет связи'
   const s=Math.max(0,Math.floor((Date.now()-at)/1000))
@@ -408,11 +407,11 @@ function usePreviews(entries,refresh){
   return cache
 }
 function EventMark({score}){
-  if(!score?.bars)return <span className="eventMark noScore" title={score?.title||'Откройте «Личную прогрессию» в игре для отправки данных'}><Icon name="flag"/>{score?.label||'Нет отчёта'}</span>
+  if(!score?.bars)return <span className="eventMark noScore" title={score?.title||'Для обновления нажмите F9 в ангаре'}><Icon name="flag"/>{score?.label||'Нет отчёта'}</span>
   return <span className={'eventMark '+score.state} title={score.title}><Icon name="flag"/>{score.label}</span>
 }
 function TaskBars({score}){
-  if(!score?.bars)return null
+  if(!score?.bars?.length)return null
   return <div className={'taskSummary'+(score.locked||score.stale?' paused':'')}>
     <div className="taskBars">{score.bars.map(({title,name,pct,counter},i)=><div key={i} className={'taskBar'+(pct===100?' complete':'')} title={title+' · '+counter}>
       <div><span>{name}</span><b>{pct===100?'✓':counter}</b></div>
@@ -638,23 +637,9 @@ function Details({p,t,compact=false,inline=false}){
   },[p.id,t.cd,p.at,p.current,p.stale,needDetails,compact])
   const d=data?.details
   const setup=installed||d?.loadout||data?.setup
-  const parts=['gun','turret','engine','chassis','radio'].filter(k=>d?.modules?.[k]?.name)
-  const more=d&&(parts.length||d.maxHealth!=null||d.repairCost!=null||d.roleName||d.loadout?.battleAbilities?.length||Object.keys(d.stats||{}).length||dev)
   return <>
     {setup?<QuickSetup setup={setup} inline={inline}/>:!data&&needDetails?'Загрузка…':<p>Комплектация не передана.</p>}
     {!!d?.crew?.length&&<CrewSkills crew={d.crew}/>}
-    {!compact&&!!more&&<details className="specDetails"><summary>Модули и характеристики</summary>
-      {!!parts.length&&<div className="parts">{parts.map(k=><div key={k}><Art group="module" code={(k==='turret'?'tower':k)+'Big'}/>{d.modules[k].name}</div>)}</div>}
-      <div className="condition">
-        {d.maxHealth!=null&&<span>Прочность {d.health??'—'} / {d.maxHealth}</span>}
-        {d.repairCost!=null&&<span>Ремонт {d.repairCost}</span>}
-        {d.roleName&&<span>{d.roleName}</span>}
-      </div>
-      {d.loadout?.battleAbilities?.length>0&&<div className="part"><small>Способности</small>{d.loadout.battleAbilities.map(a=>a.name).join(', ')}</div>}
-      {Object.keys(d.stats||{}).length>0&&<h3>Статистика по режимам</h3>}
-      {Object.entries(d.stats||{}).map(([k,s])=><div className="part" key={k}><small>{{Random:'Случайные',Clan:'Клановые',FortBattles:'Укрепрайон',FortSorties:'Вылазки',Comp7:'Натиск',Ranked:'Ранговые'}[k]||k.replace('Comp7_', 'Натиск · сезон ')}</small><span>Боёв {s.battles} · Побед {s.WinsCount==null?'—':(100*s.WinsCount/s.battles).toFixed(1)+'%'} · Средний урон {s.AvgDamage??'—'}</span></div>)}
-      {dev&&<details><summary>Все данные машины</summary><pre>{JSON.stringify(d,null,2)}</pre></details>}
-    </details>}
   </>
 }
 function Modal({clan,data,close}){
@@ -663,7 +648,7 @@ function Modal({clan,data,close}){
   const {p,t}=data
   return <dialog id="panel" ref={ref} onCancel={close} onClick={e=>{if(e.target===ref.current)close()}}><div className="inner"><button id="close" aria-label="Закрыть" onClick={close}><Icon name="close"/></button>
     {p?<><div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name}{p.clan&&p.clan!==clan&&' ['+p.clan+']'}</p></div><div id="body"><Details p={p} t={t}/></div></>:<>
-    <h2>Игроки и команды</h2><p>Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде нажмите на игрока без выбранной машины, чтобы раскрыть список техники. Если машина выбрана, нажатие закрепит её карточку. Кнопка справа открывает подходящие машины игрока. «Готовы» показывает игроков, подтвердивших готовность. «Исправная техника» ищет машины в ангаре с учётом правил команды. Сортировка по задачам работает отдельно в составе и резерве.</p><h3>События</h3><p>Откройте «Личную прогрессию» в игре. Мод отправит данные вашего игрока автоматически. На вкладке «События» выберите этап и нажмите на заголовок задачи, чтобы отсортировать игроков.</p><h3>Оборудование</h3><p>Фиолетовая метка БОН — боновое оборудование. Розовые ТР и ТР+ — трофейное и улучшенное трофейное. Золотые Т1, Т2 и Т3 — уровни экспериментального оборудования. Старые моды могут не передавать улучшение.</p><p>В игре F6 открывает состав команды. Нажмите на ник, чтобы раскрыть список машин. Наведите на машину для просмотра комплектации. F7 — сайт, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
+    <h2>Игроки и команды</h2><p>Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде нажмите на игрока без выбранной машины, чтобы раскрыть список техники. Если машина выбрана, нажатие закрепит её карточку. Кнопка справа открывает подходящие машины игрока. «Готовы» показывает игроков, подтвердивших готовность. «Исправная техника» ищет машины в ангаре с учётом правил команды. Сортировка по задачам работает отдельно в составе и резерве.</p><h3>События</h3><p>Мод отправляет данные кланового сезона при синхронизации ангара. Для обновления нажмите F9 в игре. На вкладке «События» выберите этап и нажмите на заголовок задачи, чтобы отсортировать игроков.</p><h3>Оборудование</h3><p>Фиолетовая метка БОН — боновое оборудование. Розовые ТР и ТР+ — трофейное и улучшенное трофейное. Золотые Т1, Т2 и Т3 — уровни экспериментального оборудования. Старые моды могут не передавать улучшение.</p><p>В игре F6 открывает состав команды. Нажмите на ник, чтобы раскрыть список машин. Наведите на машину для просмотра комплектации. F7 — сайт, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
   </div></dialog>
 }
 function PlayerTip({p,t,rect}){

@@ -94,6 +94,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(previews[1].consumables[0].name,'Ремкомплект')
   assert.equal((await fetch(base+'/api/loadouts?items=bad')).status,400)
   assert.equal((await fetch(base+'/api/loadouts?items='+Array(49).fill(id1+':1').join(','))).status,400)
+  assert.equal((await post('progress',{...progressReport,event:{...event,tasks:[],level:null,dates:''}})).status,400)
   const progressFor=async player=>(await (await post('vehicles',{player,room:{kind:'fort',id:'8'}})).json()).progress
   assert.equal((await progressFor('31')).score.locked,true)
   assert.equal(await progressFor('32'),undefined)
@@ -292,6 +293,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await p.locator('.alternatives.expanded button').first().click()
     await p.waitForSelector('#panel[open]')
     await p.waitForSelector('#panel .perk[aria-label="Ремонт · 85%"]')
+    assert.equal(await p.locator('#panel .specDetails').count(),0)
     assert.match(await p.locator('#panel .crewSkills').innerText(),/Свободных мест · 1/)
     assert.equal(await p.locator('#panel .perk img').getAttribute('src'),'./art/skill/repair.png')
     await p.click('#panel #close')
@@ -559,6 +561,15 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.equal(p.timing.finish,15)
   assert.equal((await send({base:check.base,tanks:[]})).status,200)
   assert.deepEqual(p.rooms,[])
+  for(const partial of [{dates:'',level:{value:5,goal:6}},{dates:'18.12 – 28.12',level:null}]){
+    const event={title:'Stage',season:'S',locked:true,tasks:[],...partial}
+    assert.equal((await send({version:undefined,event},'progress')).status,200)
+    const result=await (await fetch(url+'api/progress?clan=XX')).json()
+    assert.equal(result.event.dates,partial.dates)
+    const [score]=Object.values(result.scores)
+    assert.deepEqual(score.tasks,[])
+    assert.deepEqual(score.level??null,partial.level)
+  }
 })
 
 
@@ -638,49 +649,4 @@ test('Mod installer, public configuration and browser ZIP',async t=>{
   assert.ok(check.files.includes(path.basename(pkg)))
   assert.ok(check.files.some(f=>f.startsWith('clan.cards_0.6.1.mtmod.')&&f.endsWith('.bak')))
   assert.ok(!check.files.includes('clan.cards_0.6.1.mtmod'))
-})
-
-test('Event parser reads the rendered task cards and emits only changes',{skip:!process.env.TEST_BROWSER},async t=>{
-  const browser=await require('playwright').chromium.launch({channel:'msedge',headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage()
-  const snapshots=[]
-  page.on('console',msg=>{
-    if(msg.text().startsWith('CTM_PROGRESS:{')){
-      const data=JSON.parse(msg.text().slice('CTM_PROGRESS:'.length))
-      if(data.tasks)snapshots.push(data)
-    }
-  })
-  const fixture=`<main class="PersonalProgressionPage_base--a">
-    <div class="HeaderSubTitle_seasonText--aa">Сезон «Сила времени»</div>
-    <div class="HeaderSubTitle_stage--ab">Этап 5</div>
-    <span class="HeaderSubTitle_stageDate--b">18.12.2026 – 28.12.2026</span>
-    <div class="ProgressionHeader_base--b"><i class="ProgressionHeader_lockIcon--c"></i></div>
-    <div class="TaskCard_base--f"><span>Возобновляемая задача</span>
-      <div class="TaskCard_content--t">Чистый опыт<div class="TaskCard_progress--t">0 / 5&nbsp;000</div></div></div>
-    <div class="TaskCard_base--123"><div class="TaskCard_content--t">Победить в 20 боях.</div>
-      <div class="TaskCard_progress--u" id="wins">0 / 20</div></div>
-    <div class="ProgressionLevel_base--g"><span>6</span><span class="ProgressionLevel_token--d">5/6</span></div>
-    <div>Unrelated content</div>
-    </main>`
-  await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:fixture}))
-  const parser=path.resolve('client/progress.js')
-  await page.goto('https://shevents-ru-static.lstprod.net/personal-progression/')
-  await page.addScriptTag({path:parser})
-  await page.waitForTimeout(900)
-  assert.equal(snapshots.length,1)
-  assert.deepEqual(snapshots[0].level,{value:5,goal:6})
-  assert.equal(snapshots[0].locked,true)
-  assert.deepEqual(snapshots[0].tasks[0],{label:'Чистый опыт',repeat:true,goal:5000,value:0,done:false})
-  assert.ok(!JSON.stringify(snapshots[0]).includes('Unrelated'))
-  await page.evaluate(()=>{
-    document.querySelector('i').remove()
-    document.querySelector('#wins').textContent='17 / 20'
-  })
-  await page.waitForTimeout(900)
-  assert.equal(snapshots[1].tasks[1].value,17)
-  assert.equal(snapshots[1].locked,false)
-  await page.evaluate(()=>document.querySelector('#wins').textContent='17 / 20')
-  await page.waitForTimeout(900)
-  assert.equal(snapshots.length,2)
 })

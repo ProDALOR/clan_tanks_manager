@@ -338,6 +338,8 @@ class Panel(object):
         event = self.progress[pid]
         score = event['score']
         lines = [m.font(event.get('title',''),m.BRIGHT,17)]
+        if score.get('level'):
+            lines.append(m.font(u"Награды %d/%d"%(score['level']['value'],score['level']['goal']),m.ACCENT))
         if score.get('locked'):
             lines.append(m.font(u'Задачи пока закрыты',m.WAITING))
         for task in score.get('tasks',[]):
@@ -432,7 +434,7 @@ class Panel(object):
                 tanks = [t for t in tanks if t['level'] in allowed]
             score = self.progress.get(pid,{}).get('score') or {}
             tasks = score.get('tasks') or []
-            entries.append(('tasks',score) if tasks else ('',u'Событие · нет отчёта'))
+            entries.append(('tasks',score) if score else ('',u'Событие · нет отчёта'))
             matches = [t for t in tanks if (not self.level or self.level==t['level'])
                        and (not self.kind or t.get('type')==TYPES[self.kind-1][0])
                        and (not self.status or t.get('state','unknown')==self.status)]
@@ -476,7 +478,7 @@ class Panel(object):
                 done = sum(t.get('done') or bool(t.get('goal') and (t.get('value') or 0)>=t['goal']) for t in tasks)
                 level = value.get('level')
                 stage = u'Награды %d/%d'%(level['value'],level['goal']) if level else u''
-                label = u'Закрыты' if value.get('locked') else u'Выполнено' if tasks and done==len(tasks) else u'%d / %d'%(done,len(tasks)) if tasks else u'Повторяемые'
+                label = u'Закрыты' if value.get('locked') else u'Выполнено' if tasks and done==len(tasks) else u'%d / %d'%(done,len(tasks)) if tasks else u'Повторяемые' if value['tasks'] else u'Активно'
                 cells = [m.font(u'Задачи события',m.ACCENT,13),m.font(stage,m.MUTED,13),
                          m.font(label,m.READY if tasks and not value.get('locked') and done==len(tasks) else m.WAITING,13)]
                 bg = 0x332a1d

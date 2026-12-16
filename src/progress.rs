@@ -66,7 +66,7 @@ fn counter(value: u64, goal: u64) -> bool {
 }
 
 /// Сохранить личную прогрессию
-/// До 32 задач, 32 КиБ. Сначала опубликуйте ангар.
+/// До 32 задач, 32 КиБ. Если счётчики недоступны, передайте пустой список и прогрессию наград или даты этапа.
 #[utoipa::path(post,path="/v1/progress",tag="Мод",operation_id="progress_upload",
 security(("modToken"=[])),request_body(content=ProgressUpload,content_type="application/json"),
 responses((status=200,description="Успешный ответ",body=api::Saved),
@@ -97,7 +97,7 @@ pub async fn upload(
         || !valid(&e.title, 180)
         || !text(&e.season, 120)
         || !text(&e.dates, 96)
-        || !(1..=32).contains(&e.tasks.len())
+        || e.tasks.len() > 32
         || e.level.as_ref().is_some_and(|l| !counter(l.value, l.goal))
         || e.tasks.iter().any(|t| {
             !valid(&t.label, 240)
@@ -107,10 +107,11 @@ pub async fn upload(
                     _ => true,
                 }
         })
-        || !e
-            .tasks
-            .iter()
-            .any(|t| t.value.is_some() || t.done || e.locked)
+        || (e.level.is_none() && (e.dates.trim().is_empty() || !e.tasks.is_empty()))
+            && !e
+                .tasks
+                .iter()
+                .any(|t| t.value.is_some() || t.done || e.locked)
     {
         return Err(Code::BAD_REQUEST);
     }
