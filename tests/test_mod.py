@@ -501,16 +501,32 @@ try:
         getClanSeasonProgressLevel=lambda:5)
     settings=Obj(getSprintNumber=lambda:5,getVisibleStartDate=lambda:1700000000,getVisibleEndDate=lambda:1701000000)
     rewards=[Obj(getID=lambda:'reward') for i in range(6)]
-    quest=Obj(getID=lambda:'task',getUserName=lambda:u'Победы',isCompleted=lambda:False,
-              getStartTimeRaw=lambda:1700000000,getFinishTimeRaw=lambda:1701000000,bonusCond=Obj(getBonusLimit=lambda:1))
-    event=mod.clan_event(rewards+[quest],settings,helpers,lambda q:(0,20),1699999999)
+    event=mod.clan_event(rewards,settings,helpers,1699999999)
     assert event['locked'] and event['level']==dict(value=5,goal=6)
-    assert event['tasks']==[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)]
-    assert not mod.clan_event(rewards,settings,helpers,None,1701000000)
-    mod.publish_progress(event)
+    assert not mod.clan_event(rewards,settings,helpers,1701000000)
+    planned=dict(status='PLANNED', tasks=[dict(condition_type='GAIN_WINS_PROGRESSIVE',target_value=20)])
+    active=dict(status='ACTIVE', tasks=[dict(condition_type='GAIN_EXP_PROGRESSIVE', target_value=5000,
+                frequency=1, progress=dict(current_value=321)), dict(condition_type='OTHER',target_value=5)])
+    assert mod.event_tasks(dict(quest_set=[planned]))[0]==[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)]
+    assert mod.event_tasks(dict(quest_set=[active]))[0][1]['value'] is None
+    assert mod.task_count((True,10)) is None and mod.task_count((0,0)) is None
+    requests={}
+    callbacks=[]
+    sys.modules['BigWorld'].callback=lambda delay,f:callbacks.append(f)
+    def read_api(cb,path,get_data,method):
+        assert method=='GET' and get_data=={}
+        requests[path]=cb
+    source=Obj(_request_data=read_api)
+    mod.request_progress(event,source)
+    requests['/wgshevents/account/stats'](dict(coupons=0),200,None,{})
+    requests['/wgshevents/personal_progress/quests'](dict(quest_set=[planned,active]),200,None,{})
+    callbacks[0]()
+    sys.modules['BigWorld'].callback=lambda delay,f:f()
     report = json.load(urllib2.urlopen(mod._base+'/api/progress?clan=DEMO'))
     assert report['event']['title']==u'Этап 5' and len(report['scores'])==1
-    assert report['scores'].values()[0]['level']==dict(value=5,goal=6)
+    score=report['scores'].values()[0]
+    assert score['level']==dict(value=5,goal=6) and score['coupons']==0 and not score['locked']
+    assert score['tasks'][0]==dict(label=u'Чистый опыт',goal=5000,value=321,repeat=True,done=False)
     endpoint = mod._base + '/api/hangars?clan=DEMO'
     public = json.load(urllib2.urlopen(endpoint))['players'][0]
     assert public['clan'] == 'DEMO' and public['name'] == 'Player_2'

@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.33'
+VERSION = '0.6.35'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1905,36 +1905,98 @@ def server_base(url):
 _progress_sent = None
 
 
-def clan_task(quest, counter):
-    value, goal = None, None
-    try:
-        value, goal = counter(quest)
-    except Exception:
-        pass
-    if not (isinstance(value,(int,long)) and 0<=value<=10**9 and
-            isinstance(goal,(int,long)) and 0<goal<=10**9):
-        value,goal = None,None
-    label = ''
-    for field in ('getDescription','getUserName'):
-        source = getattr(quest,field,lambda:None)()
-        if source:
-            if isinstance(source,str):
-                source = source.decode('utf8','replace')
-            label = clean(re.sub(ur'<[^>]+>',u' ',source))
-            if label and not label.startswith('#'):
-                break
-    if not label or label.startswith('#'):
-        conditions = quest.bonusCond.getConditions()
-        if conditions and len(conditions.items)==1:
-            label = clean(conditions.items[0].getUserString() or '')
-        if not label or label.startswith('#'):
+def task_count(pair):
+    if not isinstance(pair, (tuple, list)) or len(pair) < 2:
+        return None
+    value, goal = pair[:2]
+    for n in (value, goal):
+        if type(n) not in (int, long, float) or not 0 <= n <= 10**9 or int(n) != n:
+            return None
+    if goal:
+        return int(value), int(goal)
+
+
+def event_tasks(data):
+    sets = [q for q in data.get('quest_set') or [] if isinstance(q, dict)]
+    if not sets:
+        return None
+    current = next((q for q in sets if q.get('status') == 'ACTIVE'), sets[0])
+    tasks = []
+    for item in (current.get('tasks') or [])[:32]:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get('condition_type') or ''
+        label = {'GAIN_EXP_PROGRESSIVE': u'Чистый опыт', 'GAIN_KILLS_PROGRESSIVE': u'Уничтожено',
+                 'GAIN_WINS_PROGRESSIVE': u'Победы', 'GAIN_DAMAGE_PROGRESSIVE': u'Урон'}.get(kind)
+        if not label:
+            label = u'Задача %d' % (len(tasks) + 1)
+        progress = item.get('progress') or {}
+        done = progress.get('status') in ('COMPLETED', 'FINISHED')
+        target = item.get('target_value')
+        value = progress.get('current_value')
+        # Planned tasks have no personal progress yet. The page starts them at zero.
+        if value is None and current.get('status') == 'PLANNED' and not done:
+            value = 0
+        pair = task_count((value, target))
+        value, goal = pair or (None, None)
+        freq = item.get('frequency')
+        repeat = type(freq) in (int, long, float) and freq > 0
+        tasks.append(dict(label=label, repeat=repeat, value=value, goal=goal, done=done))
+    return tasks, current.get('status')
+
+
+_progress_request = None
+
+
+def request_progress(event, source):
+    import BigWorld
+    global _progress_request
+    epoch, player = _epoch, account_id()
+    if _progress_request and _progress_request[0] == epoch and time.time()-_progress_request[1] < 12:
+        return
+    token = _progress_request = (epoch, time.time())
+    pending = set(('quests', 'stats'))
+
+    def finish():
+        if token is not _progress_request or epoch != _epoch or not allowed() or not _publishing or account_id() != player:
             return
-    limit = quest.bonusCond.getBonusLimit()
-    done = bool(quest.isCompleted()) or (goal is not None and value>=goal)
-    return dict(label=label,repeat=not limit or limit!=1,done=done,value=value,goal=goal)
+        pending.clear()
+        if event['tasks'] or not _progress_sent:
+            publish_progress(event)
+
+    def receive(key, data, status, *unused):
+        if token is not _progress_request or key not in pending or epoch != _epoch:
+            return
+        pending.remove(key)
+        try:
+            if status == 200 and isinstance(data, dict):
+                if key == 'quests':
+                    parsed = event_tasks(data)
+                    if parsed:
+                        event['tasks'], state = parsed
+                        if state in ('ACTIVE', 'PLANNED'):
+                            event['locked'] = state == 'PLANNED'
+                else:
+                    coupons = data.get('coupons')
+                    if type(coupons) in (int, long) and 0 <= coupons <= 10**9:
+                        event['coupons'] = coupons
+            print '[Clan Tanks Manager] Event API', key, status, 'items', len(event['tasks']) if key == 'quests' else int('coupons' in event)
+        except Exception as error:
+            print '[Clan Tanks Manager] Event API format', key, type(error).__name__
+        if not pending:
+            finish()
+
+    BigWorld.callback(10.0, lambda: finish() if pending else None)
+    # Use the same game-managed gateway as the stronghold settings request.
+    for key, path in (('quests', '/wgshevents/personal_progress/quests'), ('stats', '/wgshevents/account/stats')):
+        try:
+            from functools import partial
+            source._request_data(partial(receive, key), path, get_data={}, method='GET')
+        except Exception as error:
+            receive(key, None, type(error).__name__)
 
 
-def clan_event(quests, settings, helpers, counter, now):
+def clan_event(quests, settings, helpers, now):
     number = settings.getSprintNumber()
     def timestamp(value):
         stamp = long(value or 0)
@@ -1955,23 +2017,7 @@ def clan_event(quests, settings, helpers, counter, now):
         value = helpers.getClanSeasonProgressLevel()
         if isinstance(value,(int,long)) and 0<=value<=len(rewards):
             level = dict(value=value,goal=len(rewards))
-    tasks = []
-    for q in sorted(quests,key=lambda q:q.getID()):
-        if not helpers.isClanSeasonQuest(q.getID()) or helpers.isClanSeasonProgressQuest(q.getID()):
-            continue
-        try:
-            finish = q.getFinishTimeRaw()
-            if finish<=now or (end and q.getStartTimeRaw()>=end) or (start and finish<=start):
-                continue
-            task = clan_task(q,counter)
-            if task:
-                tasks.append(task)
-        except Exception as error:
-            print '[Clan Tanks Manager] Quest unavailable',type(error).__name__
-    locked = bool(start and now<start)
-    print '[Clan Tanks Manager] Native progression: rewards',len(rewards),'quests',len(quests)-len(rewards),'tasks',len(tasks),'stage',number
-    if level or dates or (tasks and (locked or any(t['done'] or t['goal'] for t in tasks))):
-        return dict(season=season,title=title,dates=dates,locked=locked,level=level,tasks=tasks[:32])
+    return dict(season=season, title=title, dates=dates, locked=bool(start and now<start), level=level, tasks=[])
 
 
 def sync_progress(attempt=0):
@@ -1982,18 +2028,20 @@ def sync_progress(attempt=0):
         from helpers import dependency,time_utils
         from gui.clans.clan_cache import g_clanCache
         from gui.impl.lobby.stronghold import stronghold_helpers as helpers
-        from gui.server_events.conditions import getProgressFromQuestWithSingleAccumulative
+        from skeletons.gui.web import IWebController
         from skeletons.gui.server_events import IEventsCache
         if not g_clanCache.clanAbbrev:
             return
         settings = g_clanCache.strongholdEventProvider.getSettings()
         if settings is not None:
             cache = dependency.instance(IEventsCache)
-            quests = cache.getAllQuests(lambda q:helpers.isClanSeasonProgressQuest(q.getID()) or helpers.isClanSeasonQuest(q.getID()))
-            event = clan_event(quests.values(),settings,helpers,getProgressFromQuestWithSingleAccumulative,time_utils.getServerUTCTime())
+            quests = cache.getAllQuests(lambda q:helpers.isClanSeasonProgressQuest(q.getID()))
+            event = clan_event(quests.values(),settings,helpers,time_utils.getServerUTCTime())
             if event:
-                publish_progress(event)
-                return
+                requester = dependency.instance(IWebController).getWebRequester()
+                if requester is not None:
+                    request_progress(event, requester.data_source)
+                    return
         if not attempt:
             epoch = _epoch
             BigWorld.callback(8.0,lambda:sync_progress(1) if epoch==_epoch else None)
@@ -2015,9 +2063,9 @@ def publish_progress(data):
     import BigWorld
     from gui.clans.clan_cache import g_clanCache
     global _progress_sent
-    if not isinstance(data, dict) or set(data) != set(('season','title','dates','locked','level','tasks')):
+    if not isinstance(data, dict) or set(data).difference(('coupons',)) != set(('season','title','dates','locked','level','tasks')):
         return
-    if not isinstance(data['tasks'], list) or len(data['tasks'])>32 or (not data['tasks'] and not data['level'] and not data['dates']):
+    if not isinstance(data['tasks'], list) or len(data['tasks'])>32 or (not data['tasks'] and not data['level'] and not data['dates'] and 'coupons' not in data):
         return
     for task in data['tasks']:
         if not isinstance(task, dict) or set(task) != set(('label','repeat','done','value','goal')):
@@ -2043,6 +2091,12 @@ def publish_progress(data):
         global _progress_sent
         code = getattr(response, 'responseCode', None)
         print '[Clan Tanks Manager] Progress HTTP', code, 'tasks', len(data['tasks'])
+        if epoch == _epoch and code in (400, 422) and 'coupons' in data and data['tasks']:
+            # Servers predating coupon support reject unknown fields.
+            reduced = dict(data)
+            del reduced['coupons']
+            publish_progress(reduced)
+            return
         if epoch == _epoch and code == 200:
             _progress_sent = (body,time.time())
         elif epoch==_epoch and attempts[0]<3 and (not code or code<0 or code>=500 or code in (408,429)):

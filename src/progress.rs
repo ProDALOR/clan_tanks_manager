@@ -44,6 +44,7 @@ struct Progress {
     dates: String,
     locked: bool,
     level: Option<Level>,
+    coupons: Option<u64>,
     tasks: Vec<Task>,
 }
 #[derive(utoipa::ToSchema, Deserialize)]
@@ -97,6 +98,7 @@ pub async fn upload(
         || !valid(&e.title, 180)
         || !text(&e.season, 120)
         || !text(&e.dates, 96)
+        || e.coupons.is_some_and(|n| n > 1_000_000_000)
         || e.tasks.len() > 32
         || e.level.as_ref().is_some_and(|l| !counter(l.value, l.goal))
         || e.tasks.iter().any(|t| {
@@ -116,7 +118,9 @@ pub async fn upload(
         return Err(Code::BAD_REQUEST);
     }
     let id = public_id(&json!([clan, e.season, e.title, e.dates]).to_string());
-    let data = json!({"name":name,"tasks":e.tasks,"level":e.level,"locked":e.locked}).to_string();
+    let data =
+        json!({"name":name,"coupons":e.coupons,"tasks":e.tasks,"level":e.level,"locked":e.locked})
+            .to_string();
     let db = app.db.lock().unwrap();
     if let Some(h) = db.hangars.get(&player)
         && (h.name != name || h.clan != clan)

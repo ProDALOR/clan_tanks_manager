@@ -340,6 +340,8 @@ class Panel(object):
         lines = [m.font(event.get('title',''),m.BRIGHT,17)]
         if score.get('level'):
             lines.append(m.font(u"Награды %d/%d"%(score['level']['value'],score['level']['goal']),m.ACCENT))
+        if score.get('coupons') is not None:
+            lines.append(m.font(u"Купоны %d" % score['coupons'], m.ACCENT))
         if score.get('locked'):
             lines.append(m.font(u'Задачи пока закрыты',m.WAITING))
         for task in score.get('tasks',[]):

@@ -18,7 +18,7 @@ function sample(players){
       const goal=[5000,15,20,60000][j]
       return {label,goal,value:i===0?goal:Math.floor(goal*((i*3+j*5)%11)/10),repeat:!j}
     })
-    scores[id]={tasks,name,level:{value:Math.max(0,6-i),goal:6},at:Date.now()-i*60000}
+    scores[id]={tasks,name,coupons:i*3,level:{value:Math.max(0,6-i),goal:6},at:Date.now()-i*60000}
   })
   return {events:[event],event,scores}
 }
@@ -26,7 +26,7 @@ function Gauge({task,locked}){
   const pct=percent(task)
   if(pct==null)return <span className="evUnknown" title="Нет данных">—</span>
   const complete=pct===100
-  return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={task.label}>
+  return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={shortLabel(task.label||'')}>
     <span>{task.value!=null?<>{num(task.value)} <small>/ {num(task.goal)}</small></>:'Выполнено'}{complete&&!locked&&<b>✓</b>}</span>
     {(!complete||locked)&&<div><i style={{width:pct+'%'}}/></div>}
   </div>
@@ -110,10 +110,11 @@ export function TeamEvents({clan,players,demo,refresh,publish}){
       const status={stale:'Нет связи',locked:'Закрыто',done:'Выполнено',active:tasks.length?'В процессе':'Активно'}[state]
       const label=[status,level?level.value+'/'+level.goal:tasks.length?done+'/'+tasks.length:''].filter(Boolean).join(' · ')
       const lines=[snapshot.event.season,snapshot.event.title,snapshot.event.dates,status,level?'Прогресс '+level.value+'/'+level.goal:'',
+        score.coupons!=null?'Купоны · '+num(score.coupons):'',
         ...score.tasks.map(t=>shortLabel(t.label)+' · '+(t.done?'✓':t.value==null?'—':num(t.value)+' / '+num(t.goal))),
         stamp(score.at),error?'Нет связи':''].filter(Boolean)
       const bars=score.tasks.map(t=>({
-        title:t.label,name:shortLabel(t.label).replace('Чистый опыт','Опыт')+(t.repeat?' ↻':''),pct:percent(t),
+        title:shortLabel(t.label),name:shortLabel(t.label).replace('Чистый опыт','Опыт')+(t.repeat?' ↻':''),pct:percent(t),
         counter:t.done?'✓':t.value==null||!t.goal?'—':num(t.value)+' / '+num(t.goal)
       }))
       const pending=tasks.map(percent).filter(v=>v!=null&&v<100)
@@ -138,13 +139,14 @@ export default function Progress({clan,players,demo,refresh}){
     select(id);show('all');search('');order({key:'name',dir:1});clear()
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
-    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Данные кланового сезона передаются при синхронизации ангара с модом 0.6.33 или новее. Для обновления нажмите F9 в ангаре.</p>}
+    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Данные кланового сезона передаются при синхронизации ангара с модом 0.6.35 или новее. Для обновления нажмите F9 в ангаре.</p>}
     {!!players.length&&<p>Игроков клана · {players.length}</p>}</section>
   const {rows,columns}=matrix(players,scores)
   const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','Недоступно'],['unknown','Нет данных']]
   const count=state=>state==='all'?rows.length:rows.filter(r=>r.state===state).length
   const hasLevel=rows.some(r=>r.score?.level)
-  const metric=r=>sort.key==='time'?r.score?.at:sort.key==='level'?percent(r.score?.level):percent(r.cells.get(sort.key))
+  const hasCoupons=rows.some(r=>r.score?.coupons!=null)
+  const metric=r=>sort.key==='coupons'?r.score?.coupons:sort.key==='time'?r.score?.at:sort.key==='level'?percent(r.score?.level):percent(r.cells.get(sort.key))
   const visible=rows.filter(r=>(filter==='all'||filter===r.state)&&r.name.toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>{
     const names=a.name.localeCompare(b.name,'ru')
     if(sort.key==='name')return names*sort.dir
@@ -178,12 +180,14 @@ export default function Progress({clan,players,demo,refresh}){
       <table aria-label="Прогресс клана"><thead><tr>
         {heading('name','Игрок')}
         {hasLevel&&heading('level','Прогрессия','Общий прогресс наград')}
-        {columns.map(t=>heading(t.key,shortLabel(t.label)+(t.repeat?' ↻':''),t.label))}
+        {hasCoupons&&heading('coupons','Купоны','Баланс кланового магазина')}
+        {columns.map(t=>heading(t.key,shortLabel(t.label)+(t.repeat?' ↻':''),shortLabel(t.label)))}
         {heading('time','Обновлено')}
       </tr></thead>
       <tbody>{visible.map(r=><tr key={r.id}>
         <th scope="row">{r.name}<small className={'evState '+r.state}>{r.state==='active'&&r.total?r.done+' из '+r.total+' задач':groups.find(g=>g[0]===r.state)[1]}</small></th>
         {hasLevel&&<td><Gauge task={r.score?.level}/></td>}
+        {hasCoupons&&<td className="evCoupons">{r.score?.coupons==null?'—':num(r.score.coupons)}</td>}
         {columns.map(t=><td key={t.key}><Gauge task={r.cells.get(t.key)} locked={r.score?.locked}/></td>)}
         <td className="evStamp">{r.score?stamp(r.score.at):'—'}</td>
       </tr>)}</tbody></table>

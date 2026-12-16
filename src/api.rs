@@ -242,6 +242,8 @@ pub struct Score {
     #[serde(default)]
     pub at: u64,
     pub locked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupons: Option<u64>,
     pub tasks: Vec<progress::Task>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<progress::Level>,
