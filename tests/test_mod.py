@@ -399,7 +399,21 @@ try:
     mod.send_hangar(2, large, True)
     assert len(outgoing) == before + 1
     assert len(json.load(urllib2.urlopen(endpoint))['players'][0]['tanks']) == 20
+    # A rejected compressed request gets one plain retry, even if the retry fails.
+    import zlib
+    attempts = []
+    def reject_body(url, cb, headers, timeout, method, data):
+        coding = dict(headers).get('Content-Encoding')
+        attempts.append((coding, json.loads(zlib.decompress(data) if coding else data)))
+        cb(Obj(responseCode=400))
+    sys.modules['BigWorld'].fetchURL = reject_body
+    mod.send_hangar(2, large, True)
+    assert [coding for coding, payload in attempts] == ['deflate', None]
+    assert attempts[0][1]['tanks'] == attempts[1][1]['tanks']
+    assert not mod._compress_upload
     sys.modules['BigWorld'].fetchURL = fetch
+    mod.send_hangar(2, large, True)
+    mod._compress_upload = True
     mod.selection_changed()
     delays = []
     sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)

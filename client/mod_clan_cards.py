@@ -39,7 +39,8 @@ _start_timer = _batch_timer = None
 _events = []
 _metrics = {}
 _last_upload = None
-VERSION = '0.6.24'
+_compress_upload = True
+VERSION = '0.6.25'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -635,7 +636,7 @@ def upload_body(data, encoded=None):
         meta = dict(data)
         tanks = meta.pop('tanks')
         raw = compact_json(meta)[:-1] + ',"tanks":[' + ','.join(encoded[t['cd']] for t in tanks) + ']}'
-    if len(raw) >= 2048:
+    if _compress_upload and len(raw) >= 2048:
         try:
             import zlib
             compressed = zlib.compress(raw, 1)
@@ -671,13 +672,18 @@ def send_hangar(owner, cards, full=False, encoded=None):
         headers.append(('Content-Encoding', 'deflate'))
 
     def received(response):
-        global _last_upload
+        global _last_upload, _compress_upload
         code = getattr(response, 'responseCode', '?')
         if code == 200:
             _export_due[owner] = max(_export_due.get(owner, 0), started + 300.0)
         if epoch != _epoch or not allowed():
             return
         print '[Clan Tanks Manager] Hangar HTTP', code, '%.1f ms' % ((time.clock()-sent)*1000)
+        # A proxy can reject a binary body. Keep the same API and disable compression for this session.
+        if compressed and code in (400, 415):
+            _compress_upload = False
+            send_hangar(owner, cards, full, encoded)
+            return
         if code == 409 and 'base' in data:
             _last_upload = None
             send_hangar(owner, cards, True, encoded)
