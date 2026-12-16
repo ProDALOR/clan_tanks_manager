@@ -16,8 +16,9 @@ class CtmRoster extends AbstractWindowView {
     private var info:TextField;
     private var menu:Sprite;
     private var choices:Dynamic;
-    private var detail:TextField;
-    private var back:Sprite;
+    private var bodyHeight:Int = 400;
+    private var marker:Sprite;
+    private var paged:Bool = false;
     private var sizePattern = ~/width="([0-9]{1,3})" height="([0-9]{1,3})"/;
     private var placed:Bool = false;
 
@@ -25,10 +26,7 @@ class CtmRoster extends AbstractWindowView {
         super();
         pane = new Sprite();
         addChild(pane);
-        pane.graphics.beginFill(0x12110d,0.94);
-        pane.graphics.drawRect(0,0,420,400);
-        pane.graphics.endFill();
-        setSize(420,400);
+        resizePanel(400);
         buttons = [];
         list = [];
         button(6,5,97,"level");
@@ -51,11 +49,9 @@ class CtmRoster extends AbstractWindowView {
         button(369,365,45,"next");
         info = field(pane,54,367,313,13);
         info.defaultTextFormat = new TextFormat("$TextFont",13,0xbab59f,null,null,null,null,null,flash.text.TextFormatAlign.CENTER);
-        back = button(6,5,96,"back",false);
-        detail = field(pane,8,36,404,14);
-        detail.height=320;
-        detail.multiline=detail.wordWrap=true;
-        detail.visible=back.visible=false;
+        marker=new Sprite();
+        marker.mouseEnabled=false;
+        pane.addChild(marker);
         menu=new Sprite();
         pane.addChild(menu);
         pane.addEventListener(MouseEvent.MOUSE_WHEEL,wheel);
@@ -71,7 +67,7 @@ class CtmRoster extends AbstractWindowView {
         return f;
     }
 
-    private function button(x:Int,y:Int,w:Int,key:String,normal:Bool=true):Sprite {
+    private function button(x:Int,y:Int,w:Int,key:String):Sprite {
         var slot = new Sprite();
         slot.x=x; slot.y=y; slot.name=key; slot.buttonMode=true;
         pane.addChild(slot);
@@ -86,7 +82,7 @@ class CtmRoster extends AbstractWindowView {
             slot.graphics.endFill();
             field(slot,3,1,w-5,13);
         }
-        if(normal && buttons.length<3) {
+        if(buttons.length<3) {
             var arrow=new Sprite();
             arrow.mouseEnabled=false;
             arrow.graphics.beginFill(0xc9bea5);
@@ -97,7 +93,7 @@ class CtmRoster extends AbstractWindowView {
             slot.addChild(arrow);
         }
         slot.addEventListener(MouseEvent.CLICK,clicked);
-        if(normal) buttons.push(slot);
+        buttons.push(slot);
         return slot;
     }
 
@@ -110,23 +106,35 @@ class CtmRoster extends AbstractWindowView {
         else child.label=text;
     }
 
+    private function resizePanel(h:Int):Void {
+        pane.graphics.clear();
+        pane.graphics.beginFill(0x12110d,0.94);
+        pane.graphics.drawRect(0,0,420,h);
+        pane.graphics.endFill();
+        setSize(420,h);
+    }
+
     private function dismiss():Void {
+        if(menu.numChildren>0) resizePanel(bodyHeight);
         while(menu.numChildren>0) menu.removeChildAt(0);
         menu.graphics.clear();
     }
 
     private function showMenu(slot:Sprite, options:Array<Dynamic>):Void {
         dismiss();
+        if(options==null || options.length<2) return;
+        var h=Std.int(Math.max(bodyHeight,40+options.length*26));
+        if(h>bodyHeight) resizePanel(h);
         menu.graphics.beginFill(0,0.28);
-        menu.graphics.drawRect(0,0,420,400);
+        menu.graphics.drawRect(0,0,420,h);
         menu.graphics.endFill();
         var shade=new Sprite();
         shade.graphics.beginFill(0,0);
-        shade.graphics.drawRect(0,0,420,400);
+        shade.graphics.drawRect(0,0,420,h);
         shade.graphics.endFill();
         shade.addEventListener(MouseEvent.CLICK,function(_){dismiss();});
         menu.addChild(shade);
-        var w=slot.name=="level"?100:145;
+        var w=slot.name=="level"?110:172;
         menu.graphics.beginFill(0x191811,1);
         menu.graphics.drawRect(slot.x,31,w,options.length*26+4);
         menu.graphics.endFill();
@@ -156,10 +164,6 @@ class CtmRoster extends AbstractWindowView {
             return;
         }
         dismiss();
-        if(detail.visible && (key=="prev" || key=="next")){
-            detail.scrollV+=key=="prev"?-5:5;
-            return;
-        }
         if(key!="") send("click",key);
     }
     private function isTank(key:String):Bool {
@@ -218,7 +222,7 @@ class CtmRoster extends AbstractWindowView {
     private function wheel(e:MouseEvent):Void {
         e.stopPropagation();
         if(menu.numChildren>0){dismiss();return;}
-        if(detail.visible){detail.scrollV+=e.delta>0?-2:2;return;}
+        if(!paged) return;
         send("click",e.delta>0?"up":"down");
     }
 
@@ -239,23 +243,37 @@ class CtmRoster extends AbstractWindowView {
         }
         info.text=data.info;
         choices=data.choices;
-        var opened=data.detail!=null && data.detail!="";
-        if(opened || detail.visible || menu.numChildren>0) dismiss();
-        if(opened) {
-            if(!detail.visible) detail.scrollV=1;
-            if(detail.htmlText!=data.detail) detail.htmlText=data.detail;
-            label(back,"Назад");
-        }
-        detail.visible=back.visible=opened;
+        if(menu.numChildren>0) dismiss();
+        var roster=data.slot==0;
+        paged=data.info!="";
+        info.visible=paged;
         for (i in 0...buttons.length) {
-            buttons[i].visible=!opened || i>=4;
-            label(buttons[i],data.labels[i]);
+            var b=buttons[i];
+            b.visible=i<4 || paged;
+            label(b,data.labels[i]);
+            if(i>=4) continue;
+            if(roster) b.name="group:"+i;
+            var enabled=true;
+            if(i<3){
+                var items:Array<Dynamic>=roster ? null : Reflect.field(choices,b.name);
+                enabled=roster || (items!=null && items.length>(i==0 ? 2 : 1));
+                b.getChildAt(1).visible=!roster && enabled;
+            }
+            b.mouseEnabled=b.buttonMode=enabled;
+            b.alpha=enabled ? 1 : 0.78;
+        }
+        marker.graphics.clear();
+        if(roster){
+            var active:Int=data.group;
+            marker.graphics.beginFill(0xffaa50);
+            marker.graphics.drawRect(buttons[active].x+5,29,[87,83,104,79][active],2);
+            marker.graphics.endFill();
         }
         var top=38;
         for (i in 0...list.length) {
             var clip=list[i];
             var r:Dynamic=data.rows[i];
-            clip.visible = !opened && r!=null;
+            clip.visible = r!=null;
             if (r==null) continue;
             if (clip.name!=r.key) clip.transform.colorTransform=new flash.geom.ColorTransform();
             clip.name=r.key;
@@ -290,5 +308,9 @@ class CtmRoster extends AbstractWindowView {
             }
             layout(clip,r);
         }
+        buttons[4].y=buttons[5].y=top+5;
+        info.y=top+7;
+        bodyHeight=top+(paged ? 38 : 6);
+        resizePanel(bodyHeight);
     }
 }

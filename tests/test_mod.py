@@ -406,6 +406,12 @@ panel.refresh()
 assert len(messages)==1 and not requests
 assert [r['key'] for r in messages[-1]['rows']]==['p:1','','p:2']
 root=panel
+root.action('click','group:3')
+assert [row['key'] for row in root.rows]==['p:2']
+root.action('click','group:1')
+assert [row['key'] for row in root.rows]==['p:1']
+root.action('click','group:0')
+assert len(root.rows)==3 and not requests
 ctm_roster._registered=True
 old_app=ctm_roster.app
 for package in ('gui.Scaleform','gui.Scaleform.framework','gui.Scaleform.framework.managers','frameworks'):
@@ -434,13 +440,12 @@ answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dic
 assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
 assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][2]
 assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
-assert messages[-1]['choices']['ready'][1]['text']==u'Готов'
-panel.action('click','tasks')
-assert '1 / 5' in messages[-1]['detail']
-panel.action('click','back')
-assert len(messages[-1]['rows'])==15 and '23' in messages[-1]['info']
+assert messages[-1]['choices']['ready'][1]['text']==u'Готов · 11'
+assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==2
+assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][1]
+assert len(messages[-1]['rows'])==15 and u'23 из 23' in messages[-1]['title']
 panel.action('click','pick:ready:ready')
-assert '11 ' in messages[-1]['info']
+assert u'11 из 23' in messages[-1]['title'] and not messages[-1]['info']
 assert len(messages[-1]['rows'])==14
 panel.action('click','reset')
 panel.action('click','next')
@@ -464,7 +469,7 @@ answer(-1,cd=1005,age=0,body=u'Demo\nЭкипаж 4/5',snapshot=True,setup=card[
 assert expanded()['height']==38 and sum(r['height']+1 for r in messages[-1]['rows'])<=315
 assert any('width="32" height="32"' in cell for cell in expanded()['cells'])
 assert expanded()['key']=='kit:2:1005' and '4/5' in expanded()['cells'][-1]
-assert not messages[-1]['detail'] and panel.level==10
+assert 'detail' not in messages[-1] and panel.level==10
 tips=[]
 previous_app=ctm_roster.app
 ctm_roster.app=lambda:Obj(getToolTipMgr=lambda:Obj(onCreateComplexTooltip=lambda text,_:tips.append(text),hide=lambda:tips.append(None)))
@@ -489,7 +494,16 @@ second=[]
 another=show_child(views[-1],second)
 assert len(requests)==4 and len(root.children)==2 and views[0]!=views[1]
 assert second[-1]['slot']==2 and another.status=='' and panel.status=='repair'
-root.close()
+room.rules=dict(levels=[10],slot=[1000,1001,1002],blocked=[1002])
+root.refresh()
+vehicle_rows=[r['key'] for r in panel.rows if r['key'].startswith('v:')]
+assert 'v:2:1000' in vehicle_rows
+if room.player!='2':
+    assert 'v:2:1002' in vehicle_rows
+else:
+    assert vehicle_rows==['v:2:1000']
+room.close_panel()
+assert room.panel is None
 assert not root.children and not another.view and not panel.view
 ctm_roster.app=old_app
 ctm_roster._registered=False
@@ -680,8 +694,21 @@ try:
     messages=[]
     sys.modules['BigWorld'].fetchURL=lambda url,cb,headers,timeout,method,body:messages.append(json.loads(body))
     mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
-    mod.pause()
+    # Battle entry disposes the roster, player windows and outstanding loads.
+    mod._active=fort
+    fort.room=None  # The room leave was already sent by the lobby.
+    parent=fort.panel=ctm_roster.Panel(mod,fort)
+    disposed=[]
+    parent.view=Obj(destroy=lambda:disposed.append('roster'))
+    child=parent.children['1']=ctm_roster.Panel(mod,fort,parent,'1',1)
+    child.view=Obj(destroy=lambda:disposed.append('player'))
+    pending=parent.children['2']=ctm_roster.Panel(mod,fort,parent,'2',2)
+    pending.window_name='ctmRoster_pending'
+    ctm_roster._pending[pending.window_name]=pending
     mod.battle_start()
+    assert disposed==['player','roster'] and not ctm_roster._pending
+    assert mod._active is None and fort.panel is None and not parent.children
+    mod.pause()
     mod.battle_start()
     assert len(messages)==2 and messages[-1]['battle'] and messages[-1]['card'] is None
     assert messages[-1]['visit']==messages[0]['visit'] and messages[-1]['seq']>messages[0]['seq']
