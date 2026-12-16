@@ -21,6 +21,7 @@ jobs:
       contents: read
       packages: write
     env:
+      HAXE_IMAGE: haxe:4.3.7@sha256:bba68cba459a4ae28eb3cdf750d6a3af6236e3aaa2c8d66e8c2e5bb3e26c0bb0
       PYTHON_IMAGE: python:2.7.18-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -29,9 +30,19 @@ jobs:
 
       - name: Compile Python 2.7 mod and verify package
         run: |
-          mkdir -p dist
+          export DOCKER_CONFIG="$RUNNER_TEMP/ctm-docker"
+          mkdir -p "$DOCKER_CONFIG" dist
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          registry=docker.io/library
+          if ! docker pull "$registry/$HAXE_IMAGE" || ! docker pull "$registry/$PYTHON_IMAGE"; then
+            registry=mirror.gcr.io/library
+          fi
+          HAXE_IMAGE="$registry/$HAXE_IMAGE"
+          PYTHON_IMAGE="$registry/$PYTHON_IMAGE"
+          echo "PYTHON_IMAGE=$PYTHON_IMAGE" >> "$GITHUB_ENV"
+          echo "IMAGE_REGISTRY=$registry" >> "$GITHUB_ENV"
           docker run --rm --network none --user "$(id -u):$(id -g)" \
-            -v "$PWD:/src:ro" -v "$PWD/dist:/src/dist" -w /src haxe:4.3.7@sha256:bba68cba459a4ae28eb3cdf750d6a3af6236e3aaa2c8d66e8c2e5bb3e26c0bb0 haxe client/scaleform/build.hxml
+            -v "$PWD:/src:ro" -v "$PWD/dist:/src/dist" -w /src "$HAXE_IMAGE" haxe client/scaleform/build.hxml
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -v "$PWD:/src:ro" -v "$PWD/dist:/src/dist" -w /src "$PYTHON_IMAGE" python scripts/build.py
           version=$(python3 scripts/package_mod.py)
@@ -53,7 +64,7 @@ jobs:
 
       - name: Build and smoke-test Linux image
         run: |
-          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          docker build --build-arg IMAGE_REGISTRY="$IMAGE_REGISTRY" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" -t "$IMAGE:sha-$GITHUB_SHA" .
           python3 tests/test_art.py --fixture "$RUNNER_TEMP/clan-art.zip"

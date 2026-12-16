@@ -1,10 +1,10 @@
-# syntax=docker/dockerfile:1
-FROM haxe:4.3.7@sha256:bba68cba459a4ae28eb3cdf750d6a3af6236e3aaa2c8d66e8c2e5bb3e26c0bb0 AS panel
+ARG IMAGE_REGISTRY=docker.io/library
+FROM ${IMAGE_REGISTRY}/haxe:4.3.7@sha256:bba68cba459a4ae28eb3cdf750d6a3af6236e3aaa2c8d66e8c2e5bb3e26c0bb0 AS panel
 WORKDIR /build
 COPY client/scaleform/ client/scaleform/
 RUN mkdir dist && haxe client/scaleform/build.hxml
 
-FROM python:2.7.18-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS mod
+FROM ${IMAGE_REGISTRY}/python:2.7.18-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS mod
 WORKDIR /build
 COPY Cargo.toml ./
 COPY scripts/build.py scripts/
@@ -13,7 +13,7 @@ COPY --from=panel /build/dist/ctm-roster.swf dist/
 COPY client/tooltip/ client/tooltip/
 RUN python scripts/build.py
 
-FROM node:22-alpine AS ui
+FROM ${IMAGE_REGISTRY}/node:22-alpine AS ui
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -21,7 +21,7 @@ COPY frontend/ frontend/
 COPY web/index.html web/style.css web/hero.png web/
 RUN npm run build
 
-FROM rust:1.96-alpine AS server
+FROM ${IMAGE_REGISTRY}/rust:1.96-alpine AS server
 RUN apk add --no-cache build-base
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
