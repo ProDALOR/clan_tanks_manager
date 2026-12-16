@@ -29,7 +29,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.info.version,(await get('/api/mod')).version)
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
-  const endpoints=['/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
+  const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
     '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
@@ -63,7 +63,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await post('hangars',{player:'2',tanks:null})
   }
   for(const [player,name,clan] of [['31','Aster','ONE'],['32','Beta','ONE'],['33','Gamma','TWO']]){
-    const tanks=['ИС-7','Объект 140'].map((name,i)=>({cd:i+1,name,art:i?'R97_Object_140':'R45_IS-7',type:'heavyTank',body:'test\ninfo',crew:'3/3',state:'ready',level:10,progress:100,elite:true}))
+    const tanks=['ИС-7','Объект 140'].map((name,i)=>({cd:i+1,name,details:{loadout:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond',intCD:124}],consumables:[{name:'Ремкомплект',icon:'repairkit'}]}},art:i?'R97_Object_140':'R45_IS-7',type:'heavyTank',body:'test\ninfo',crew:'3/3',state:'ready',level:10,progress:100,elite:true}))
     assert.equal((await post('hangars',{player,name,clan,tanks})).status,200)
   }
   const task={label:'Победы',value:0,goal:20,done:false,repeat:false}
@@ -76,6 +76,13 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   const rosterOnly=await get('/api/hangars?clan=ONE&roster=1')
   assert.equal(rosterOnly.players.length,2)
   assert.ok(rosterOnly.players.every(p=>!p.tanks.length))
+  const [id1,id2]=rosterOnly.players.map(p=>p.id)
+  const previews=await get('/api/loadouts?items='+[id1+':1',id1+':1',id2+':2',id2+':99'].join(','))
+  assert.equal(previews.length,2)
+  assert.deepEqual(previews[0].optDevices,[{name:'Досылатель',icon:'rammer',variant:'bond'}])
+  assert.equal(previews[1].consumables[0].name,'Ремкомплект')
+  assert.equal((await fetch(base+'/api/loadouts?items=bad')).status,400)
+  assert.equal((await fetch(base+'/api/loadouts?items='+Array(49).fill(id1+':1').join(','))).status,400)
   const first=await get('/api/progress?clan=ONE')
   assert.equal(Object.keys(first.scores).length,1)
   assert.equal(Object.values(first.scores)[0].tasks[0].value,0)
@@ -116,7 +123,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   const delta=await get('/api/hangars?all=1&since='+state.revision)
   assert.equal(delta.players.length,0)
   assert.deepEqual(delta.ids,[a.id,b.id,c.id])
-  await post('hangars',{player:'31',name:a.name,clan:a.clan,tanks:a.tanks.map(t=>({...t,body:'test'}))})
+  const full=(await get('/api/hangars?clan=ONE&name=Aster')).players[0]
+  await post('hangars',{player:'31',name:a.name,clan:a.clan,tanks:full.tanks.map(t=>({...t,body:'test'}))})
   const changed=await get('/api/hangars?all=1&since='+state.revision)
   assert.deepEqual(changed.players.map(x=>x.id),[a.id])
   const missing=await post('sync',{player:'900',room:'hangar',card:{cd:1,body:'test',checkHangar:true}})
@@ -211,16 +219,21 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.deepEqual(await p.locator('.setupPopup .slot[data-variant] b').evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).backgroundColor)),
       ['rgb(190, 140, 255)','rgb(255, 121, 193)','rgb(255, 205, 83)'])
     assert.match(await p.locator('.setupPopup').innerText(),/Досылатель/)
-    await p.locator('button.teamRow').last().hover()
+    assert.equal(await p.locator('.rosterColumns.split .teamList').count(),2)
+    assert.equal(await p.locator('.teamList.reserve button.teamRow').count(),1)
+    await p.locator('button.teamRow').filter({hasText:'Guest'}).hover()
     assert.match(await p.locator('.setupPopup').innerText(),/Выбор неизвестен/)
     await p.click('.count.issues')
     assert.equal(await p.locator('button.teamRow').count(),3)
     await p.click('.count.all')
     assert.equal(await p.locator('.viewSwitch').count(),0)
     await p.locator('.teamEntry .expandVehicles').first().click()
-    assert.equal(await p.locator('.alternatives button').count(),1)
-    assert.match(await p.locator('.alternatives').innerText(),/Объект 140/)
-    await p.locator('.alternatives button').first().click()
+    assert.equal(await p.locator('.alternatives.expanded button').count(),1)
+    assert.match(await p.locator('.alternatives.expanded').innerText(),/Объект 140/)
+    await p.waitForSelector('.alternatives.expanded .optionKit')
+    assert.equal(await p.locator('.alternatives.expanded .slot').count(),6)
+    assert.equal(await p.locator('.alternatives.expanded [data-variant=bond]').count(),1)
+    await p.locator('.alternatives.expanded button').first().click()
     await p.waitForSelector('#panel[open]')
     await p.click('#panel #close')
     await p.fill('#query','ИС-7')
@@ -240,6 +253,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await p.locator('button.teamRow').count(),1)
     await p.waitForFunction(()=>document.querySelector('.eventMark')?.innerText.includes('5/6'))
     assert.match(await p.locator('.eventMark').getAttribute('title'),/Победы/)
+    assert.equal(await p.locator('.taskBar progress').count(),1)
+    assert.equal(await p.locator('.taskBar progress').getAttribute('value'),'0')
+    assert.equal(await p.locator('.rosterColumns.split').count(),0)
     await p.click('.count.all')
     await p.route('**/api/events*',r=>r.abort())
     await p.click('#refresh')
@@ -276,6 +292,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
       await p.screenshot({path:'artifacts/screenshots/phone.jpg'})
       await p.click('button[aria-label="Список"]')
       await p.waitForSelector('#garage.list .status')
+      assert.equal(await p.locator('#garage .tile u,#garage .tile small').count(),0)
+      assert.doesNotMatch(await p.locator('#preview').innerText(),/Прокачка|Исследовано/)
       await p.locator('#garage .tile').nth(1).click()
       assert.equal(await p.locator('#preview h1').innerText(),await p.locator('#garage .tile').nth(1).locator('strong').innerText())
       await p.reload()

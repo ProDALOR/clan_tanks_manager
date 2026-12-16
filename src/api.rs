@@ -246,3 +246,26 @@ mod models {
     }
 }
 pub use models::*;
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in=Query)]
+pub struct LoadoutQuery {
+    /// До 48 пар публичный_id:код_машины через запятую.
+    pub items: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PreviewItem {
+    pub name: String,
+    pub icon: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadoutPreview {
+    pub id: String,
+    pub cd: u64,
+    pub opt_devices: Option<Vec<PreviewItem>>,
+    pub consumables: Option<Vec<PreviewItem>>,
+}

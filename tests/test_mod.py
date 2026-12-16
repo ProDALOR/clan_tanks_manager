@@ -369,6 +369,8 @@ try:
     detail = json.load(urllib2.urlopen(endpoint+'&name=Player_2'))['players'][0]['tanks'][0]
     assert detail['state'] == 'ready' and detail['progress'] == 100
     assert u'Командир' in detail['body']
+    assert u'элитная' not in detail['body'] and u'открыто' not in detail['body']
+    assert u'Элита' not in mod.quick_text(dict(body=u'Танк\nэлитная  •  открыто 4/4\nЭкипаж 4/4'))
     assert detail['schema'] == 2 and detail['details']['crew'][0]['skills'][0]['level'] == 89
     assert detail['details']['research']['unlocked'] == [1]
     assert detail['details']['modules']['gun']['name'] == u'Модуль'

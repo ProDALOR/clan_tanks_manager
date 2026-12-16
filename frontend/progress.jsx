@@ -106,7 +106,11 @@ export function TeamEvents({clan,players,demo,refresh,publish}){
       const lines=[snapshot.event.title,score.locked?'Задачи закрыты':'',level?'Прогресс '+level.value+'/'+level.goal:'',
         ...score.tasks.map(t=>shortLabel(t.label)+' · '+(t.done?'✓':t.value==null?'—':num(t.value)+' / '+num(t.goal))),
         stamp(score.at),error?'Нет связи':''].filter(Boolean)
-      scores[id]={label,title:lines.join('\n'),summary:lines.slice(0,6).join(' · '),stale:error,locked:score.locked}
+      const bars=score.tasks.map(t=>({
+        title:t.label,name:shortLabel(t.label).replace('Чистый опыт','Опыт'),pct:percent(t),
+        counter:t.done?'✓':t.value==null||!t.goal?'—':num(t.value)+' / '+num(t.goal)
+      }))
+      scores[id]={label,title:lines.join('\n'),bars,stale:error,locked:score.locked}
     }
     publish(prev=>({...prev,[clan]:scores}))
   },[data,error,demo,clan,publish,ids])
@@ -124,7 +128,7 @@ export default function Progress({clan,players,demo,refresh}){
     select(id);show('all');search('');order({key:'name',dir:1});clear()
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
-    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом 0.6.25 или новее. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
+    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом 0.6.26 или новее. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
     {!!players.length&&<p>Игроков клана · {players.length}</p>}</section>
   const {rows,columns}=matrix(players,scores)
   const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','Недоступно'],['unknown','Нет данных']]

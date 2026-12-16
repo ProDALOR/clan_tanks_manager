@@ -892,6 +892,83 @@ impl Store {
             .ok_or(Code::NOT_FOUND)
     }
 }
+fn preview_items(value: &V) -> Option<Vec<api::PreviewItem>> {
+    value
+        .as_array()?
+        .iter()
+        .take(6)
+        .map(|item| {
+            let name = item["name"].as_str().filter(|v| text(v, 100))?;
+            let icon = item["icon"].as_str().unwrap_or("");
+            if icon.len() > 70
+                || !icon
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            {
+                return None;
+            }
+            Some(api::PreviewItem {
+                name: name.into(),
+                icon: icon.into(),
+                variant: item["variant"]
+                    .as_str()
+                    .filter(|v| text(v, 16))
+                    .map(String::from),
+            })
+        })
+        .collect()
+}
+
+/// Оборудование и снаряжение из ангаров для видимых вариантов состава.
+/// Неизвестные пары пропускаются. Пустой список слотов отличается от отсутствующих данных.
+#[utoipa::path(get,path="/api/loadouts",tag="Сайт",operation_id="main_loadouts",
+params(api::LoadoutQuery),
+responses((status=200,description="Комплектации из последних снимков",body=[api::LoadoutPreview]),
+(status=400,description="Ожидается от 1 до 48 пар id:cd",body=api::Error)))]
+async fn loadouts(
+    State(app): State<Shared>,
+    Query(q): Query<api::LoadoutQuery>,
+) -> Result<Json<Vec<api::LoadoutPreview>>, Code> {
+    let mut wanted: Map<&str, HashSet<u64>> = Map::new();
+    for (n, item) in q.items.split(',').enumerate() {
+        let (id, cd) = item.split_once(':').ok_or(Code::BAD_REQUEST)?;
+        if n >= 48 || id.len() != 16 || !id.bytes().all(|c| c.is_ascii_hexdigit()) || !numeric(cd) {
+            return Err(Code::BAD_REQUEST);
+        }
+        wanted
+            .entry(id)
+            .or_default()
+            .insert(cd.parse().map_err(|_| Code::BAD_REQUEST)?);
+    }
+    let db = app.db.lock().unwrap();
+    let mut out = Vec::new();
+    for (pid, h) in &db.hangars {
+        let id = public_id(pid);
+        let Some(mut codes) = wanted.remove(id.as_str()) else {
+            continue;
+        };
+        for tank in &h.tanks {
+            let Some(cd) = tank["cd"].as_u64().filter(|cd| codes.remove(cd)) else {
+                continue;
+            };
+            let data = &tank["details"]["loadout"];
+            out.push(api::LoadoutPreview {
+                id: id.clone(),
+                cd,
+                opt_devices: preview_items(&data["optDevices"]),
+                consumables: preview_items(&data["consumables"]),
+            });
+            if codes.is_empty() {
+                break;
+            }
+        }
+        if wanted.is_empty() {
+            break;
+        }
+    }
+    Ok(Json(out))
+}
+
 /// До 12 последних синхронизаций за сутки
 #[utoipa::path(get,path="/api/history/{id}",tag="Сайт",operation_id="main_history",
 params(("id"=String,Path,description="Публичный id игрока")),
@@ -1549,6 +1626,7 @@ async fn serve(port: u16) {
         .routes(routes!(presence))
         .routes(routes!(history))
         .routes(routes!(detail))
+        .routes(routes!(loadouts))
         .layer(gzip.clone());
     let (routes, spec) = OpenApiRouter::<Shared>::new()
         .merge(public)

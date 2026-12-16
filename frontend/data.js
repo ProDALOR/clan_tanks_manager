@@ -30,10 +30,9 @@ function sample(){
       const k=(i+j*5)%models.length
       const [model,level,t]=models[k],type=[...types.keys()][t]
       const state=['ready','ready','crew','ready','repair','ready','busy','ready','locked'][(i+j*2)%9]
-      const progress=[100,100,75,100,60,100,80,100,50][(i+j*3)%9]
       const size=[5,4,3,6,5][t], crew=(state==='crew'?size-2:size)+'/'+size
-      const body=[model+'  •  '+level+' ур.  •  в ангаре',(progress===100?'Элитная':'Исследовано '+progress+'%')+'  •  опыт '+(13420+i*170+j*231),'Модули — '+(progress===100?'все исследованы':'исследованы частично'),'Оборудование — Вентиляция, Оптика','Снаряжение — Ремкомплект, Аптечка','Экипаж '+crew,'Командир 100% — Ремонт 100%, Маскировка 85%','Механик-водитель 100% — Ремонт 93%'].join('\n')
-      return {art:codes[k],name:model,level,type,cd:k+1,state,progress,elite:progress===100,body,crew}
+      const body=[model+'  •  '+level+' ур.  •  в ангаре','Оборудование — Вентиляция, Оптика','Снаряжение — Ремкомплект, Аптечка','Экипаж '+crew,'Командир 100% — Ремонт 100%, Маскировка 85%','Механик-водитель 100% — Ремонт 93%'].join('\n')
+      return {art:codes[k],name:model,level,type,cd:k+1,state,body,crew}
     })
     const kind=['special','train','comp7','fort','squad','squad'][Math.floor(i/3)]
     const room={kind:i<9?'special':kind,id:i<15?'4812':'4813'}

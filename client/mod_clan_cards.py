@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.25'
+VERSION = '0.6.26'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -342,19 +342,10 @@ def quick_text(card, model=None, age=None):
     if card.get('excluded') is True:
         warning = u'Не подходит по условиям команды'
         lines.append(font(warning, WAITING, 14))
-    stats = []
-    if len(body)>1 and body[1].startswith((u'элитная', u'не элитная')):
-        unlocked = re.search(ur'открыто (\d+/\d+)', body[1])
-        if body[1].startswith(u'элитная'):
-            stats.append(font(u'Элита', ACCENT, 15))
-        elif unlocked:
-            stats.append(u'Исследовано ' + unlocked.group(1))
     crew = re.search(ur'^Экипаж (\d+)/(\d+)', card.get('body', u''), re.M)
     if crew:
         color = READY if crew.group(1) == crew.group(2) else WAITING
-        stats.append(font(crew.group(), color, 15))
-    if stats:
-        lines.append(u'    '.join(stats))
+        lines.append(font(crew.group(), color, 15))
     if isinstance(setup, dict) and setup:
         lines.extend(setup_rows(setup))
     elif len(body) == 1 and body[0] != vehicle:
@@ -568,16 +559,6 @@ def snapshot(vehicle, selected, setup=None, encoded=None):
     if selected is None:
         status = u'в ангаре'
     lines = [u'%s  •  %s ур.  •  %s' % (clean(vehicle.userName), vehicle.level, status)]
-    progress = u'элитная' if vehicle.isElite else u'не элитная'
-    percent = 100 if vehicle.isElite else None
-    try:
-        unlocked, remaining, total = vehicle.getEliteStatusProgress()
-        progress += u'  •  открыто %d/%d' % (len(unlocked), len(total))
-        if total:
-            percent = 100 * len(unlocked) // len(total)
-    except (TypeError, AttributeError, ValueError):
-        pass
-    lines.append(u'%s  •  опыт %s' % (progress, vehicle.xp))
     for label, attr in [(u'Орудие', 'gun'), (u'Башня', 'turret'), (u'Двигатель', 'engine'),
                         (u'Ходовая', 'chassis'), (u'Радиостанция', 'radio')]:
         item = getattr(vehicle, attr, None)
@@ -599,6 +580,13 @@ def snapshot(vehicle, selected, setup=None, encoded=None):
     if selected is not None:
         card['setup'] = setup if setup is not None else compact_setup(vehicle)
     if selected is None:
+        percent = 100 if vehicle.isElite else None
+        try:
+            unlocked, _, total = vehicle.getEliteStatusProgress()
+            if total:
+                percent = 100 * len(unlocked) // len(total)
+        except (TypeError, AttributeError, ValueError):
+            pass
         crew = '%d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew))
         card.update(schema=2, name=clean(vehicle.userName), level=int(vehicle.level), elite=bool(vehicle.isElite),
                     progress=percent, state=readiness(vehicle), crew=crew,
