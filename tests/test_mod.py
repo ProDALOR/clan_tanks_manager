@@ -435,6 +435,12 @@ panel=show_child(views[0], messages)
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
 assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
 tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
+tanks[0]['art']='GB12_Test'
+tanks[2]['art']='G02_Test'
+assert ctm_roster.nation_key(tanks[0])=='GB' and ctm_roster.nation_key(tanks[2])=='G'
+ranked = [dict(tanks[0],filled=6),dict(tanks[1],filled=6),dict(tanks[3],filled=4),
+          dict(tanks[5],filled=0),tanks[7],dict(tanks[9],filled=6)]
+assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,1001,1003,1005,1007,1000]
 answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dict(label='Win',value=1,goal=5),
     dict(label='Done',done=True),dict(label='Unknown')])))
 assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
@@ -459,6 +465,13 @@ room.kind,room.rules = original_kind,original_rules
 panel.garages['2'] = (at,vehicles,restricted)
 panel.refresh()
 assert messages[-1]['choices']['ready'][1]['text']==u'Готовы · 11'
+assert any('uk.png' in choice['icon'] for choice in messages[-1]['choices']['nation'])
+panel.action('click','pick:type:0')
+panel.action('click','pick:nation:GB')
+assert panel.nation=='GB' and messages[-1]['reset'] and '1/23' in messages[-1]['title']
+assert [row['key'] for row in panel.rows if row['key']]==['v:2:1000']
+panel.action('click','reset')
+assert not panel.nation and not messages[-1]['reset']
 assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==5
 assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][2]
 assert len(messages[-1]['rows'])==13 and u'23/23' in messages[-1]['title']

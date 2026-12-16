@@ -249,6 +249,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(panel.restricted,true)
     assert.deepEqual(panel.tanks.map(t=>t.cd),[2])
     assert.equal(panel.tanks[0].details,undefined)
+    assert.equal(panel.tanks[0].filled,2)
     const other=await (await post('vehicles',{...lookup,room:{kind:'fort',id:'4'}})).json()
     assert.equal(other.tanks.length,2)
     assert.equal(other.restricted,false)

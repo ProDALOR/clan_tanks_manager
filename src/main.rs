@@ -1551,7 +1551,19 @@ async fn mod_vehicles(
         {
             continue;
         }
-        tanks.push(v.clone());
+        let loadout = &tank.details["loadout"];
+        let occupied = |key: &str| {
+            loadout[key]
+                .as_array()
+                .map(|items| items.iter().take(3).filter(|item| item.is_object()).count() as u8)
+        };
+        let filled = occupied("optDevices")
+            .zip(occupied("consumables"))
+            .map(|(equipment, supplies)| equipment + supplies);
+        tanks.push(api::RosterVehicle {
+            vehicle: v.clone(),
+            filled,
+        });
     }
     Ok(Json(Some(api::Vehicles {
         revision: garage_revision(h, rules),

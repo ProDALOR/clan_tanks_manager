@@ -14,6 +14,7 @@ class CtmRoster extends AbstractWindowView {
     private var list:Array<Sprite>;
     private var buttons:Array<Sprite>;
     private var types:Array<Sprite> = [];
+    private var flag:TextField;
     private var info:TextField;
     private var menu:Sprite;
     private var choices:Dynamic;
@@ -135,7 +136,7 @@ class CtmRoster extends AbstractWindowView {
         shade.graphics.endFill();
         shade.addEventListener(MouseEvent.CLICK,function(_){dismiss();});
         menu.addChild(shade);
-        var w=slot.name=="level"?110:172;
+        var w=slot.name=="level"?110:(slot.name=="nation"?228:172);
         var menuX=Math.min(slot.x,414-w);
         menu.graphics.beginFill(0x191811,1);
         menu.graphics.drawRect(menuX,31,w,options.length*26+4);
@@ -150,7 +151,12 @@ class CtmRoster extends AbstractWindowView {
             row.graphics.beginFill(item.selected?0x624625:0x28251e);
             row.graphics.drawRect(0,0,w,25);
             row.graphics.endFill();
-            field(row,6,1,w-9,14).text=item.text;
+            var pad=6;
+            if(slot.name=="nation"){
+                field(row,4,2,32,12).htmlText=item.icon;
+                pad=38;
+            }
+            field(row,pad,1,w-pad-3,14).text=item.text;
             row.addEventListener(MouseEvent.CLICK,clicked);
             row.addEventListener(MouseEvent.ROLL_OVER,entered);
             row.addEventListener(MouseEvent.ROLL_OUT,left);
@@ -161,7 +167,7 @@ class CtmRoster extends AbstractWindowView {
     private function clicked(e:MouseEvent):Void {
         var slot:Sprite=cast e.currentTarget;
         var key=slot.name;
-        if(choices!=null && (key=="level" || key=="ready")){
+        if(choices!=null && (key=="level" || key=="nation" || key=="ready")){
             showMenu(slot,Reflect.field(choices,key));
             return;
         }
@@ -239,18 +245,18 @@ class CtmRoster extends AbstractWindowView {
                 item.addEventListener(MouseEvent.ROLL_OVER,entered);
                 item.addEventListener(MouseEvent.ROLL_OUT,left);
                 pane.addChildAt(item,pane.getChildIndex(menu));
-                field(item,0,2,32,12);
+                field(item,-1,2,32,12);
                 types.push(item);
             }
             var item=types[i];
             var option=options[i];
-            item.x=start+i*34;
+            item.x=start+i*30;
             item.name=option.key;
             item.mouseEnabled=item.buttonMode=option.available;
             item.alpha=option.available ? 1 : 0.32;
             item.graphics.clear();
             item.graphics.beginFill(option.selected ? 0x805326 : 0x35352e);
-            item.graphics.drawRect(0,0,31,25);
+            item.graphics.drawRect(0,0,28,25);
             item.graphics.endFill();
             var icon:TextField=cast item.getChildAt(0);
             if(icon.htmlText!=option.icon) icon.htmlText=option.icon;
@@ -331,13 +337,27 @@ class CtmRoster extends AbstractWindowView {
             var level=buttons[0];
             level.mouseEnabled=level.mouseChildren=level.buttonMode=multi;
             level.getChildAt(1).visible=multi;
-            buttons[1].visible=false;
+            var nations:Array<Dynamic>=choices.nation;
+            var selector=buttons[1];
+            selector.name="nation";
+            selector.x=69;
+            selector.visible=nations!=null && nations.length>1;
+            if(flag==null){
+                selector.getChildAt(0).width=44;
+                selector.getChildAt(1).x=-49;
+                flag=field(selector,1,2,32,12);
+            }
+            if(selector.visible){
+                for(option in nations) if(option.selected) flag.htmlText=option.icon;
+                selector.mouseChildren=selector.mouseEnabled=selector.buttonMode=nations.length>2;
+                selector.getChildAt(1).visible=nations.length>2;
+                flag.x=nations.length>2 ? 1 : 7;
+            }
             buttons[3].visible=data.reset;
-            var start=85;
-            buttons[0].scaleX=0.78;
-            classes(choices.type,start);
-            buttons[2].x=start+172;
-            buttons[2].scaleX=data.reset ? 0.81 : 1;
+            level.scaleX=0.62;
+            classes(choices.type,116);
+            buttons[2].x=266;
+            buttons[2].scaleX=data.reset ? 0.73 : 1;
             if(data.reset){
                 buttons[3].x=352;
                 buttons[3].scaleX=0.70;

@@ -154,9 +154,17 @@ pub struct Tank {
     pub details: V,
 }
 #[derive(Serialize, ToSchema)]
+pub struct RosterVehicle {
+    #[serde(flatten)]
+    pub vehicle: Vehicle,
+    /// Число занятых слотов оборудования и снаряжения (0–6). Пропущено при неполных данных.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filled: Option<u8>,
+}
+#[derive(Serialize, ToSchema)]
 pub struct Vehicles {
     pub revision: String,
-    pub tanks: Vec<Vehicle>,
+    pub tanks: Vec<RosterVehicle>,
     pub age: u64,
     pub restricted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -9,6 +9,20 @@ import traceback
 ALIAS = 'ctmRoster'
 MODES = dict(train=u'Тренировка', special=u'Спецбой', fort=u'Укреп', comp7=u'Натиск', squad=u'Взвод')
 TYPES = [('heavyTank', u'ТТ'), ('mediumTank', u'СТ'), ('lightTank', u'ЛТ'), ('AT-SPG', u'ПТ'), ('SPG', u'САУ')]
+NATIONS = {
+    'A': ('usa',u'США'), 'R': ('ussr',u'СССР'), 'G': ('germany',u'Германия'),
+    'GB': ('uk',u'Великобритания'), 'F': ('france',u'Франция'), 'Ch': ('china',u'Китай'),
+    'J': ('japan',u'Япония'), 'S': ('sweden',u'Швеция'), 'Cz': ('czech',u'Чехословакия'),
+    'It': ('italy',u'Италия'), 'Pl': ('poland',u'Польша'), 'Un': ('intunion',u'Международный союз'),
+    'other': ('all',u'Прочие'), '': ('all',u'Все нации')
+}
+
+
+def nation_key(tank):
+    prefix = re.match(r'^([A-Za-z]+)(?=\d)', tank.get('art') or '')
+    return prefix.group(1) if prefix and prefix.group(1) in NATIONS else 'other'
+
+
 STATES = dict(ready=u'Готов', crew=u'Экипаж', repair=u'Ремонт', busy=u'В бою', locked=u'Недоступен',unknown=u'Нет данных')
 RED = '#FF7565'
 FILTERS = {'':u'Все', 'ready':u'Готовы', 'issues':u'Проблемы'}
@@ -17,6 +31,15 @@ PAGE = 15
 _registered = False
 _pending = {}
 _serial = 0
+
+
+def vehicle_order(tank):
+    # Sort once, before pagination. Asynchronous icon batches never reorder rows.
+    filled = tank.get('filled')
+    if not isinstance(filled,(int,long)) or not 0<=filled<=6:
+        filled = -1
+    return (tank.get('state')!='ready', -filled, -tank['level'],
+            (tank.get('name') or u'').lower(), tank['cd'])
 
 
 def app():
@@ -98,6 +121,7 @@ class Panel(object):
         self.last_click = False
         self.offset = self.level = 0
         self.kinds = set()
+        self.nation = ''
         self.previous = 0
         self.page_size = PAGE
         self.revision = None
@@ -317,7 +341,9 @@ class Panel(object):
                 return
             tanks = [t for t in tanks if isinstance(t,dict) and isinstance(t.get('cd'),(int,long))
                      and isinstance(t.get('level'),(int,long)) and 0<t['level']<len(mod.LEVELS)]
-            tanks.sort(key=lambda t:(t.get('state')!='ready', -t['level'], mod.clean(t.get('name',''))))
+            for tank in tanks:
+                tank['nation'] = nation_key(tank)
+            tanks.sort(key=vehicle_order)
             progress = data.get('progress') or {}
             self.progress[player] = progress if isinstance(progress,dict) else {}
             if self.parent and player==pid:
@@ -485,6 +511,8 @@ class Panel(object):
                 self.level = int(option)
             elif field=='type':
                 self.kinds.symmetric_difference_update([int(option)])
+            elif field=='nation':
+                self.nation = option
             elif field=='ready':
                 self.status = option
         elif key.startswith('p:') and not self.parent and key[2:] in self.room.names:
@@ -492,6 +520,7 @@ class Panel(object):
         elif key == 'reset' and self.parent:
             self.level = 0
             self.kinds.clear()
+            self.nation = ''
             self.status = ''
             self.offset = 0
         elif key in ('prev','next','up','down'):
@@ -525,6 +554,18 @@ class Panel(object):
         if self.kinds:
             names = set(TYPES[i][0] for i in self.kinds)
             tanks = [t for t in tanks if t.get('type') in names]
+        nations = Counter(t.get('nation','other') for t in tanks)
+        if nations and self.nation not in nations:
+            self.nation = ''
+        menu = []
+        for key in ['']+sorted(nations,key=lambda k:NATIONS[k][1]):
+            flag,label = NATIONS[key]
+            item = option('nation',key,label,nations[key] if key else len(tanks),key==self.nation)
+            item['icon'] = m.game_image('icons/filters/nations',flag,26,16)
+            menu.append(item)
+        self.filters['nation'] = menu
+        if self.nation:
+            tanks = [t for t in tanks if t.get('nation','other')==self.nation]
         ready = sum(t.get('state')=='ready' for t in tanks)
         self.filters['ready'] = [option('ready',key,FILTERS[key],n,self.status==key)
             for key,n in (('',len(tanks)),('ready',ready),('issues',len(tanks)-ready))]
@@ -809,4 +850,4 @@ class Panel(object):
         self.view.flashObject.as_setPanel(dict(title=title,slot=self.slot,labels=labels,rows=rows,
             info=info,choices=self.filters,group=self.group,occupied=occupied,
             enabled=[True]+[i in groups.values() for i in (1,2,3)],
-            reset=bool(self.level or self.kinds or self.status)))
+            reset=bool(self.level or self.kinds or self.nation or self.status)))
