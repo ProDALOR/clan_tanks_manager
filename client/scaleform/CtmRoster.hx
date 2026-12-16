@@ -6,7 +6,7 @@ import flash.text.TextFormat;
 
 
 // The game supplies the window, font library, buttons and img:// resolver.
-// Only ten row clips are alive regardless of the size of the garage.
+// Only fifteen row clips are alive regardless of the size of the garage.
 @:keep
 class CtmRoster extends AbstractWindowView {
     public var ctmAction:haxe.Constraints.Function;
@@ -18,6 +18,7 @@ class CtmRoster extends AbstractWindowView {
     private var choices:Dynamic;
     private var detail:TextField;
     private var back:Sprite;
+    private var sizePattern = ~/width="([0-9]+)" height="([0-9]+)"/;
     private var placed:Bool = false;
 
     public function new() {
@@ -34,16 +35,13 @@ class CtmRoster extends AbstractWindowView {
         button(108,5,93,"type");
         button(206,5,114,"ready");
         button(325,5,89,"reset");
-        for (i in 0...10) {
+        for (i in 0...15) {
             var row = new Sprite();
             row.x = 6;
-            row.y = 37 + i*32;
+            row.y = 38 + i*21;
             row.mouseChildren = false;
             row.buttonMode = true;
             pane.addChild(row);
-            field(row,3,4,177,14);
-            field(row,181,4,151,14);
-            field(row,332,5,74,13);
             row.addEventListener(MouseEvent.CLICK, clicked);
             row.addEventListener(MouseEvent.ROLL_OVER, entered);
             row.addEventListener(MouseEvent.ROLL_OUT, left);
@@ -164,16 +162,49 @@ class CtmRoster extends AbstractWindowView {
         }
         if(key!="") send("click",key);
     }
+    private function isTank(key:String):Bool {
+        return key.indexOf("v:")==0 || key.indexOf("kit:")==0;
+    }
+
+    // Keep images out of the text baseline. Reuse the fields when scrolling.
+    private function layout(clip:Sprite,r:Dynamic):Void {
+        var x=0;
+        var count:Int=r.cells.length;
+        for (i in 0...count) {
+            var f:TextField=i<clip.numChildren ? cast clip.getChildAt(i) : field(clip,0,0,32,14);
+            var width:Int=r.widths[i];
+            var html:String=r.cells[i];
+            var image=html.indexOf("<img")==0;
+            f.visible=html!="";
+            f.width=width;
+            f.height=22;
+            f.htmlText=html;
+            // Each image has a dedicated field, including the 2px Flash gutter.
+            var w:Float=f.textWidth;
+            var h:Float=f.textHeight;
+            if(image) {
+                if(sizePattern.match(html)){
+                    w=Std.parseInt(sizePattern.matched(1));
+                    h=Std.parseInt(sizePattern.matched(2));
+                }
+            }
+            f.x=x+Math.max(0,Math.round((width-w-4)/2));
+            f.y=Math.max(0,Math.round((20-h-4)/2));
+            x+=width;
+        }
+        for(i in count...clip.numChildren) clip.getChildAt(i).visible=false;
+    }
+
     private function entered(e:MouseEvent):Void {
         var row:Sprite=cast e.currentTarget;
         if(row.name=="") return;
         row.transform.colorTransform=new flash.geom.ColorTransform(1,1,1,1,25,20,10);
-
+        if(isTank(row.name)) send("enter",row.name);
     }
     private function left(e:MouseEvent):Void {
         var row:Sprite=cast e.currentTarget;
         row.transform.colorTransform=new flash.geom.ColorTransform();
-
+        if(isTank(row.name)) send("leave",row.name);
     }
     private function wheel(e:MouseEvent):Void {
         e.stopPropagation();
@@ -215,12 +246,9 @@ class CtmRoster extends AbstractWindowView {
             clip.buttonMode=r.key!="";
             clip.graphics.clear();
             clip.graphics.beginFill(r.color,0.82);
-            clip.graphics.drawRect(0,0,408,31);
+            clip.graphics.drawRect(0,0,408,20);
             clip.graphics.endFill();
-            for(j in 0...3) {
-                var cell:TextField=cast clip.getChildAt(j);
-                cell.htmlText=r.cells[j];
-            }
+            layout(clip,r);
         }
     }
 }

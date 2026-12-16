@@ -3,8 +3,8 @@ import os
 from zipfile import ZipFile, ZIP_DEFLATED
 
 os.chdir(Path(__file__).resolve().parent.parent)
-version = '0.6.30'
-mod = 'clan.cards_0.6.30.mtmod'
+version = '0.6.31'
+mod = 'clan.cards_0.6.31.mtmod'
 archive = Path('dist') / ('ClanTanksManager-' + version + '.zip')
 with ZipFile(Path('dist') / mod) as z:
     assert z.testzip() is None

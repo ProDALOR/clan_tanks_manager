@@ -402,13 +402,14 @@ assert messages[-1]['choices']['ready'][1]['text']==u'Готов'
 panel.action('click','tasks')
 assert '1 / 5' in messages[-1]['detail']
 panel.action('click','back')
-assert len(messages[-1]['rows'])==10 and '23' in messages[-1]['info']
+assert len(messages[-1]['rows'])==15 and '23' in messages[-1]['info']
 panel.action('click','pick:ready:ready')
 assert '11 ' in messages[-1]['info']
+assert len(messages[-1]['rows'])==15
+panel.action('click','reset')
 panel.action('click','next')
 assert panel.offset>0
 panel.action('click','prev')
-panel.action('click','reset')
 panel.action('click','pick:level:10')
 assert panel.level==10
 panel.action('click','pick:type:1')
@@ -417,14 +418,36 @@ panel.action('click','p:2')
 panel.action('click','p:2')
 assert len(requests)==1
 panel.action('click','v:2:1005')
-assert u'Загрузка' in messages[-1]['detail']
-answer(-1,cd=1005,age=0,body='Demo\ninfo',snapshot=True,setup=card['setup'])
-assert u'Снимок ангара' in messages[-1]['detail']
-panel.action('click','back')
+def expanded():
+    rows = messages[-1]['rows']
+    assert all(sum(r['widths'])==408 and len(r['widths'])==len(r['cells']) for r in rows)
+    keys = [r['key'] for r in rows]
+    return rows[keys.index('v:2:1005')+1]
+assert u'Загрузка' in expanded()['cells'][0]
+answer(-1,cd=1005,age=0,body=u'Demo\nЭкипаж 4/5',snapshot=True,setup=card['setup'])
+assert expanded()['key']=='kit:2:1005' and '4/5' in expanded()['cells'][-1]
 assert not messages[-1]['detail'] and panel.level==10
+tips=[]
+previous_app=ctm_roster.app
+ctm_roster.app=lambda:Obj(getToolTipMgr=lambda:Obj(onCreateComplexTooltip=lambda text,_:tips.append(text),hide=lambda:tips.append(None)))
+panel.action('enter','kit:2:1005')
+panel.show_tip()
+assert u'Снимок ангара' in tips[-1].decode('utf8')
+panel.action('leave','kit:2:1005')
+assert tips[-1] is None
+ctm_roster.app=previous_app
+panel.action('click','v:2:1005')
+assert not any(r['key'].startswith('kit:') for r in messages[-1]['rows'])
 assert ('2',1005) in room.snapshots and not room.cards and room.names['2'][1]==701
+bottom=messages[-1]['rows'][-1]['key']
+assert bottom.startswith('v:')
+panel.action('click',bottom)
+assert messages[-1]['rows'][-2]['key']==bottom
+assert messages[-1]['rows'][-1]['key']=='kit:'+bottom[2:]
+panel.action('click','pick:ready:repair')
+assert not panel.detail and not any(r['key'].startswith('kit:') for r in messages[-1]['rows'])
 panel.action('click','p:1')
-assert len(requests)==3
+assert len(requests)==4
 panel.close()
 answer(-1,tanks=tanks)
 assert not panel.garages and closed==[True]
