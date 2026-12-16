@@ -18,7 +18,7 @@ class CtmRoster extends AbstractWindowView {
     private var choices:Dynamic;
     private var detail:TextField;
     private var back:Sprite;
-    private var sizePattern = ~/width="([0-9]+)" height="([0-9]+)"/;
+    private var sizePattern = ~/width="([0-9]{1,3})" height="([0-9]{1,3})"/;
     private var placed:Bool = false;
 
     public function new() {
@@ -166,6 +166,14 @@ class CtmRoster extends AbstractWindowView {
         return key.indexOf("v:")==0 || key.indexOf("kit:")==0;
     }
 
+    // Scaleform lacks the global isNaN used by Haxe's Std.parseInt.
+    // sizePattern only passes one to three decimal digits.
+    private static function pixels(digits:String):Int {
+        var value=0;
+        for (i in 0...digits.length) value=value*10+digits.charCodeAt(i)-48;
+        return value;
+    }
+
     // Keep images out of the text baseline. Reuse the fields when scrolling.
     private function layout(clip:Sprite,r:Dynamic):Void {
         var x=0;
@@ -184,8 +192,8 @@ class CtmRoster extends AbstractWindowView {
             var h:Float=f.textHeight;
             if(image) {
                 if(sizePattern.match(html)){
-                    w=Std.parseInt(sizePattern.matched(1));
-                    h=Std.parseInt(sizePattern.matched(2));
+                    w=pixels(sizePattern.matched(1));
+                    h=pixels(sizePattern.matched(2));
                 }
             }
             f.x=x+Math.max(0,Math.round((width-w-4)/2));

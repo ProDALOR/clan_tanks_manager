@@ -382,6 +382,19 @@ room.room={'kind':'special','id':'52'}
 room.names={'1':('Player',700,True),'2':('Player_2',701,False)}
 room.roles={'1':dict(commander=True,group='main'),'2':dict(group='reserve')}
 room.rules=dict(levels=[10],slot=[],blocked=[])
+# Sorties must render the commander's icon before any network response.
+fort=mod.Room(view,'fort')
+fort.room={'kind':'fort','id':'53'}
+fort.names,fort.roles,fort.rules=room.names,room.roles,room.rules
+mod._active=fort
+fort.panel=ctm_roster.Panel(mod,fort)
+frames=[]
+fort.panel.view=Obj(flashObject=Obj(as_setPanel=frames.append))
+fort.panel.refresh()
+assert u'Укреп' in frames[0]['title']
+assert 'width="14" height="14"' in frames[0]['rows'][0]['cells'][0]
+assert [r['key'] for r in frames[0]['rows']]==['p:1','','p:2']
+mod._active=room
 room.panel=panel=ctm_roster.Panel(mod,room)
 messages=[]
 closed=[]

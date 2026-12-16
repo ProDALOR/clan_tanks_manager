@@ -19,6 +19,7 @@ with ZipFile(mod) as package:
     assert package.read('res/scripts/client/gui/mods/ctm_roster.pyc')[:4] == bytes.fromhex('03f30d0a')
     movie = zlib.decompress(package.read('res/gui/flash/ctmRoster.swf')[8:])
     assert all(v in movie for v in (b'CtmRoster', b'as_setPanel', b'main', b'ctmAction'))
+    assert b'parseInt' not in movie, 'Std.parseInt calls global isNaN, unavailable in Scaleform'
     for label in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'optDevices',
                   'shells', 'consumables', 'battleBoosters', 'commander', 'gunner', 'loader',
                   'driver', 'radioman'):

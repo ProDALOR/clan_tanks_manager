@@ -42,7 +42,8 @@ def register():
                 return
             self.owner.view = self
             self.owner.refresh()
-            print '[Clan Tanks Manager] Scaleform roster opened'
+            if self.owner and self.owner.view is self:
+                print '[Clan Tanks Manager] Scaleform roster opened', self.owner.room.kind, 'rows', len(self.owner.rows)
 
         def ctmAction(self, action, key):
             try:
