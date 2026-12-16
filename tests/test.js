@@ -45,6 +45,15 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     if(field==='$ref')assert.ok(spec.components.schemas[value.split('/').pop()],value)
     return value
   }).includes(key))
+  const schemas=spec.components.schemas
+  assert.ok(schemas.Upload.required.includes('tanks'))
+  assert.ok(schemas.Change.required.includes('card'))
+  assert.ok(JSON.stringify(schemas.MemberReport).includes('"player"'))
+  assert.ok(!schemas.Member.properties.player)
+  assert.equal(schemas.SyncResult.additionalProperties.$ref,'#/components/schemas/PlayerCard')
+  for(const [path,model] of Object.entries({'/v1/player':'PlayerCard','/v1/tank':'PlayerCard','/v1/vehicles':'Vehicles','/v1/sync':'SyncResult'})){
+    assert.ok(JSON.stringify(spec.paths[path].post.responses['200']).includes('#/components/schemas/'+model))
+  }
   const redirect=await fetch(base+'/swagger-ui',{redirect:'manual'})
   assert.equal(redirect.headers.get('location'),'swagger-ui/')
   assert.equal((await fetch(base+'/swagger-ui/')).status,200)
@@ -73,6 +82,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal((await post('progress',{...progressReport,clan:'TWO'})).status,409)
   assert.equal((await post('progress',{...progressReport,event:{...event,tasks:[{...task,goal:0}]}})).status,400)
   assert.equal((await post('progress',progressReport)).status,200)
+  assert.equal((await post('hangars',{player:'31'})).status,400)
+  assert.equal((await post('sync',{player:'31',room:'hangar'})).status,400)
   const rosterOnly=await get('/api/hangars?clan=ONE&roster=1')
   assert.equal(rosterOnly.players.length,2)
   assert.ok(rosterOnly.players.every(p=>!p.tanks.length))
@@ -83,6 +94,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(previews[1].consumables[0].name,'Ремкомплект')
   assert.equal((await fetch(base+'/api/loadouts?items=bad')).status,400)
   assert.equal((await fetch(base+'/api/loadouts?items='+Array(49).fill(id1+':1').join(','))).status,400)
+  const progressFor=async player=>(await (await post('vehicles',{player,room:{kind:'fort',id:'8'}})).json()).progress
+  assert.equal((await progressFor('31')).score.locked,true)
+  assert.equal(await progressFor('32'),undefined)
   const first=await get('/api/progress?clan=ONE')
   assert.equal(Object.keys(first.scores).length,1)
   assert.equal(Object.values(first.scores)[0].tasks[0].value,0)
@@ -147,7 +161,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const docs=await browser.newPage()
     await docs.route('**/ctm/**',r=>r.continue({url:r.request().url().replace('/ctm/','/')}))
     await docs.goto(base+'/ctm/swagger-ui/')
-    await docs.locator('[id$="main_clans"] .opblock-summary').click({timeout:4000})
+    await docs.locator('[id$="list_clans"] .opblock-summary').click({timeout:4000})
     await docs.locator('.try-out__btn').click()
     const result=docs.waitForRequest(base+'/ctm/api/clans',{timeout:4000})
     await docs.locator('button.execute').click()

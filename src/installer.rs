@@ -88,9 +88,13 @@ pub async fn info(State(app): State<Shared>) -> impl IntoResponse {
     let i = &app.installer;
     (
         [("cache-control", "no-store")],
-        Json(
-            json!({"version":VERSION,"game":GAME,"site":i.site,"available":i.file.is_some(),"sync":i.signing.is_some()}),
-        ),
+        Json(api::ModInfo {
+            version: VERSION.into(),
+            game: GAME.into(),
+            site: i.site.clone(),
+            available: i.file.is_some(),
+            sync: i.signing.is_some(),
+        }),
     )
 }
 /// Скачать файл мода
@@ -125,9 +129,12 @@ pub async fn config(State(app): State<Shared>) -> Result<impl IntoResponse, Code
             ("cache-control", "private, no-store"),
             ("x-content-type-options", "nosniff"),
         ],
-        Json(json!({
-            "url":format!("{}/v1/sync",installer.site),"key":key,"enabled":true,"publishHangar":true
-        })),
+        Json(api::ModConfig {
+            url: format!("{}/v1/sync", installer.site),
+            key,
+            enabled: true,
+            publish_hangar: true,
+        }),
     ))
 }
 

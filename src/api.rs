@@ -118,134 +118,237 @@ pub struct ProgressQuery {
     pub since: Option<String>,
 }
 
-#[allow(dead_code)]
-mod models {
-    use super::*;
-    use std::collections::BTreeMap;
-    #[derive(ToSchema)]
-    pub struct Clan {
-        tag: String,
-        count: u64,
-    }
-    #[derive(ToSchema)]
-    pub struct Tank {
-        cd: u64,
-        name: String,
-        level: u8,
-        elite: bool,
-        progress: Option<u8>,
-        r#type: String,
-        body: String,
-        crew: String,
-        state: String,
-        art: Option<String>,
-        details: Option<V>,
-    }
-    #[derive(ToSchema)]
-    pub struct Player {
-        id: String,
-        name: String,
-        clan: String,
-        at: u64,
-        tanks: Vec<V>,
-        rooms: Vec<RoomKey>,
-        timing: Option<V>,
-        version: Option<String>,
-    }
-    #[derive(ToSchema)]
-    pub struct Players {
-        players: Vec<Player>,
-        meta: BTreeMap<String, V>,
-        ids: Vec<String>,
-        revision: u64,
-        now: u64,
-    }
-    #[derive(ToSchema)]
-    pub struct History {
-        at: u64,
-        count: u64,
-        skipped: u64,
-    }
-    #[derive(ToSchema)]
-    pub struct Room {
-        kind: String,
-        id: String,
-        members: Vec<String>,
-        roster: BTreeMap<String, V>,
-    }
-    #[derive(ToSchema)]
-    pub struct Presence {
-        revision: u64,
-        rooms: Vec<Room>,
-        players: BTreeMap<String, V>,
-        ids: Vec<String>,
-        now: u64,
-    }
-    #[derive(ToSchema)]
-    pub struct EventInfo {
-        id: String,
-        title: String,
-        season: String,
-        dates: String,
-        revision: String,
-    }
-    #[derive(ToSchema)]
-    pub struct Score {
-        name: String,
-        at: u64,
-        locked: bool,
-        tasks: Vec<progress::Task>,
-        level: Option<progress::Level>,
-    }
-    #[derive(ToSchema)]
-    pub struct Events {
-        events: Vec<EventInfo>,
-        event: Option<EventInfo>,
-        scores: Option<BTreeMap<String, Score>>,
-        unchanged: Option<bool>,
-    }
-    #[derive(ToSchema)]
-    pub struct ModInfo {
-        version: String,
-        game: String,
-        site: String,
-        available: bool,
-        sync: bool,
-    }
-    #[derive(ToSchema)]
-    pub struct ModConfig {
-        url: String,
-        #[schema(format=Password)]
-        key: String,
-        enabled: bool,
-        #[schema(rename = "publishHangar")]
-        publish_hangar: bool,
-    }
-    #[derive(ToSchema)]
-    pub struct Saved {
-        ok: bool,
-    }
-    #[derive(ToSchema)]
-    pub struct Uploaded {
-        count: Option<u64>,
-        base: Option<u64>,
-    }
-    #[derive(ToSchema)]
-    pub struct Card {
-        cd: u64,
-        body: String,
-        ready: Option<bool>,
-        setup: Option<V>,
-        roster: Option<Vec<V>>,
-        unselected: Option<bool>,
-        candidate: Option<u64>,
-        excluded: Option<bool>,
-        #[schema(rename = "checkHangar")]
-        check_hangar: Option<bool>,
-        rules: Option<V>,
-    }
+#[derive(Serialize, ToSchema)]
+pub struct Clan {
+    pub tag: String,
+    pub count: u64,
 }
-pub use models::*;
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct Vehicle {
+    pub cd: u64,
+    pub name: String,
+    pub level: u8,
+    pub r#type: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub art: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct Summary {
+    #[serde(flatten)]
+    pub vehicle: Vehicle,
+    pub elite: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    pub crew: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<V>,
+}
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct Tank {
+    #[serde(flatten)]
+    pub summary: Summary,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "V::is_null")]
+    pub details: V,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Vehicles {
+    pub tanks: Vec<Vehicle>,
+    pub age: u64,
+    pub restricted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<EventStatus>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum TankList {
+    Brief(Vec<Summary>),
+    Full(Vec<Tank>),
+}
+#[derive(Serialize, ToSchema)]
+pub struct Selection {
+    #[serde(flatten)]
+    pub room: RoomKey,
+    pub cd: u64,
+}
+#[derive(Default, Serialize, Deserialize, ToSchema, Clone)]
+pub struct Timing {
+    pub start: Option<u64>,
+    pub finish: Option<u64>,
+    pub skipped: Option<u64>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Meta {
+    pub at: u64,
+    pub timing: Timing,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Player {
+    pub id: String,
+    pub name: String,
+    pub clan: String,
+    pub at: u64,
+    pub tanks: TankList,
+    pub rooms: Vec<Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Players {
+    pub players: Vec<Player>,
+    pub meta: Map<String, Meta>,
+    pub ids: Vec<String>,
+    pub revision: u64,
+    pub now: u64,
+}
+#[derive(Serialize, ToSchema)]
+pub struct History {
+    pub at: u64,
+    pub count: u64,
+    pub skipped: u64,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Room {
+    pub kind: String,
+    pub id: String,
+    pub members: Vec<String>,
+    pub roster: Map<String, Member>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Presence {
+    pub revision: u64,
+    pub rooms: Vec<Room>,
+    pub players: Map<String, Status>,
+    pub ids: Vec<String>,
+    pub now: u64,
+}
+#[derive(Serialize, Clone, ToSchema)]
+pub struct EventInfo {
+    pub id: String,
+    pub title: String,
+    pub season: String,
+    pub dates: String,
+    pub revision: String,
+}
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Score {
+    pub name: String,
+    #[serde(default)]
+    pub at: u64,
+    pub locked: bool,
+    pub tasks: Vec<progress::Task>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<progress::Level>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct EventStatus {
+    pub title: String,
+    pub score: Score,
+}
+#[derive(Serialize, Default, ToSchema)]
+pub struct Events {
+    pub events: Vec<EventInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scores: Option<Map<String, Score>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<bool>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct ModInfo {
+    pub version: String,
+    pub game: String,
+    pub site: String,
+    pub available: bool,
+    pub sync: bool,
+}
+#[derive(Serialize, ToSchema)]
+pub struct ModConfig {
+    pub url: String,
+    #[schema(format=Password)]
+    pub key: String,
+    pub enabled: bool,
+    #[serde(rename = "publishHangar")]
+    pub publish_hangar: bool,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Saved {
+    pub ok: bool,
+}
+#[derive(Serialize, Default, ToSchema)]
+pub struct Uploaded {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<u64>,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub cd: u64,
+    pub body: String,
+    pub ready: Option<bool>,
+    #[serde(default)]
+    pub setup: Option<Map<String, Vec<Slot>>>,
+    pub roster: Option<Vec<MemberReport>>,
+    pub unselected: Option<bool>,
+    pub candidate: Option<u64>,
+    pub excluded: Option<bool>,
+    pub check_hangar: Option<bool>,
+    pub rules: Option<RoomRules>,
+}
+
+// A missing field must never be treated as an explicit null (delete or leave).
+pub fn required_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
+}
+
+#[derive(Serialize, ToSchema, Default)]
+pub struct PlayerCard {
+    pub cd: u64,
+    pub body: String,
+    pub age: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Map<String, Vec<Slot>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<bool>,
+}
+#[derive(Serialize, ToSchema, Default)]
+pub struct SyncResult {
+    #[serde(rename = "_needHangar", skip_serializing_if = "Option::is_none")]
+    pub need_hangar: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    /// Карточки по номерам аккаунтов
+    #[serde(flatten)]
+    pub cards: Map<String, PlayerCard>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Status {
+    pub at: u64,
+    pub cd: u64,
+    pub room: Option<RoomKey>,
+    pub ready: Option<bool>,
+    pub setup: Option<Map<String, Vec<Slot>>>,
+    pub rules: Option<RoomRules>,
+    pub excluded: bool,
+    pub unselected: bool,
+    pub candidate: Option<u64>,
+    pub indirect: bool,
+}
 
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in=Query)]
@@ -268,4 +371,15 @@ pub struct LoadoutPreview {
     pub cd: u64,
     pub opt_devices: Option<Vec<PreviewItem>>,
     pub consumables: Option<Vec<PreviewItem>>,
+}
+
+pub type Setup = Map<String, Vec<Slot>>;
+#[derive(Serialize, Deserialize, ToSchema, PartialEq, Clone)]
+pub struct Slot {
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    pub count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }

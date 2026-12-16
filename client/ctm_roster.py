@@ -7,7 +7,9 @@ import traceback
 ALIAS = 'ctmRoster'
 MODES = dict(train=u'Тренировка', special=u'Спецбой', fort=u'Укреп', comp7=u'Натиск', squad=u'Взвод')
 TYPES = [('heavyTank', u'ТТ'), ('mediumTank', u'СТ'), ('lightTank', u'ЛТ'), ('AT-SPG', u'ПТ'), ('SPG', u'САУ')]
-STATES = dict(ready=u'Исправен', crew=u'Экипаж', repair=u'Ремонт', busy=u'В бою', locked=u'Недоступен')
+STATES = dict(ready=u'Готов', crew=u'Экипаж', repair=u'Ремонт', busy=u'В бою', locked=u'Недоступен',unknown=u'Нет данных')
+RED = '#FF7565'
+OPTIONS = ('', 'ready', 'crew', 'repair', 'busy', 'locked', 'unknown')
 PAGE = 10
 _registered = False
 _pending = None
@@ -76,13 +78,15 @@ def unregister():
 class Panel(object):
     def __init__(self, mod, room):
         self.mod, self.room, self.key = mod, room, room.room
-        self.view = self.expanded = self.last = self.hover = self.manager = None
+        self.view = self.expanded = self.last = self.detail = None
         self.touched = False
-        self.tip = self.timer = None
         self.offset = self.level = self.kind = 0
-        self.ready = self.drawing = False
+        self.status = ''
+        self.progress = {}
         self.garages, self.errors, self.loading = {}, {}, {}
-        self.levels, self.rows = [], []
+        self.detail_model = self.detail_card = None
+        self.rows = []
+        self.levels = [0]
         self.web = False
 
     def active(self):
@@ -118,7 +122,9 @@ class Panel(object):
                 traceback.print_exc()
 
     def detach(self):
-        self.hide()
+        self.detail = None
+        self.detail_model = self.detail_card = None
+        self.progress.clear()
         self.view = self.last = self.expanded = None
         self.loading.clear()
         self.garages.clear()
@@ -149,6 +155,8 @@ class Panel(object):
             tanks = [t for t in tanks if isinstance(t,dict) and isinstance(t.get('cd'),(int,long))
                      and isinstance(t.get('level'),(int,long)) and 0<t['level']<len(mod.LEVELS)]
             tanks.sort(key=lambda t:(t.get('state')!='ready', -t['level'], mod.clean(t.get('name',''))))
+            progress = data.get('progress') or {}
+            self.progress[player] = progress if isinstance(progress,dict) else {}
             self.garages[player] = (time.time(), tanks, data.get('restricted',False))
 
         def receive(response, web=False):
@@ -190,112 +198,104 @@ class Panel(object):
             self.errors[pid] = u'Список техники недоступен'
 
     def action(self, action, key):
-        if action == 'leave':
-            if self.hover == key:
-                self.hide()
-            return
-        if action == 'enter':
-            self.hide()
-            if key:
-                import BigWorld
-                self.hover = key
-                self.timer = BigWorld.callback(.16, self.show_tip)
-            return
         if action != 'click':
             return
-        self.hide()
-        if key.startswith('p:') and key[2:] in self.room.names:
+        if key == 'back':
+            self.detail = self.detail_card = self.detail_model = None
+        elif key.startswith('v:'):
+            if not any(row['key']==key for row in self.rows):
+                return
+            _,pid,code = key.split(':')
+            self.detail = int(code)
+            self.detail_card = None
+            self.detail_model = next(t for t in self.garages[pid][1] if t['cd']==self.detail)
+            self.room.lookup_card(pid,self.detail)
+        elif key == 'tasks' and self.expanded in self.progress:
+            self.detail = 'tasks'
+        elif key.startswith('pick:'):
+            _,field,option = key.split(':')
+            if field=='level' and int(option) in self.levels:
+                self.level = int(option)
+            elif field=='type' and 0<=int(option)<=len(TYPES):
+                self.kind = int(option)
+            elif field=='ready' and option in OPTIONS:
+                self.status = option
+            else:
+                return
+        elif key.startswith('p:') and key[2:] in self.room.names:
+            self.detail = None
             pid = key[2:]
             self.expanded = None if pid==self.expanded else pid
             if self.expanded:
                 self.fetch(pid)
-        elif key == 'level' and self.levels:
-            self.level = self.levels[(self.levels.index(self.level)+1)%len(self.levels)]
-        elif key == 'type':
-            self.kind = (self.kind+1)%(len(TYPES)+1)
-        elif key == 'ready':
-            self.ready = not self.ready
         elif key == 'reset':
-            if self.expanded and not (self.level or self.kind or self.ready):
+            if self.expanded and not (self.level or self.kind or self.status):
                 self.expanded = None
             self.level = self.kind = 0
-            self.ready = False
+            self.status = ''
             self.offset = 0
         elif key in ('prev','next','up','down'):
             self.offset += dict(prev=-PAGE,next=PAGE,up=-3,down=3)[key]
         else:
             return
         self.last = None
-        self.render(key not in ('prev','next','up','down'))
+        self.refresh(key.startswith(('p:','pick:')))
 
-    def hide(self):
-        import BigWorld
-        if self.timer is not None:
-            BigWorld.cancelCallback(self.timer)
-        manager = self.manager
-        self.manager = self.tip = self.timer = self.hover = None
-        if manager:
-            try:
-                manager.hide()
-            except Exception:
-                pass
+    def choices(self):
+        m = self.mod
+        def options(field, values, active):
+            return [dict(key='pick:%s:%s'%(field,k),text=text,selected=k==active) for k,text in values]
+        return dict(level=options('level',[(i,m.LEVELS[i] or u'Все уровни') for i in self.levels],self.level),
+                    type=options('type',[(0,u'Все классы')]+[(i+1,m.CLASSES[t]) for i,(t,_) in enumerate(TYPES)],self.kind),
+                    ready=options('ready',[(k,STATES.get(k,u'Все машины')) for k in OPTIONS],self.status))
 
-    def show_tip(self):
-        self.timer = None
-        if not self.hover or not self.active() or not self.view:
-            return
-        mod, room = self.mod, self.room
-        try:
-            parts = self.hover.split(':')
-            pid = parts[1]
-            if pid not in room.names:
-                self.hide()
-                return
-            if parts[0]=='p':
-                token = room.state(pid)
-                if token==self.tip:
-                    return
-                text = mod.complex_text(room.read(pid))
-            else:
-                cd = int(parts[2])
-                if self.tip is None:
-                    room.lookup_card(pid, cd)
-                stamp, card = room.snapshots.get((pid,cd),(0,None))
-                live_at, live = room.cards.get(pid,(0,{}))
-                if live.get('cd')==cd and time.time()-live_at<25 and mod.usable_card(live):
-                    stamp, card = live_at, live
-                message = u'Загрузка…' if time.time()-room.lookups.get(pid,(0,0))[1]<2 else u'Комплектация не передана'
-                token = (card, None if card else message)
-                if token == self.tip:
-                    return
-                model = next((t for t in self.garages[pid][1] if t['cd']==cd),None)
-                if model is None:
-                    return
-                model = dict(model,vehicle=model.get('name'))
-                title = mod.font(room.names[pid][0],mod.BRIGHT,18)
-                if card and card.get('snapshot'):
-                    title += mod.font(u'   Снимок ангара',mod.MUTED,12)
-                text = mod.complex_text((title,mod.quick_text(card or dict(cd=cd,body=message),model)))
-            self.drawing = True
-            if self.manager:
-                mod.redraw(self.manager,text,'INFO')
-            else:
-                self.manager = app().getToolTipMgr()
-                self.manager.onCreateComplexTooltip(text,'INFO')
-            self.tip = token
-        except Exception:
-            self.hide()
-            traceback.print_exc()
-        finally:
-            self.drawing = False
+    def details(self):
+        m,room,pid = self.mod,self.room,self.expanded
+        if self.detail=='tasks':
+            if self.last:
+                return self.last
+            event = self.progress[pid]
+            score = event['score']
+            lines = [m.font(event.get('title',''),m.BRIGHT,17)]
+            if score.get('locked'):
+                lines.append(m.font(u'Задачи пока закрыты',m.WAITING))
+            for task in score.get('tasks',[]):
+                status = u'Выполнено' if task.get('done') else u'В процессе'
+                if task.get('goal'):
+                    status = u'%s / %s'%(task.get('value'),task['goal'])
+                if task.get('repeat'):
+                    status += u'  ·  Повторяемая'
+                lines.extend([m.font(task.get('label',''),m.BRIGHT),m.font(status,m.READY if task.get('done') else m.ACCENT),u''])
+            return u'\n'.join(lines)
+        cd = self.detail
+        model = self.detail_model
+        if not model:
+            return m.font(u'Машина недоступна',RED)
+        now = time.time()
+        at,card = room.snapshots.get((pid,cd),(0,None))
+        if now-at>=25:
+            card = None
+        live_at,live = room.cards.get(pid,(0,{}))
+        if live.get('cd')==cd and now-live_at<25 and m.usable_card(live):
+            card = live
+        if self.last and self.detail_card and (not card or card==self.detail_card):
+            return self.last
+        self.detail_card = card
+        loading = now-room.lookups.get(pid,(0,0))[1]<2.2
+        message = u'Загрузка…' if loading else u'Комплектация не передана'
+        status = model.get('state','unknown')
+        header = m.font(STATES.get(status,u'Нет данных'),m.READY if status=='ready' else RED)
+        if card and card.get('snapshot'):
+            header += u'   '+m.font(u'Снимок ангара',m.MUTED,13)
+        if not card:
+            return header+u'\n'+m.font(model['name'],m.BRIGHT,19)+u'\n'+m.font(message,m.MUTED if loading else RED)
+        return header+u'\n'+m.quick_text(card,dict(model,vehicle=model['name']))
 
     def refresh(self, anchor=False):
         if not self.view or not self.active():
             return
         try:
             self.render(anchor)
-            if self.hover and self.timer is None:
-                self.show_tip()
         except Exception:
             traceback.print_exc()
             self.close()
@@ -304,7 +304,14 @@ class Panel(object):
         room, m = self.room, self.mod
         players = room.names
         if self.expanded not in players:
-            self.expanded = None
+            self.expanded = self.detail = None
+        if self.detail:
+            text = self.details()
+            if self.last!=text:
+                self.last = text
+                self.view.flashObject.as_setPanel(dict(title=u'CTM  ·  '+players[self.expanded][0],
+                    info=u'Прокрутка колёсиком',detail=text,labels=[u'']*4+[u'‹',u'›'],rows=[]))
+            return
         roles = room.roles
         selected = {pid:room.state(pid)[1:3] for pid in players}
         state = (players,roles,selected,room.rules)
@@ -314,6 +321,10 @@ class Panel(object):
         order = sorted(players,key=lambda pid:(roles.get(pid,{}).get('group')=='reserve',
                         not roles.get(pid,{}).get('commander'),players[pid][0].lower()))
         entries = []
+        allowed = (room.rules or {}).get('levels') or []
+        self.levels = [0]+[l for l in reversed(range(1,len(m.LEVELS))) if not allowed or l in allowed]
+        if self.level not in self.levels:
+            self.level = 0
         reserve = False
         info = u'Нажмите на игрока для просмотра техники'
         for pid in order:
@@ -330,15 +341,15 @@ class Panel(object):
                 entries.append(('',self.errors.get(pid,u'Загрузка ангара…')))
                 continue
             _, tanks, restricted = self.garages.get(pid,(0,[],False))
-            allowed = (room.rules or {}).get('levels') or []
             if not restricted and allowed:
                 tanks = [t for t in tanks if t['level'] in allowed]
-            self.levels = [0]+sorted(set(t['level'] for t in tanks), reverse=True)
-            if self.level not in self.levels:
-                self.level = 0
+            score = self.progress.get(pid,{}).get('score') or {}
+            tasks = score.get('tasks') or []
+            if tasks:
+                entries.append(('tasks',score))
             matches = [t for t in tanks if (not self.level or self.level==t['level'])
                        and (not self.kind or t.get('type')==TYPES[self.kind-1][0])
-                       and (not self.ready or t.get('state')=='ready')]
+                       and (not self.status or t.get('state','unknown')==self.status)]
             entries.extend(('v:%s:%d'%(pid,t['cd']),t) for t in matches)
             if not matches:
                 entries.append(('',u'Нет подходящих машин'))
@@ -348,31 +359,42 @@ class Panel(object):
         for key,value in entries[self.offset:self.offset+PAGE]:
             if key.startswith('p:'):
                 cd, ready = selected[value]
-                name = (u'− ' if value==self.expanded else u'+ ') + (u'★ ' if roles.get(value,{}).get('commander') else '') + players[value][0]
+                badge = m.game_image('icons/platoon/members_window','commander',16,16) if roles.get(value,{}).get('commander') else u''
+                name = (u'- ' if value==self.expanded else u'+ ') + players[value][0]
                 model = m.visible_members({value:(players[value][0],cd,ready)})
                 model = model[0] if model else {}
                 icon = m.game_image('shop/vehicles/180x135',model.get('art'),32,23)
                 label,color = m.ready_style(ready)
-                cells = [m.font(name,m.ACCENT if value==self.expanded else m.BRIGHT,14),
+                if ready is False:
+                    color = RED
+                cells = [badge + m.font(name,m.ACCENT if value==self.expanded else m.BRIGHT,14),
                          icon + u' ' + m.font(model.get('vehicle') or (u'№%s'%cd if cd else u'—'),m.MUTED,13),m.font(label,color,13)]
                 bg = 0x4c3824 if value==self.expanded else 0x25231d
+            elif key=='tasks':
+                tasks = value['tasks']
+                done = sum(t.get('done') is True for t in tasks)
+                level = value.get('level')
+                stage = u'Этап %d/%d'%(level['value'],level['goal']) if level else u''
+                label = u'Закрыты' if value.get('locked') else u'%d / %d'%(done,len(tasks))
+                cells = [m.font(u'Задачи события',m.ACCENT),m.font(stage,m.MUTED,13),
+                         m.font(label,m.READY if done==len(tasks) else m.WAITING,13)]
+                bg = 0x332a1d
             elif key:
                 t = value
                 icon = m.game_image('shop/vehicles/180x135',t.get('art'),32,23)
                 level = m.LEVELS[t['level']] + u'  '+ dict(TYPES).get(t.get('type'),u'')
                 status = t.get('state')
                 cells = [u'     '+icon+u'    '+m.font(level,m.MUTED,13),m.font(t['name'],m.BRIGHT,14),
-                         m.font(STATES.get(status,u'—'),m.READY if status=='ready' else m.WAITING,12)]
+                         m.font(STATES.get(status,u'—'),m.READY if status=='ready' else RED,12)]
                 bg = 0x171816
             else:
-                cells = [m.font(value,m.ACCENT,13),u'',u'']
+                cells = [m.font(value,m.ACCENT if value in (u'РЕЗЕРВ',u'Загрузка ангара…') else RED,13),u'',u'']
                 bg = 0x312c22
             rows.append(dict(key=key,cells=cells,color=bg))
         labels = [m.LEVELS[self.level] if self.level else u'Уровень', TYPES[self.kind-1][1] if self.kind else u'Класс',
-                  u'✓ Исправные' if self.ready else u'Все машины',u'Свернуть' if self.expanded and not (self.level or self.kind or self.ready) else u'Сброс',u'‹',u'›']
+                  STATES.get(self.status,u'Все машины'),u'Свернуть' if self.expanded and not (self.level or self.kind or self.status) else u'Сброс',u'‹',u'›']
         title = u'CTM  ·  %s     %d / %d готовы'%(MODES[room.kind],sum(x[1] is True for x in selected.values()),len(players))
         if len(entries)>PAGE:
             info = u'%d–%d / %d    '%(self.offset+1,self.offset+len(rows),len(entries))+info
-        if self.hover and self.hover not in [r['key'] for r in rows]:
-            self.hide()
-        self.view.flashObject.as_setPanel(dict(title=title,labels=labels,rows=rows,info=info))
+        self.rows = rows
+        self.view.flashObject.as_setPanel(dict(title=title,labels=labels,rows=rows,info=info,choices=self.choices(),detail=u''))

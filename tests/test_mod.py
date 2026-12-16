@@ -396,23 +396,32 @@ panel.action('click','p:2')
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
 assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
 tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
-answer(0,tanks=tanks)
+answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(tasks=[dict(label='Win',value=1,goal=5)])))
+assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
+assert messages[-1]['choices']['ready'][1]['text']==u'Готов'
+panel.action('click','tasks')
+assert '1 / 5' in messages[-1]['detail']
+panel.action('click','back')
 assert len(messages[-1]['rows'])==10 and '23' in messages[-1]['info']
-panel.action('click','ready')
+panel.action('click','pick:ready:ready')
 assert '11 ' in messages[-1]['info']
 panel.action('click','next')
 assert panel.offset>0
 panel.action('click','prev')
 panel.action('click','reset')
-panel.action('click','level')
+panel.action('click','pick:level:10')
 assert panel.level==10
-panel.action('click','type')
+panel.action('click','pick:type:1')
 assert panel.kind==1
 panel.action('click','p:2')
 panel.action('click','p:2')
 assert len(requests)==1
-room.lookup_card('2',1005)
+panel.action('click','v:2:1005')
+assert u'Загрузка' in messages[-1]['detail']
 answer(-1,cd=1005,age=0,body='Demo\ninfo',snapshot=True,setup=card['setup'])
+assert u'Снимок ангара' in messages[-1]['detail']
+panel.action('click','back')
+assert not messages[-1]['detail'] and panel.level==10
 assert ('2',1005) in room.snapshots and not room.cards and room.names['2'][1]==701
 panel.action('click','p:1')
 assert len(requests)==3

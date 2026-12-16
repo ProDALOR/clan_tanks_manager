@@ -8,6 +8,7 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
       clan TEXT NOT NULL, event TEXT NOT NULL, player TEXT NOT NULL,
       title TEXT NOT NULL, season TEXT NOT NULL, dates TEXT NOT NULL,
       at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(clan,event,player));
+      CREATE INDEX IF NOT EXISTS clan_latest ON event_progress(clan,at DESC,event);
       CREATE INDEX IF NOT EXISTS event_age ON event_progress(at);",
     )?;
     expire(conn, now())
@@ -83,7 +84,7 @@ pub async fn upload(
     State(app): State<Shared>,
     _access: Access,
     Json(input): Json<ProgressUpload>,
-) -> Reply {
+) -> Reply<api::Saved> {
     let ProgressUpload {
         player,
         name,
@@ -134,7 +135,7 @@ pub async fn upload(
         .map_err(db_err)?;
     if let Some((stamp, old)) = previous {
         if old == data && at.saturating_sub(stamp) < 300000 {
-            return Ok(Json(json!({"ok":true})));
+            return Ok(Json(api::Saved { ok: true }));
         }
     } else {
         let count: u64 = conn
@@ -169,7 +170,7 @@ pub async fn upload(
         ],
     )
     .map_err(db_err)?;
-    Ok(Json(json!({"ok":true})))
+    Ok(Json(api::Saved { ok: true }))
 }
 
 /// Прогресс игроков клана
@@ -180,7 +181,10 @@ responses((status=200,description="Успешный ответ",body=api::Events
 (status=400,description="Проверьте параметры и формат данных",body=api::Error),
 (status=500,description="Ошибка сервера",body=api::Error),
 (status=503,description="Сервис недоступен",body=api::Error)))]
-pub async fn list(State(app): State<Shared>, Query(q): Query<api::ProgressQuery>) -> Reply {
+pub async fn list(
+    State(app): State<Shared>,
+    Query(q): Query<api::ProgressQuery>,
+) -> Reply<api::Events> {
     let clan = &q.clan;
     if !text(clan, 32) {
         return Err(Code::BAD_REQUEST);
@@ -190,31 +194,72 @@ pub async fn list(State(app): State<Shared>, Query(q): Query<api::ProgressQuery>
     let mut stmt = conn
         .prepare(
             "SELECT event,title,season,dates,MAX(at),COUNT(*) FROM event_progress
-      WHERE clan=? GROUP BY event ORDER BY MAX(at) DESC LIMIT 64",
+      WHERE clan=? GROUP BY event ORDER BY MAX(at) DESC,event LIMIT 64",
         )
         .map_err(db_err)?;
-    let events=stmt.query_map([clan],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"season":r.get::<_,String>(2)?,"dates":r.get::<_,String>(3)?,
-        "revision":format!("{}-{}",r.get::<_,u64>(4)?,r.get::<_,u64>(5)?)}))).map_err(db_err)?
-        .collect::<Result<Vec<_>,_>>().map_err(db_err)?;
-    let selected = events
+    let events = stmt
+        .query_map([clan], |r| {
+            Ok(api::EventInfo {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                season: r.get(2)?,
+                dates: r.get(3)?,
+                revision: format!("{}-{}", r.get::<_, u64>(4)?, r.get::<_, u64>(5)?),
+            })
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    let Some(event) = events
         .iter()
-        .find(|e| e["id"].as_str() == q.event.as_deref())
-        .or(events.first());
-    let Some(event) = selected else {
-        return Ok(Json(json!({"events":[]})));
+        .find(|e| Some(e.id.as_str()) == q.event.as_deref())
+        .or(events.first())
+        .cloned()
+    else {
+        return Ok(Json(api::Events::default()));
     };
-    let id = event["id"].as_str().unwrap();
-    if q.event.as_deref() == Some(id) && q.since.as_deref() == event["revision"].as_str() {
-        return Ok(Json(json!({"events":events,"unchanged":true})));
+    let id = event.id.as_str();
+    if q.event.as_deref() == Some(id) && q.since.as_ref() == Some(&event.revision) {
+        return Ok(Json(api::Events {
+            events,
+            unchanged: Some(true),
+            ..Default::default()
+        }));
     }
     let mut stmt=conn.prepare("SELECT player,at,data FROM event_progress WHERE clan=? AND event=? ORDER BY at DESC LIMIT 500").map_err(db_err)?;
     let mut rows = stmt.query(params![clan, id]).map_err(db_err)?;
-    let mut scores = serde_json::Map::new();
+    let mut scores = Map::new();
     while let Some(row) = rows.next().map_err(db_err)? {
         let value: String = row.get(2).map_err(db_err)?;
-        let mut data: V = serde_json::from_str(&value).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        data["at"] = json!(row.get::<_, u64>(1).map_err(db_err)?);
+        let mut data: api::Score =
+            serde_json::from_str(&value).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        data.at = row.get(1).map_err(db_err)?;
         scores.insert(row.get(0).map_err(db_err)?, data);
     }
-    Ok(Json(json!({"events":events,"event":event,"scores":scores})))
+    Ok(Json(api::Events {
+        events,
+        event: Some(event),
+        scores: Some(scores),
+        unchanged: None,
+    }))
+}
+
+// Match the website's most recently updated event, even for a guest from another clan.
+// Missing or invalid progress must never prevent loading a garage.
+pub fn latest(conn: &Connection, clan: &str, player: &str) -> Option<api::EventStatus> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT title,at,data FROM event_progress
+ WHERE clan=?1 AND player=?2 AND event=(
+ SELECT event FROM event_progress WHERE clan=?1 ORDER BY at DESC,event LIMIT 1)",
+        )
+        .ok()?;
+    let (title, at, data): (String, u64, String) = stmt
+        .query_row(params![clan, public_id(player)], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .ok()?;
+    let mut score: api::Score = serde_json::from_str(&data).ok()?;
+    score.at = at;
+    Some(api::EventStatus { title, score })
 }
