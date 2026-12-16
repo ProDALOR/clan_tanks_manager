@@ -42,7 +42,7 @@ function sample(){
     const setup={optDevices:items([gear[i%6],gear[(i+2)%6],gear[(i+1)%6]]),consumables:items([['largeRepairkit','Ремкомплект'],['largeMedkit','Аптечка'],i%2?['autoExtinguishers','Огнетушитель']:['ration','Доппаёк']]),shells:[{name:'ББ',count:18},{name:'БП',count:12},{name:'ОФ',count:3}],battleBoosters:items([['tank_ram','Боеукладка']])}
     for(const t of tanks)t.setup=setup
     const rules={levels:i<9?[9,10]:[8,9,10],slot:i===10?[3,5,7]:[],blocked:[]}
-    return {id:String(i+1),name,clan,tanks,rules,rooms:[room],current:i===7?null:tanks[0].cd,ready:i===6?null:i%3!==1,setup,at:Date.now()-i*5000}
+    return {id:String(i+1),name,clan,tanks,rules,rooms:[room],seen:i<9?{group:i>5?'reserve':'main',commander:i===0}:undefined,current:i===7?null:tanks[0].cd,ready:i===6?null:i%3!==1,setup,at:Date.now()-i*5000}
   })
 }
 

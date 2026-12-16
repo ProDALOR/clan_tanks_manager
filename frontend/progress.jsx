@@ -18,7 +18,7 @@ function sample(players){
       const goal=[5000,15,20,60000][j]
       return {label,goal,value:i===0?goal:Math.floor(goal*((i*3+j*5)%11)/10),repeat:!j}
     })
-    scores[id]={tasks,name,level:{value:6-i,goal:6},at:Date.now()-i*60000}
+    scores[id]={tasks,name,level:{value:Math.max(0,6-i),goal:6},at:Date.now()-i*60000}
   })
   return {events:[event],event,scores}
 }
@@ -51,11 +51,8 @@ function matrix(players,scores){
   })
   return {rows,columns:[...columns.values()]}
 }
-export default function Progress({clan,players,demo,refresh}){
-  const [eventId,select]=useState(()=>new URLSearchParams(location.search).get('event')||'')
+function useProgress(clan,eventId,refresh,demo){
   const [data,setData]=useState(null), [error,setError]=useState(false)
-  const [query,search]=useState(''), [filter,show]=useState('all')
-  const [sort,order]=useState({key:'name',dir:1})
   const cache=useRef(null)
   useEffect(()=>{
     if(demo)return
@@ -74,7 +71,12 @@ export default function Progress({clan,players,demo,refresh}){
         }
         const res=await fetch('./api/progress?'+q,{signal:controller.signal,cache:'no-store'})
         if(!res.ok)throw Error()
-        const json=await res.json()
+        let json=await res.json()
+        if(!eventId&&last?.event&&json.events[0]&&json.events[0].id!==last.event.id){
+          const latest=await fetch('./api/progress?'+new URLSearchParams({clan}),{signal:controller.signal,cache:'no-store'})
+          if(!latest.ok)throw Error()
+          json=await latest.json()
+        }
         if(controller.signal.aborted)return
         cache.current=json.unchanged?{...last,events:json.events}:json
         setData(cache.current);setError(false)
@@ -86,11 +88,40 @@ export default function Progress({clan,players,demo,refresh}){
     document.addEventListener('visibilitychange',load)
     return ()=>{clearInterval(timer);controller.abort();document.removeEventListener('visibilitychange',load)}
   },[clan,eventId,refresh,demo])
+  return {data,error,clear:()=>{setData(null);cache.current=null;setError(false)}}
+}
+
+// One subscription per clan, even when several reserves share the same event.
+export function TeamEvents({clan,players,demo,refresh,publish}){
+  const {data,error}=useProgress(clan,'',refresh,demo)
+  const ids=players.map(p=>p.id).join(',')
+  useEffect(()=>{
+    const snapshot=CTM_DEMO&&demo?sample(players):data
+    const scores={}
+    for(const [id,score] of Object.entries(snapshot?.scores||{})){
+      const tasks=score.tasks.filter(t=>!t.repeat)
+      const done=tasks.filter(t=>percent(t)===100).length
+      const level=score.level
+      const label=level?level.value+'/'+level.goal:score.locked?'Закрыто':tasks.length?done+'/'+tasks.length:'↻'
+      const lines=[snapshot.event.title,score.locked?'Задачи закрыты':'',level?'Прогресс '+level.value+'/'+level.goal:'',
+        ...score.tasks.map(t=>shortLabel(t.label)+' · '+(t.done?'✓':t.value==null?'—':num(t.value)+' / '+num(t.goal))),
+        stamp(score.at),error?'Нет связи':''].filter(Boolean)
+      scores[id]={label,title:lines.join('\n'),summary:lines.slice(0,6).join(' · '),stale:error,locked:score.locked}
+    }
+    publish(prev=>({...prev,[clan]:scores}))
+  },[data,error,demo,clan,publish,ids])
+  return null
+}
+export default function Progress({clan,players,demo,refresh}){
+  const [eventId,select]=useState(()=>new URLSearchParams(location.search).get('event')||'')
+  const {data,error,clear}=useProgress(clan,eventId,refresh,demo)
+  const [query,search]=useState(''), [filter,show]=useState('all')
+  const [sort,order]=useState({key:'name',dir:1})
   const {events=[],event,scores={}}=(CTM_DEMO&&demo?sample(players):data)||{}
   function switchEvent(id){
     const url=new URL(location.href)
     url.searchParams.set('event',id);history.replaceState(null,'',url)
-    select(id);show('all');search('');order({key:'name',dir:1});setData(null);cache.current=null
+    select(id);show('all');search('');order({key:'name',dir:1});clear()
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
     {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом 0.6.25 или новее. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
