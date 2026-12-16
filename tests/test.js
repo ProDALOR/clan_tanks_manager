@@ -30,7 +30,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
   const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
-    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/player','/v1/vehicles','/v1/tank','/v1/progress','/v1/hangars']
+    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/player','/v1/vehicles','/v1/roster','/v1/tank','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
     const secured=path.startsWith('/v1/')
@@ -99,6 +99,12 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   const progressFor=async player=>(await (await post('vehicles',{player,room:{kind:'fort',id:'8'}})).json()).progress
   assert.equal((await progressFor('31')).score.locked,true)
   assert.equal(await progressFor('32'),undefined)
+  const rosterQuery={room:{kind:'fort',id:'8'},players:{31:''}}
+  const changes=await (await post('roster',rosterQuery)).json()
+  assert.equal(changes[31].progress.score.level.value,5)
+  assert.ok(changes[31].revision)
+  rosterQuery.players[31]=changes[31].version
+  assert.deepEqual(await (await post('roster',rosterQuery)).json(),{})
   const first=await get('/api/progress?clan=ONE')
   assert.equal(Object.keys(first.scores).length,1)
   assert.equal(Object.values(first.scores)[0].tasks[0].value,0)
@@ -107,6 +113,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.ok((await get(since)).unchanged)
   await post('progress',{...progressReport,event:{...event,locked:false,tasks:[{...task,value:12}]}})
   assert.equal(Object.values((await get(since)).scores)[0].tasks[0].value,12)
+  const updated=await (await post('roster',rosterQuery)).json()
+  assert.equal(updated[31].progress.score.tasks[0].value,12)
+  assert.equal(updated[31].revision,changes[31].revision)
   await post('progress',{...progressReport,event:{...event,season:'Другой сезон',coupons:7,tasks:[{...task,label:'Опыт',repeat:true}]}})
   assert.equal((await get('/api/progress?clan=ONE')).events.length,2)
   assert.equal((await get('/api/hangars?clan=ONE')).players.length,2)

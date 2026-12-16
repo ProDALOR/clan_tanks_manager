@@ -13,6 +13,7 @@ class CtmRoster extends AbstractWindowView {
     private var pane:Sprite;
     private var list:Array<Sprite>;
     private var buttons:Array<Sprite>;
+    private var types:Array<Sprite> = [];
     private var info:TextField;
     private var menu:Sprite;
     private var choices:Dynamic;
@@ -135,8 +136,9 @@ class CtmRoster extends AbstractWindowView {
         shade.addEventListener(MouseEvent.CLICK,function(_){dismiss();});
         menu.addChild(shade);
         var w=slot.name=="level"?110:172;
+        var menuX=Math.min(slot.x,414-w);
         menu.graphics.beginFill(0x191811,1);
-        menu.graphics.drawRect(slot.x,31,w,options.length*26+4);
+        menu.graphics.drawRect(menuX,31,w,options.length*26+4);
         menu.graphics.endFill();
         for(i in 0...options.length) {
             var item=options[i];
@@ -144,7 +146,7 @@ class CtmRoster extends AbstractWindowView {
             row.buttonMode=true;
             row.mouseChildren=false;
             row.name=item.key;
-            row.x=slot.x; row.y=33+i*26;
+            row.x=menuX; row.y=33+i*26;
             row.graphics.beginFill(item.selected?0x624625:0x28251e);
             row.graphics.drawRect(0,0,w,25);
             row.graphics.endFill();
@@ -159,7 +161,7 @@ class CtmRoster extends AbstractWindowView {
     private function clicked(e:MouseEvent):Void {
         var slot:Sprite=cast e.currentTarget;
         var key=slot.name;
-        if(choices!=null && (key=="level" || key=="type" || key=="ready")){
+        if(choices!=null && (key=="level" || key=="ready")){
             showMenu(slot,Reflect.field(choices,key));
             return;
         }
@@ -200,8 +202,8 @@ class CtmRoster extends AbstractWindowView {
                     h=pixels(sizePattern.matched(2));
                 }
             }
-            f.x=x+Math.max(0,Math.round((width-w-4)/2));
-            var innerHeight = r.bars.length>0 ? 17 : r.height;
+            f.x=i==r.left ? x+2 : x+Math.max(0,Math.round((width-w-4)/2));
+            var innerHeight = r.bars.length>0 ? 16 : r.height;
             f.y=Math.max(0,Math.round((innerHeight-h-4)/2));
             x+=width;
         }
@@ -226,21 +228,86 @@ class CtmRoster extends AbstractWindowView {
         send("click",e.delta>0?"up":"down");
     }
 
-    public function as_setPanel(data:Dynamic):Void {
-        if (window != null) {
-            window.title=data.title;
-            if (!placed && stage!=null) {
-                placed=true;
-                var slot:Int=data.slot;
-                var columns=1;
-                while ((columns+1)*440+20<=stage.stageWidth) columns++;
-                var row=Std.int(slot/columns);
-                var y=Math.min(104,stage.stageHeight-480)+row*456;
-                if(y>stage.stageHeight-466) y=40+(row*46)%Std.int(Math.max(1,stage.stageHeight-500));
-                window.x=Math.max(0,stage.stageWidth-460-(slot%columns)*440);
-                window.y=Math.max(0,y);
+    private function classes(options:Array<Dynamic>,start:Int):Void {
+        if(options==null) return;
+        for(i in 0...options.length){
+            if(i==types.length){
+                var item=new Sprite();
+                item.mouseChildren=false;
+                item.y=5;
+                item.addEventListener(MouseEvent.CLICK,clicked);
+                item.addEventListener(MouseEvent.ROLL_OVER,entered);
+                item.addEventListener(MouseEvent.ROLL_OUT,left);
+                pane.addChildAt(item,pane.getChildIndex(menu));
+                field(item,3,-1,28,12);
+                types.push(item);
             }
+            var item=types[i];
+            var option=options[i];
+            item.x=start+i*34;
+            item.name=option.key;
+            item.mouseEnabled=item.buttonMode=option.available;
+            item.alpha=option.available ? 1 : 0.32;
+            item.graphics.clear();
+            item.graphics.beginFill(option.selected ? 0x805326 : 0x35352e);
+            item.graphics.drawRect(0,0,31,25);
+            item.graphics.endFill();
+            var icon:TextField=cast item.getChildAt(0);
+            if(icon.htmlText!=option.icon) icon.htmlText=option.icon;
         }
+    }
+
+    private var lastBounds:String="";
+    private function report(?e:MouseEvent):Void {
+        if(window==null) return;
+        var bounds=Std.int(window.x)+","+Std.int(window.y)+","+(bodyHeight+42);
+        if(lastBounds!=bounds){
+            lastBounds=bounds;
+            send("place",bounds);
+        }
+    }
+
+    private function place(data:Dynamic):Void {
+        if(window==null || stage==null) return;
+        placed=true;
+        var occupied:Array<Dynamic>=data.occupied;
+        var h=data.slot==0 ? bodyHeight+42 : 440;
+        var maxX=Std.int(Math.max(0,stage.stageWidth-440));
+        var maxY=Std.int(Math.max(0,stage.stageHeight-h));
+        var best:Float=1e12;
+        var ys=[Std.int(Math.min(104,maxY)),0,maxY];
+        for(other in occupied){
+            var below=Std.int(other[1]+other[2]+6);
+            if(below>=0 && below<=maxY) ys.push(below);
+        }
+        var x:Int=Std.int(Math.max(0,maxX-20));
+        while(true){
+            for(y in ys){
+                var area:Float=0;
+                for(other in occupied){
+                    var dx=Math.max(0,440-Math.abs(x-other[0]));
+                    var dy=Math.max(0,Math.min(y+h,other[1]+other[2])-Math.max(y,other[1]));
+                    area+=dx*dy;
+                }
+                if(area<best){
+                    best=area;
+                    window.x=x;
+                    window.y=y;
+                }
+            }
+            if(x==0 || best==0) break;
+            x=Std.int(Math.max(0,x-440));
+        }
+        if(best>0) window.y=(data.slot*36)%(maxY+1);
+        var host=stage;
+        host.addEventListener(MouseEvent.MOUSE_UP,report);
+        addEventListener(flash.events.Event.REMOVED_FROM_STAGE,function(_){
+            host.removeEventListener(MouseEvent.MOUSE_UP,report);
+        });
+    }
+
+    public function as_setPanel(data:Dynamic):Void {
+        if(window!=null) window.title=data.title;
         info.text=data.info;
         choices=data.choices;
         if(menu.numChildren>0) dismiss();
@@ -252,15 +319,27 @@ class CtmRoster extends AbstractWindowView {
             b.visible=i<4 || paged;
             label(b,data.labels[i]);
             if(i>=4) continue;
+            var enabled:Bool=roster ? data.enabled[i] : true;
             if(roster) b.name="group:"+i;
-            var enabled=true;
-            if(i<3){
-                var items:Array<Dynamic>=roster ? null : Reflect.field(choices,b.name);
-                enabled=roster || (items!=null && items.length>(i==0 ? 2 : 1));
-                b.getChildAt(1).visible=!roster && enabled;
+            if(i<3) b.getChildAt(1).visible=!roster;
+            b.mouseEnabled=b.mouseChildren=b.buttonMode=enabled;
+            b.alpha=enabled ? 1 : 0.38;
+        }
+        if(!roster){
+            var levels:Array<Dynamic>=choices.level;
+            var multi=levels!=null && levels.length>2;
+            buttons[0].visible=multi;
+            buttons[1].visible=false;
+            buttons[3].visible=data.reset;
+            var start=multi ? 85 : 6;
+            buttons[0].scaleX=0.78;
+            classes(choices.type,start);
+            buttons[2].x=start+172;
+            buttons[2].scaleX=multi && data.reset ? 0.81 : 1;
+            if(data.reset){
+                buttons[3].x=multi ? 352 : 308;
+                buttons[3].scaleX=multi ? 0.70 : 1;
             }
-            b.mouseEnabled=b.buttonMode=enabled;
-            b.alpha=enabled ? 1 : 0.78;
         }
         marker.graphics.clear();
         if(roster){
@@ -285,6 +364,31 @@ class CtmRoster extends AbstractWindowView {
             top+=height+1;
             clip.graphics.drawRect(0,0,408,height);
             clip.graphics.endFill();
+            if(r.marked){
+                clip.graphics.beginFill(0xffaa50);
+                clip.graphics.drawRect(0,0,3,height);
+                clip.graphics.endFill();
+            }
+            if(r.meter>=0){
+                clip.graphics.beginFill(0x505054);
+                clip.graphics.drawRect(358,17,44,3);
+                clip.graphics.endFill();
+                clip.graphics.beginFill(r.meter>=100 ? 0x65d9a5 : 0xffaf52);
+                clip.graphics.drawRect(358,17,44*r.meter/100,3);
+                clip.graphics.endFill();
+            }
+            if(r.readyDot){
+                clip.graphics.beginFill(0x65d9a5);
+                clip.graphics.drawCircle(371,12,4);
+                clip.graphics.endFill();
+            }
+            var empty:Array<Dynamic>=r.empty;
+            for(x in empty){
+                var size=height==38 ? 32 : 18;
+                clip.graphics.beginFill(0xb24b40,0.22);
+                clip.graphics.drawRect(x,3,size,size);
+                clip.graphics.endFill();
+            }
             if(height==38 && r.cells.length>1){
                 clip.graphics.beginFill(0x736144,0.75);
                 clip.graphics.drawRect(176,5,1,28);
@@ -298,11 +402,11 @@ class CtmRoster extends AbstractWindowView {
                 var x=j*span+7;
                 var width=span-14;
                 clip.graphics.beginFill(percent<0 ? 0x333434 : 0x505054);
-                clip.graphics.drawRect(x,17,width,3);
+                clip.graphics.drawRect(x,16,width,4);
                 clip.graphics.endFill();
                 if(percent>0){
                     clip.graphics.beginFill(percent>=100 ? 0x65D9A5 : 0xFFAF52);
-                    clip.graphics.drawRect(x,17,Math.max(1,Math.round(width*percent/100)),3);
+                    clip.graphics.drawRect(x,16,Math.max(1,Math.round(width*percent/100)),4);
                     clip.graphics.endFill();
                 }
             }
@@ -312,5 +416,7 @@ class CtmRoster extends AbstractWindowView {
         info.y=top+7;
         bodyHeight=top+(paged ? 38 : 6);
         resizePanel(bodyHeight);
+        if(!placed) place(data);
+        report();
     }
 }

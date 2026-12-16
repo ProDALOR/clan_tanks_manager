@@ -155,6 +155,7 @@ pub struct Tank {
 }
 #[derive(Serialize, ToSchema)]
 pub struct Vehicles {
+    pub revision: String,
     pub tanks: Vec<Vehicle>,
     pub age: u64,
     pub restricted: bool,
@@ -250,6 +251,7 @@ pub struct Score {
 }
 #[derive(Serialize, ToSchema)]
 pub struct EventStatus {
+    pub dates: String,
     pub title: String,
     pub score: Score,
 }

@@ -438,25 +438,25 @@ tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state
 answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dict(label='Win',value=1,goal=5),
     dict(label='Done',done=True),dict(label='Unknown')])))
 assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
-assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][2]
+assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][4]
 assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
-assert messages[-1]['choices']['ready'][1]['text']==u'Готов · 11'
-assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==2
-assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][1]
-assert len(messages[-1]['rows'])==15 and u'23 из 23' in messages[-1]['title']
+assert messages[-1]['choices']['ready'][1]['text']==u'Готовы · 11'
+assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==5
+assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][2]
+assert len(messages[-1]['rows'])==13 and u'23/23' in messages[-1]['title']
 panel.action('click','pick:ready:ready')
-assert u'11 из 23' in messages[-1]['title'] and not messages[-1]['info']
-assert len(messages[-1]['rows'])==14
+assert u'11/23' in messages[-1]['title'] and messages[-1]['info']==u'1–10 / 11'
+assert len(messages[-1]['rows'])==13
 panel.action('click','reset')
 panel.action('click','next')
 assert panel.offset>0
 panel.action('click','prev')
 panel.action('click','pick:level:10')
 assert panel.level==10
-panel.action('click','pick:type:1')
-assert panel.kind==1
+panel.action('click','pick:type:0')
+assert panel.kinds=={0}
 root.action('click','p:2')
-assert front==views and panel.level==10 and panel.kind==1
+assert front==views and panel.level==10 and panel.kinds=={0}
 assert len(requests)==1
 panel.action('click','v:2:1005')
 def expanded():
@@ -487,13 +487,13 @@ assert bottom.startswith('v:')
 panel.action('click',bottom)
 assert messages[-1]['rows'][-2]['key']==bottom
 assert messages[-1]['rows'][-1]['key']=='kit:'+bottom[2:]
-panel.action('click','pick:ready:repair')
+panel.action('click','pick:ready:issues')
 assert not panel.detail and not any(r['key'].startswith('kit:') for r in messages[-1]['rows'])
 root.action('click','p:1')
 second=[]
 another=show_child(views[-1],second)
 assert len(requests)==4 and len(root.children)==2 and views[0]!=views[1]
-assert second[-1]['slot']==2 and another.status=='' and panel.status=='repair'
+assert second[-1]['slot']==2 and another.status=='' and panel.status=='issues'
 room.rules=dict(levels=[10],slot=[1000,1001,1002],blocked=[1002])
 root.refresh()
 vehicle_rows=[r['key'] for r in panel.rows if r['key'].startswith('v:')]
@@ -502,6 +502,26 @@ if room.player!='2':
     assert 'v:2:1002' in vehicle_rows
 else:
     assert vehicle_rows==['v:2:1000']
+# One icon batch per viewport, one version check across the room.
+root.poll()
+assert len(requests)==6 and '/api/loadouts?' in requests[4][0] and requests[5][0].endswith('/v1/roster')
+assert set(json.loads(requests[5][-1])['players'])=={'1','2'}
+root.poll()
+assert len(requests)==6
+requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(icon='rammer')])])))
+assert any('rammer.png' in cell for row in panel.rows for cell in row['cells'])
+answer(5,**{'2':dict(version='v1',revision=None,progress=dict(dates='18.12.2026',score=dict(locked=True,level=dict(value=5,goal=6))))})
+assert '18.12' in panel.rows[0]['cells'][0] and root.rows[-1]['meter']==83
+assert len(requests)==6
+root.next_check=0
+root.poll()
+assert json.loads(requests[-1][-1])['players']['2']=='v1'
+answer(-1,**{'2':dict(version='v2',revision='updated')})
+assert requests[-1][0].endswith('/v1/vehicles') and len(requests)==8
+assert json.loads(requests[-1][-1])['player']=='2'
+panel.action('click','reset')
+panel.kinds={0,1}
+assert len(panel.filtered(tanks[:1]+[dict(tanks[1],type='mediumTank'),dict(tanks[2],type='lightTank')]))==2
 room.close_panel()
 assert room.panel is None
 assert not root.children and not another.view and not panel.view

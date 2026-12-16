@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.38'
+VERSION = '0.6.39'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1023,6 +1023,11 @@ class Room(object):
                         names[pid] = name, event_cd, ready
             previous_names = self.names
             self.room, self.names, self.roles = room, names, roles
+            if self.panel:
+                try:
+                    self.panel.poll()
+                except Exception:
+                    traceback.print_exc()
             if _roster_ui and not self.panel:
                 import sys
                 self.panel = _roster_ui.Panel(sys.modules[__name__], self)

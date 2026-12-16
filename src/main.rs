@@ -177,7 +177,7 @@ fn setup(groups: Option<api::Setup>) -> Result<Option<api::Setup>, Code> {
         })
         .transpose()
 }
-#[derive(Deserialize, Serialize, PartialEq, Clone, utoipa::ToSchema)]
+#[derive(Deserialize, Serialize, PartialEq, Hash, Clone, utoipa::ToSchema)]
 struct RoomRules {
     levels: Vec<u8>,
     slot: Vec<u32>,
@@ -1446,6 +1446,77 @@ fn lookup_card(
     Ok(Json(None))
 }
 
+fn garage_revision(h: &Hangar, rules: Option<&RoomRules>) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    h.content_revision.hash(&mut hash);
+    rules.hash(&mut hash);
+    format!("{:x}", hash.finish())
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct RosterQuery {
+    room: RoomKey,
+    /// Идентификатор игрока и последняя известная версия, пустая строка при открытии.
+    players: Map<String, String>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct RosterUpdate {
+    version: String,
+    revision: String,
+    progress: Option<api::EventStatus>,
+}
+
+/// Изменения ангаров и прогресса участников для открытого окна команды.
+#[utoipa::path(post,path="/v1/roster",tag="Мод",operation_id="mod_roster",
+security(("modToken"=[])),request_body=RosterQuery,
+responses((status=200,description="Только изменившиеся участники",body=std::collections::BTreeMap<String,RosterUpdate>),
+(status=400,description="До 64 игроков",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
+async fn mod_roster(
+    State(app): State<Shared>,
+    _access: Access,
+    Json(q): Json<RosterQuery>,
+) -> Reply<Map<String, RosterUpdate>> {
+    if q.players.len() > 64 || q.players.iter().any(|(id, v)| !numeric(id) || v.len() > 64) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let room = RoomInput::Key(q.room).into_key()?;
+    let db = app.db.lock().unwrap();
+    let at = now();
+    let mut out = Map::new();
+    for (id, known) in q.players {
+        let h = db.hangars.get(&id);
+        let rules = db
+            .slots
+            .get(&id)
+            .filter(|s| s.room == room && at.saturating_sub(s.at) < 25000)
+            .and_then(|s| s.rules.as_ref());
+        let revision = h.map(|h| garage_revision(h, rules)).unwrap_or_default();
+        let progress = h.and_then(|h| {
+            db.disk
+                .as_ref()
+                .and_then(|conn| progress::latest(conn, &h.clan, &id))
+        });
+        let version = format!(
+            "{}:{}",
+            revision,
+            progress.as_ref().map_or(0, |p| p.score.at)
+        );
+        if known != version {
+            out.insert(
+                id,
+                RosterUpdate {
+                    version,
+                    revision,
+                    progress,
+                },
+            );
+        }
+    }
+    Ok(Json(out))
+}
+
 /// Краткий список машин игрока для панели Scaleform. Учитывает его ограничения в этой команде. progress содержит задачи последнего события клана игрока при наличии данных.
 #[utoipa::path(post,path="/v1/vehicles",tag="Мод",operation_id="mod_vehicles",
 security(("modToken"=[])),request_body=PlayerRequest,
@@ -1483,6 +1554,7 @@ async fn mod_vehicles(
         tanks.push(v.clone());
     }
     Ok(Json(Some(api::Vehicles {
+        revision: garage_revision(h, rules),
         tanks,
         age: at.saturating_sub(h.at),
         restricted: rules.is_some(),
@@ -1845,6 +1917,7 @@ async fn serve(port: u16) {
                 .routes(routes!(sync))
                 .routes(routes!(mod_player))
                 .routes(routes!(mod_vehicles))
+                .routes(routes!(mod_roster))
                 .routes(routes!(mod_tank))
                 .layer(DefaultBodyLimit::max(65536)),
         )

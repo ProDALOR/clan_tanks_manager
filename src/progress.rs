@@ -254,17 +254,21 @@ pub async fn list(
 pub fn latest(conn: &Connection, clan: &str, player: &str) -> Option<api::EventStatus> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT title,at,data FROM event_progress
+            "SELECT title,at,data,dates FROM event_progress
  WHERE clan=?1 AND player=?2 AND event=(
  SELECT event FROM event_progress WHERE clan=?1 ORDER BY at DESC,event LIMIT 1)",
         )
         .ok()?;
-    let (title, at, data): (String, u64, String) = stmt
+    let (title, at, data, dates): (String, u64, String, String) = stmt
         .query_row(params![clan, public_id(player)], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .ok()?;
     let mut score: api::Score = serde_json::from_str(&data).ok()?;
     score.at = at;
-    Some(api::EventStatus { title, score })
+    Some(api::EventStatus {
+        title,
+        score,
+        dates,
+    })
 }
