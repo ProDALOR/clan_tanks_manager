@@ -115,6 +115,7 @@ class Panel(object):
         self.drawing = False
         self.group = 0
         self.filters = {}
+        self.single_level = 0
         self.bounds = None
         self.web = False
 
@@ -509,15 +510,17 @@ class Panel(object):
         def option(field, key, label, n, selected):
             return dict(key='pick:%s:%s'%(field,key),text=u'%s · %d'%(label,n),selected=selected)
         levels = Counter(t['level'] for t in tanks)
-        if self.level not in levels:
+        self.single_level = next(iter(levels)) if len(levels)==1 else 0
+        if levels and self.level not in levels:
             self.level = 0
         self.filters['level'] = [option('level',0,u'Все',len(tanks),not self.level)]+[
             option('level',i,m.LEVELS[i],levels[i],self.level==i) for i in sorted(levels,reverse=True)]
         if self.level:
             tanks = [t for t in tanks if t['level']==self.level]
         classes = Counter(t.get('type') for t in tanks)
-        self.kinds.intersection_update(i for i,(name,_) in enumerate(TYPES) if classes[name])
-        self.filters['type'] = [dict(key='pick:type:%d'%i,icon=m.game_image('icons/filters/tanks',name,22,22),
+        if classes:
+            self.kinds.intersection_update(i for i,(name,_) in enumerate(TYPES) if classes[name])
+        self.filters['type'] = [dict(key='pick:type:%d'%i,icon=m.game_image('icons/filters/tanks',name,27,17),
             available=bool(classes[name]),selected=i in self.kinds) for i,(name,_) in enumerate(TYPES)]
         if self.kinds:
             names = set(TYPES[i][0] for i in self.kinds)
@@ -651,7 +654,9 @@ class Panel(object):
             # The server filters by the inspected player's own slot. Local bans
             # belong only to the current account, never another participant.
             rules = (room.rules or {}) if pid == room.player else {}
-            levels = [] if restricted else allowed
+            # A server-side restriction may only describe a slot. The
+            # division still applies to every participant, even on first sync.
+            levels = allowed if room.kind=='fort' or pid==room.player or not restricted else []
             permitted = set(rules.get('slot') or ())
             blocked = set(rules.get('blocked') or ())
             tanks = [t for t in tanks if (not levels or t['level'] in levels)
@@ -751,7 +756,7 @@ class Panel(object):
                     cells.append(m.font(dict(TYPES).get(t.get('type'),u''),m.MUTED,12))
                     widths.append(31)
                 left = len(cells)
-                name_width = 408-sum(widths)-3*25-74
+                name_width = 408-sum(widths)-3*39-74
                 cells.append(m.font(t['name'],m.ACCENT if opened else m.BRIGHT,13))
                 widths.append(name_width)
                 gear = self.previews.get(t['cd'])
@@ -760,9 +765,14 @@ class Panel(object):
                 for i in range(3):
                     item = (gear[i] or {}) if gear and i<len(gear) else {}
                     if gear is not None and i>=len(gear):
-                        empty.append(sum(widths)+3)
+                        empty.append(sum(widths)+10)
                     cells.append(m.game_image('icons/artefact',item.get('icon'),20,20) or m.font(item.get('name','')[:2],m.MUTED,11))
-                    widths.append(25)
+                    variant = item.get('variant')
+                    if variant in m.VARIANTS:
+                        cells.append(m.tile(variant,15,18))
+                        widths.extend([22,17])
+                    else:
+                        widths.append(39)
                 cells.append(u'' if ready_dot else m.font(STATES.get(status,u'—'),RED,11))
                 widths.append(74)
                 bg = 0x47351f if opened else 0x171816
@@ -773,7 +783,11 @@ class Panel(object):
             rows.append(dict(key=key,cells=cells,widths=widths,color=bg,bars=bars,left=left,empty=empty,marked=marked,meter=meter,readyDot=ready_dot,height=38 if key.startswith('kit:') else 24 if key.startswith('v:') else 20))
         if self.parent:
             title = players[self.expanded][0]+count
-            labels = [m.LEVELS[self.level] if self.level else u'Уровень',u'',FILTERS[self.status],u'Сброс']
+            tier = self.single_level or self.level
+            if len(allowed)==1 and (room.kind=='fort' or self.expanded==room.player):
+                tier = allowed[0]
+            level_label = m.LEVELS[tier] if 0<tier<len(m.LEVELS) else u'Уровень'
+            labels = [level_label,u'',FILTERS[self.status],u'Сброс']
         else:
             ready = groups.values().count(1)
             title = u'CTM  ·  %s  ·  %d/%d готовы'%(MODES[room.kind],ready,ready+groups.values().count(2))

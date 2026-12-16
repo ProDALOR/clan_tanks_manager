@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.39'
+VERSION = '0.6.40'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1006,6 +1006,7 @@ class Room(object):
                 return
             self.roster_missing = None
             if room != self.room:
+                self.rules = self.rules_key = None
                 self.close_panel()
                 self.cards.clear()
                 self.vehicle_events.clear()
@@ -1050,7 +1051,17 @@ class Room(object):
                 vehicle = inventory().get(cd)
             sent = time.time()
             current_setup = compact_setup(vehicle) if cd and vehicle and vehicle.intCD == cd else None
-            key = (room, tuple(sorted(names.items())), current_setup, roles, candidate, empty)
+            # Division settings can arrive after the initial roster, even
+            # without a vehicle change. Only read the cheap level range here.
+            division = ()
+            if self.kind == 'fort':
+                try:
+                    division = tuple(sorted(set(self.view.prbEntity.getRosterSettings().getLevelsRange())))
+                except Exception:
+                    pass
+                if not division:
+                    division = tuple((self.rules or {}).get('levels', ()))
+            key = (room, tuple(sorted(names.items())), current_setup, roles, candidate, empty, division)
             if self.last == key and sent < self.retry_after:
                 self.refresh_tooltips()
                 return
@@ -1063,6 +1074,8 @@ class Room(object):
                 if empty:
                     card['unselected'] = True
             card['ready'] = names[self.player][2]
+            if division and list(division)!=(self.rules or {}).get('levels'):
+                self.rules = dict(levels=list(division),slot=[],blocked=[])
             if _publishing:
                 card['roster'] = visible_members(names)
                 for row in card['roster']:
@@ -1070,9 +1083,12 @@ class Room(object):
                         row['unselected'] = True
                     row.update(roles.get(row['player'], {}))
                 try:
-                    rules_key = (room, cd, current_setup)
+                    rules_key = (room, cd, current_setup, division)
                     if self.rules_key != rules_key or sent - self.rules_at >= 5:
-                        self.rules = room_rules(self.view.prbEntity, self.kind)
+                        rules = room_rules(self.view.prbEntity, self.kind)
+                        if division and not (rules or {}).get('levels'):
+                            rules = dict(rules or dict(slot=[],blocked=[]),levels=list(division))
+                        self.rules = rules
                         self.rules_key, self.rules_at = rules_key, sent
                     rules = self.rules
                     if rules:

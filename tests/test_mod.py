@@ -440,6 +440,24 @@ answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dic
 assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
 assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][4]
 assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
+assert messages[-1]['labels'][0]=='X'
+assert all('width="27" height="17"' in item['icon'] for item in messages[-1]['choices']['type'])
+# The division arrives after an initial slot-only reply. No reopen needed.
+original_kind,original_rules = room.kind,room.rules
+room.kind,room.rules = 'fort',None
+at,vehicles,restricted = panel.garages['2']
+panel.garages['2'] = (at,vehicles,True)
+panel.refresh()
+assert len(messages[-1]['choices']['level'])==3
+room.rules = dict(levels=[10],slot=[],blocked=[])
+panel.refresh()
+assert messages[-1]['labels'][0]=='X' and '23/23' in messages[-1]['title']
+room.rules = dict(levels=[9],slot=[],blocked=[])
+panel.refresh()
+assert messages[-1]['labels'][0]=='IX' and '1/1' in messages[-1]['title']
+room.kind,room.rules = original_kind,original_rules
+panel.garages['2'] = (at,vehicles,restricted)
+panel.refresh()
 assert messages[-1]['choices']['ready'][1]['text']==u'Готовы · 11'
 assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==5
 assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][2]
@@ -508,8 +526,9 @@ assert len(requests)==6 and '/api/loadouts?' in requests[4][0] and requests[5][0
 assert set(json.loads(requests[5][-1])['players'])=={'1','2'}
 root.poll()
 assert len(requests)==6
-requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(icon='rammer')])])))
+requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(icon='rammer',variant='exp3')])])))
 assert any('rammer.png' in cell for row in panel.rows for cell in row['cells'])
+assert any('exp3.png' in cell for row in panel.rows for cell in row['cells'])
 answer(5,**{'2':dict(version='v1',revision=None,progress=dict(dates='18.12.2026',score=dict(locked=True,level=dict(value=5,goal=6))))})
 assert '18.12' in panel.rows[0]['cells'][0] and root.rows[-1]['meter']==83
 assert len(requests)==6

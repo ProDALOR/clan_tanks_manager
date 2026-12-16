@@ -239,7 +239,7 @@ class CtmRoster extends AbstractWindowView {
                 item.addEventListener(MouseEvent.ROLL_OVER,entered);
                 item.addEventListener(MouseEvent.ROLL_OUT,left);
                 pane.addChildAt(item,pane.getChildIndex(menu));
-                field(item,3,-1,28,12);
+                field(item,0,2,32,12);
                 types.push(item);
             }
             var item=types[i];
@@ -328,17 +328,19 @@ class CtmRoster extends AbstractWindowView {
         if(!roster){
             var levels:Array<Dynamic>=choices.level;
             var multi=levels!=null && levels.length>2;
-            buttons[0].visible=multi;
+            var level=buttons[0];
+            level.mouseEnabled=level.mouseChildren=level.buttonMode=multi;
+            level.getChildAt(1).visible=multi;
             buttons[1].visible=false;
             buttons[3].visible=data.reset;
-            var start=multi ? 85 : 6;
+            var start=85;
             buttons[0].scaleX=0.78;
             classes(choices.type,start);
             buttons[2].x=start+172;
-            buttons[2].scaleX=multi && data.reset ? 0.81 : 1;
+            buttons[2].scaleX=data.reset ? 0.81 : 1;
             if(data.reset){
-                buttons[3].x=multi ? 352 : 308;
-                buttons[3].scaleX=multi ? 0.70 : 1;
+                buttons[3].x=352;
+                buttons[3].scaleX=0.70;
             }
         }
         marker.graphics.clear();
