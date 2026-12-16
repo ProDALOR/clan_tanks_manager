@@ -472,7 +472,7 @@ assert panel.nation=='GB' and messages[-1]['reset'] and '1/23' in messages[-1]['
 assert [row['key'] for row in panel.rows if row['key']]==['v:2:1000']
 panel.action('click','reset')
 assert not panel.nation and not messages[-1]['reset']
-assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==5
+assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==2
 assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][2]
 assert len(messages[-1]['rows'])==13 and u'23/23' in messages[-1]['title']
 panel.action('click','pick:ready:ready')
@@ -542,6 +542,7 @@ assert len(requests)==6
 requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(icon='rammer',variant='exp3')])])))
 assert any('rammer.png' in cell for row in panel.rows for cell in row['cells'])
 assert any('exp3.png' in cell for row in panel.rows for cell in row['cells'])
+assert all(row['widths'][-7:-1]==[22,17]*3 for row in panel.rows if row['key'].startswith('v:'))
 answer(5,**{'2':dict(version='v1',revision=None,progress=dict(dates='18.12.2026',score=dict(locked=True,level=dict(value=5,goal=6))))})
 assert '18.12' in panel.rows[0]['cells'][0] and root.rows[-1]['meter']==83
 assert len(requests)==6
@@ -659,7 +660,9 @@ try:
     outgoing = []
     def record(url, cb, headers, timeout, method, data):
         import zlib
-        payload = zlib.decompress(data) if dict(headers).get('Content-Encoding') == 'deflate' else data
+        import base64
+        assert '\0' not in data
+        payload = zlib.decompress(base64.b64decode(data)) if dict(headers).get('Content-Type') == 'application/x-ctm-zlib-base64' else data
         outgoing.append(json.loads(payload))
         fetch(url, cb, headers, timeout, method, data)
     sys.modules['BigWorld'].fetchURL = record
@@ -668,21 +671,22 @@ try:
     assert len(outgoing[-1]['tanks']) == 1
     mod.export_hangar(False)
     assert outgoing[-1]['base'] and outgoing[-1]['tanks'] == []
-    large = [dict(detail, cd=i) for i in range(1, 21)]
+    large = [dict(detail, cd=i) for i in range(1, 271)]
     before = len(outgoing)
     mod.send_hangar(2, large, True)
     assert len(outgoing) == before + 1
-    assert len(json.load(urllib2.urlopen(endpoint))['players'][0]['tanks']) == 20
+    assert len(json.load(urllib2.urlopen(endpoint))['players'][0]['tanks']) == 270
     # A rejected compressed request gets one plain retry, even if the retry fails.
     import zlib
     attempts = []
     def reject_body(url, cb, headers, timeout, method, data):
-        coding = dict(headers).get('Content-Encoding')
-        attempts.append((coding, json.loads(zlib.decompress(data) if coding else data)))
+        import base64
+        coding = dict(headers).get('Content-Type')
+        attempts.append((coding, json.loads(zlib.decompress(base64.b64decode(data)) if coding != 'application/json' else data)))
         cb(Obj(responseCode=400))
     sys.modules['BigWorld'].fetchURL = reject_body
     mod.send_hangar(2, large, True)
-    assert [coding for coding, payload in attempts] == ['deflate', None]
+    assert [coding for coding, payload in attempts] == ['application/x-ctm-zlib-base64', 'application/json']
     assert attempts[0][1]['tanks'] == attempts[1][1]['tanks']
     assert not mod._compress_upload
     sys.modules['BigWorld'].fetchURL = fetch

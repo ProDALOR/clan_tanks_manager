@@ -341,8 +341,16 @@ class Panel(object):
                 return
             tanks = [t for t in tanks if isinstance(t,dict) and isinstance(t.get('cd'),(int,long))
                      and isinstance(t.get('level'),(int,long)) and 0<t['level']<len(mod.LEVELS)]
+            # The last accepted local export also works with servers predating filled.
+            upload = getattr(mod,'_last_upload',None)
+            local = upload[2] if upload and str(upload[0])==player else {}
             for tank in tanks:
                 tank['nation'] = nation_key(tank)
+                if local:
+                    setup = local.get(tank['cd'],{}).get('details',{}).get('loadout',{})
+                    groups = [setup.get(k) for k in ('optDevices','consumables')]
+                    if all(isinstance(items,list) for items in groups):
+                        tank['filled'] = sum(min(3,len(items)) for items in groups)
             tanks.sort(key=vehicle_order)
             progress = data.get('progress') or {}
             self.progress[player] = progress if isinstance(progress,dict) else {}
@@ -510,7 +518,10 @@ class Panel(object):
             if field=='level':
                 self.level = int(option)
             elif field=='type':
-                self.kinds.symmetric_difference_update([int(option)])
+                if option=='all':
+                    self.kinds.clear()
+                else:
+                    self.kinds.symmetric_difference_update([int(option)])
             elif field=='nation':
                 self.nation = option
             elif field=='ready':
@@ -549,8 +560,13 @@ class Panel(object):
         classes = Counter(t.get('type') for t in tanks)
         if classes:
             self.kinds.intersection_update(i for i,(name,_) in enumerate(TYPES) if classes[name])
-        self.filters['type'] = [dict(key='pick:type:%d'%i,icon=m.game_image('icons/filters/tanks',name,27,17),
-            available=bool(classes[name]),selected=i in self.kinds) for i,(name,_) in enumerate(TYPES)]
+        menu = [dict(key='pick:type:all',text=u'Все классы',icon=m.game_image('icons/filters/tanks','all',27,17),selected=not self.kinds)]
+        for i,(name,label) in enumerate(TYPES):
+            if classes[name]:
+                item = option('type',i,label,classes[name],i in self.kinds)
+                item['icon'] = m.game_image('icons/filters/tanks',name,27,17)
+                menu.append(item)
+        self.filters['type'] = menu
         if self.kinds:
             names = set(TYPES[i][0] for i in self.kinds)
             tanks = [t for t in tanks if t.get('type') in names]
@@ -806,14 +822,11 @@ class Panel(object):
                 for i in range(3):
                     item = (gear[i] or {}) if gear and i<len(gear) else {}
                     if gear is not None and i>=len(gear):
-                        empty.append(sum(widths)+10)
+                        empty.append(sum(widths)+2)
                     cells.append(m.game_image('icons/artefact',item.get('icon'),20,20) or m.font(item.get('name','')[:2],m.MUTED,11))
                     variant = item.get('variant')
-                    if variant in m.VARIANTS:
-                        cells.append(m.tile(variant,15,18))
-                        widths.extend([22,17])
-                    else:
-                        widths.append(39)
+                    cells.append(m.tile(variant,15,18) if variant in m.VARIANTS else u'')
+                    widths.extend([22,17])
                 cells.append(u'' if ready_dot else m.font(STATES.get(status,u'—'),RED,11))
                 widths.append(74)
                 bg = 0x47351f if opened else 0x171816
@@ -828,7 +841,8 @@ class Panel(object):
             if len(allowed)==1 and (room.kind=='fort' or self.expanded==room.player):
                 tier = allowed[0]
             level_label = m.LEVELS[tier] if 0<tier<len(m.LEVELS) else u'Уровень'
-            labels = [level_label,u'',FILTERS[self.status],u'Сброс']
+            kind = u' + '.join(TYPES[i][1] for i in sorted(self.kinds)) or u'Класс'
+            labels = [level_label,kind if len(self.kinds)<3 else u'Классы · %d'%len(self.kinds),FILTERS[self.status],u'Сброс']
         else:
             ready = groups.values().count(1)
             title = u'CTM  ·  %s  ·  %d/%d готовы'%(MODES[room.kind],ready,ready+groups.values().count(2))

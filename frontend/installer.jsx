@@ -57,11 +57,11 @@ async function install({mods,folder},name,data,config,personal){
   }
   return 'Мод установлен. '+(!configure?'Сохранены прежние настройки. ':personal?'Синхронизация включена. ':'Включён режим просмотра. ')+'Запустите игру.'
 }
-export function InstallButton({footer=false}){
+export function InstallButton(){
   const [open,show]=useState(false)
-  return <><button className={footer?'downloadLink':'installButton'} onClick={()=>show(true)}>
-    {!footer&&<i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></i>}
-    {footer?'Скачать мод':'Установить мод'}</button>
+  return <><button className="installButton" title="Установить мод" aria-label="Установить мод" onClick={()=>show(true)}>
+    <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></i>
+    Установить мод</button>
     {open&&<Installer close={()=>show(false)}/>}</>
 }
 function Installer({close}){

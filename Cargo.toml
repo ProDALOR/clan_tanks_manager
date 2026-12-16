@@ -1,6 +1,6 @@
 [package]
 name = "clan-tanks-manager"
-version = "0.6.41"
+version = "0.6.42"
 edition = "2024"
 
 [[bin]]
@@ -8,6 +8,7 @@ name = "clan-cards"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 flate2 = "1"
 axum = "0.8"
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","sync","time"] }

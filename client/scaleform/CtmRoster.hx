@@ -13,7 +13,7 @@ class CtmRoster extends AbstractWindowView {
     private var pane:Sprite;
     private var list:Array<Sprite>;
     private var buttons:Array<Sprite>;
-    private var types:Array<Sprite> = [];
+    private var nation:Sprite;
     private var flag:TextField;
     private var info:TextField;
     private var menu:Sprite;
@@ -49,6 +49,10 @@ class CtmRoster extends AbstractWindowView {
         }
         button(6,365,45,"prev");
         button(369,365,45,"next");
+        nation=button(83,5,50,"nation");
+        buttons.pop();
+        nation.visible=false;
+        flag=field(nation,4,2,32,12);
         info = field(pane,54,367,313,13);
         info.defaultTextFormat = new TextFormat("$TextFont",13,0xbab59f,null,null,null,null,null,flash.text.TextFormatAlign.CENTER);
         marker=new Sprite();
@@ -84,7 +88,7 @@ class CtmRoster extends AbstractWindowView {
             slot.graphics.endFill();
             field(slot,3,1,w-5,13);
         }
-        if(buttons.length<3) {
+        if(buttons.length<3 || key=="nation") {
             var arrow=new Sprite();
             arrow.mouseEnabled=false;
             arrow.graphics.beginFill(0xc9bea5);
@@ -152,7 +156,7 @@ class CtmRoster extends AbstractWindowView {
             row.graphics.drawRect(0,0,w,25);
             row.graphics.endFill();
             var pad=6;
-            if(slot.name=="nation"){
+            if(slot.name=="nation" || slot.name=="type"){
                 field(row,4,2,32,12).htmlText=item.icon;
                 pad=38;
             }
@@ -167,7 +171,7 @@ class CtmRoster extends AbstractWindowView {
     private function clicked(e:MouseEvent):Void {
         var slot:Sprite=cast e.currentTarget;
         var key=slot.name;
-        if(choices!=null && (key=="level" || key=="nation" || key=="ready")){
+        if(choices!=null && (key=="level" || key=="nation" || key=="type" || key=="ready")){
             showMenu(slot,Reflect.field(choices,key));
             return;
         }
@@ -234,33 +238,12 @@ class CtmRoster extends AbstractWindowView {
         send("click",e.delta>0?"up":"down");
     }
 
-    private function classes(options:Array<Dynamic>,start:Int):Void {
-        if(options==null) return;
-        for(i in 0...options.length){
-            if(i==types.length){
-                var item=new Sprite();
-                item.mouseChildren=false;
-                item.y=5;
-                item.addEventListener(MouseEvent.CLICK,clicked);
-                item.addEventListener(MouseEvent.ROLL_OVER,entered);
-                item.addEventListener(MouseEvent.ROLL_OUT,left);
-                pane.addChildAt(item,pane.getChildIndex(menu));
-                field(item,-1,2,32,12);
-                types.push(item);
-            }
-            var item=types[i];
-            var option=options[i];
-            item.x=start+i*30;
-            item.name=option.key;
-            item.mouseEnabled=item.buttonMode=option.available;
-            item.alpha=option.available ? 1 : 0.32;
-            item.graphics.clear();
-            item.graphics.beginFill(option.selected ? 0x805326 : 0x35352e);
-            item.graphics.drawRect(0,0,28,25);
-            item.graphics.endFill();
-            var icon:TextField=cast item.getChildAt(0);
-            if(icon.htmlText!=option.icon) icon.htmlText=option.icon;
-        }
+    private function filterButton(slot:Sprite,x:Int,w:Int,original:Int,enabled:Bool):Void {
+        slot.x=x;
+        slot.getChildAt(0).width=w;
+        slot.getChildAt(1).x=w-original;
+        slot.getChildAt(1).visible=enabled;
+        slot.mouseEnabled=slot.mouseChildren=slot.buttonMode=enabled;
     }
 
     private var lastBounds:String="";
@@ -333,35 +316,20 @@ class CtmRoster extends AbstractWindowView {
         }
         if(!roster){
             var levels:Array<Dynamic>=choices.level;
-            var multi=levels!=null && levels.length>2;
-            var level=buttons[0];
-            level.mouseEnabled=level.mouseChildren=level.buttonMode=multi;
-            level.getChildAt(1).visible=multi;
             var nations:Array<Dynamic>=choices.nation;
-            var selector=buttons[1];
-            selector.name="nation";
-            selector.x=69;
-            selector.visible=nations!=null && nations.length>1;
-            if(flag==null){
-                selector.getChildAt(0).width=44;
-                selector.getChildAt(1).x=-49;
-                flag=field(selector,1,2,32,12);
-            }
-            if(selector.visible){
+            var kinds:Array<Dynamic>=choices.type;
+            filterButton(buttons[0],6,73,97,levels!=null && levels.length>2);
+            nation.visible=nations!=null && nations.length>1;
+            if(nation.visible){
                 for(option in nations) if(option.selected) flag.htmlText=option.icon;
-                selector.mouseChildren=selector.mouseEnabled=selector.buttonMode=nations.length>2;
-                selector.getChildAt(1).visible=nations.length>2;
-                flag.x=nations.length>2 ? 1 : 7;
+                filterButton(nation,83,50,50,nations.length>2);
+                flag.x=nations.length>2 ? 4 : 10;
             }
+            filterButton(buttons[1],137,99,93,kinds!=null && kinds.length>1);
+            filterButton(buttons[2],240,101,114,choices.ready!=null);
             buttons[3].visible=data.reset;
-            level.scaleX=0.62;
-            classes(choices.type,116);
-            buttons[2].x=266;
-            buttons[2].scaleX=data.reset ? 0.73 : 1;
-            if(data.reset){
-                buttons[3].x=352;
-                buttons[3].scaleX=0.70;
-            }
+            buttons[3].x=345;
+            buttons[3].getChildAt(0).width=69;
         }
         marker.graphics.clear();
         if(roster){

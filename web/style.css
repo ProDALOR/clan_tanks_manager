@@ -422,7 +422,6 @@ main.wrap{padding-bottom:32px}
 #preview .spec{min-height:56px;background:linear-gradient(115deg,#22272e,#1b1e24);padding:6px 0}
 .meter{display:block;position:relative;margin:7px 0 0;width:100%;height:4px;overflow:hidden;border-radius:4px;background:#40464f}
 .meter i{display:block;height:100%;background:var(--accent)}.meter b{position:absolute;height:100%;top:0;width:3px;background:#22272e}
-.crewMeter i{background:#78dcb0}.partial i{background:#fa996e}
 .setupPopup .mini,#hover .mini{isolation:isolate;padding:8px 9px;min-height:90px;background:radial-gradient(ellipse at 80% 60%,#c7804266,transparent 64%),linear-gradient(90deg,#1c2026 9%,#1c20264d),url(hero.png) center 55%/cover;border-radius:9px;overflow:hidden}
 .setupPopup .mini img,#hover .mini img{width:56%;height:100%;top:0;right:-2%;z-index:-1;filter:drop-shadow(0 9px 5px #000a)}
 .mini .muted{display:block;max-width:50%}
@@ -447,7 +446,6 @@ main.wrap{padding-bottom:32px}
 .crewWarning{margin:-5px 0 11px;color:#ff9b79}
 #preview .meta{flex-wrap:wrap;max-width:49%}
 #preview .info .actions{max-width:55%}
-#preview .crewMeter{height:7px}
 @media(max-width:760px){
 
  #preview .info .actions{max-width:100%}
@@ -461,7 +459,7 @@ main.wrap{padding-bottom:32px}
 #root{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 #root>main{flex:1;margin:0 auto}
 .portalHeader{background:#14171df2;border-bottom:1px solid var(--border)}
-.portalBar,.portalBrand,.portalFooter .wrap,.footerLinks{display:flex;align-items:center}
+.portalBar,.portalBrand{display:flex;align-items:center}
 .portalBar{min-height:48px;gap:10px;white-space:nowrap}
 .portalBrand{gap:12px;font-size:20px;font-weight:800;letter-spacing:.1px}
 .portalBrand b{background:linear-gradient(115deg,#fa5622,#c44016);box-shadow:0 2px 12px #f2532238;color:white;border-radius:4px;padding:5px 10px;font-size:16px;line-height:22px;font-weight:900}
@@ -475,11 +473,6 @@ main.wrap{padding-bottom:32px}
 .portalBar .changeClan{border:0;padding:0;color:#ff9b79;gap:5px}
 .portalBar .modeLink{margin-left:auto;background:#20242d;border:1px solid #303541;border-radius:5px;line-height:18px;padding:8px 12px;font-size:13px}
 .portalBar .modeLink:hover,#refresh:hover{border-color:var(--brand);color:white}
-.portalFooter{background:#0d0f13;border-top:1px solid var(--border);padding:12px 0;margin-top:16px}
-.portalFooter .wrap{justify-content:space-between;gap:18px}
-.portalFooter strong{color:#f1f3f5;display:block;margin-bottom:6px}
-.portalFooter span{font-size:12px}
-.footerLinks{gap:22px;font-weight:600}
 .roomCover{border-left:3px solid var(--brand)}
 .clanSearch:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px #f253221c}
 .clanSearch input:focus-visible{outline:none}
@@ -496,9 +489,6 @@ main.wrap{padding-bottom:32px}
   .portalBar .title{order:3;flex:0 0 100%;border-top:1px solid var(--border);padding-top:5px;gap:5px}
   .portalBar #source{white-space:normal;text-align:right}
   .portalBar .changeClan{max-width:45%;overflow:hidden}
-  .portalFooter .wrap{flex-direction:column;align-items:start}
-  .portalFooter{margin-top:10px;padding:9px 0}
-  .footerLinks{flex-wrap:wrap;gap:12px 18px}
 }
 @media(max-width:490px){
   .portalBar:not(:has(.modeLink)) #help{margin-left:auto}
@@ -579,7 +569,6 @@ main.wrap{padding-bottom:32px}
 .evGauge>div{background:#333a46;border-radius:4px;height:4px;overflow:hidden;margin-top:7px}
 .evGauge i{display:block;background:var(--accent);height:100%;border-radius:4px}
 .evGauge.finished i{background:var(--green)}.evGauge.locked span{color:var(--dim)}.evGauge.locked i{background:#8993a2}
-.evStamp,.evGuide{font-size:12px}.evStamp{white-space:nowrap}
 .evGuide{padding:7px 10px;line-height:1.5;gap:5px 16px}.evGuide summary{cursor:pointer;color:var(--accent)}
 .evGuide details[open]{flex-basis:100%}.evGuide p{margin:6px 0;overflow-wrap:anywhere}
 .evScroll>p,.evBoard>p{padding:8px 20px}
@@ -767,7 +756,6 @@ main.wrap{padding-bottom:32px}
 #preview .spec{min-height:48px;padding:4px 0;font-size:12px}
 #preview .scene{bottom:48px}
 #preview .spec strong{font-size:13px}
-#preview .crewMeter{height:4px}
 #panel .tankBanner{min-height:92px;padding-block:6px}
 #panel .inner,#hover,.setupPopup{padding:9px}
 .setupPopup .mini,#hover .mini{min-height:72px;padding:5px 8px}
@@ -860,12 +848,125 @@ main.wrap{padding-bottom:32px}
  .teamList h2{gap:5px}
 }
 
-.roomSummary{font-size:12px;color:#c1cad6;font-variant-numeric:tabular-nums}
 .team .teamHead{flex-wrap:wrap}
-@media(max-width:760px){.roomSummary{width:100%}}
 
 .filters .toggleAll{height:34px;padding:0 9px;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;color:#ffaf8a;font-size:12px;border:1px solid #444a54;border-radius:6px;background:#202630}
 .filters .toggleAll svg{width:14px;height:14px}
 .filters .toggleAll[aria-expanded=true] svg{transform:rotate(90deg)}
 .filters .toggleAll:hover:not(:disabled){border-color:var(--accent)}
 .filters .toggleAll:disabled{opacity:.5;cursor:default}
+
+/* Navigation and compact vehicle inspection */
+.portalHeader .portalBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 0;min-height:44px}
+.portalBar #rooms{order:1;border:0;padding:0;gap:3px;margin:0 auto 0 0;min-height:32px;flex-wrap:nowrap}
+.portalBar #rooms button{padding:5px 8px;white-space:nowrap}
+.portalBar .title{order:0;flex:0 1 auto;padding:0;border:0;gap:4px}
+.portalBar .title #source{display:inline-flex;min-width:14px;justify-content:center;align-items:center;margin:0}
+.portalBar .modeLink,.portalBar .installButton,.portalBar #help{order:2}
+.portalBar button.installButton{margin-left:auto}
+.filters select.nationFilter{height:34px;width:95px;flex:0 0 95px;font-size:12px}
+.filters .search{min-width:132px}
+.teamList.observer{grid-column:1/-1}
+#preview .spec{display:flex;align-items:center;min-height:26px;padding:3px 1px;flex-wrap:wrap;gap:2px}
+#preview .spec>div{display:flex;align-items:center;gap:4px;font-size:12px;padding:0 8px;min-width:0}
+#preview .scene{bottom:27px}
+#preview .scene img{max-height:125px}
+#preview .info{padding:6px 10px}
+#preview .info h1{font-size:21px;line-height:1.15}
+#preview .info .previewBadges,#preview .info .actions{display:inline-flex;vertical-align:middle;gap:4px;margin:2px 6px 0 0}
+.inlineDetails .quick.inlineKit{display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 10px}
+.inlineDetails .quick.inlineKit>div{flex:0 1 auto;min-width:0}
+.inlineDetails .quick.inlineKit .slots{display:flex;gap:4px}
+.inlineDetails .quick.inlineKit .slotWrap{width:37px}
+.inlineDetails .quick.inlineKit .labels small,.inlineDetails .ammoName{display:none}
+.inlineDetails .quick.inlineKit .slot,.inlineDetails .quick.inlineKit .ammo img{height:32px}
+.crewFold summary{cursor:pointer;color:var(--accent);padding:5px 9px;font-size:12px}
+.evHead{padding:7px 10px;gap:6px}
+.evHead h2{font-size:17px}
+.evTools{padding:6px 8px}
+.evTools .mobileSort{display:none}
+@media(max-width:980px){
+ .portalHeader .portalBar{gap:4px}
+ .portalBar .modeLink,.portalBar button.installButton{font-size:0;gap:0;padding:5px}
+ .portalBar .modeLink i,.portalBar button.installButton i{display:flex}
+ .portalBar #rooms button{font-size:12px;padding:5px}
+}
+@media(max-width:760px){
+ .portalHeader .portalBar{min-height:38px;gap:3px}
+ .portalBar .title .changeClan{max-width:113px;gap:3px}
+ .portalHeader .portalBar #rooms{order:4;flex:1 0 100%;min-height:29px;display:flex}
+ .portalBar #rooms button{flex:1;justify-content:center;font-size:13px;padding:4px 3px}
+ .portalBar .title #refresh,.portalBar #help{margin:0;width:26px}
+ .portalBar .title{gap:2px}
+ .portalBar .title #source{min-width:10px}
+ .portalBar .title~.modeLink{margin-left:auto}
+ .portalBar .installButton~.modeLink{margin-left:0}
+ .filters,.inRoom .filters{display:flex;gap:4px;margin:5px 0}
+ .filters select.nationFilter,.filters .taskOrder,.filters input,.filters #state,.filters .toggleAll{height:30px;font-size:12px}
+ .filters .search{flex:1 1 124px;width:auto;min-width:108px}
+ .filters select.nationFilter{flex-basis:82px}
+ .filters #state{font-size:11px;padding:3px 6px}
+ .inRoom .teamHead{margin:4px 0;gap:4px 10px}
+ .teamHead .counts{gap:3px;flex-wrap:wrap}
+ .counts .count{font-size:11px;padding:3px 5px}
+ #board aside .caption{display:none}
+ #board aside #roster{display:flex;flex-wrap:nowrap;overflow-x:auto;max-height:54px}
+ #board #roster .member{flex:0 0 148px}
+ #preview .info h1{font-size:17px}
+ #preview .scene img{max-height:90px}
+ #preview .info{padding:5px 7px}
+ #preview .player,#preview .meta{font-size:11px;gap:3px;max-width:65%}
+ #preview .spec>div{font-size:11px;padding:0 5px}
+ .inlineDetails .quick.inlineKit{gap:4px 12px;padding:5px 7px}
+ .inlineDetails .quick.inlineKit .slotWrap{width:32px}
+ .inlineDetails .quick.inlineKit .slot,.inlineDetails .quick.inlineKit .ammo img{height:28px}
+ .evTools .mobileSort{display:inline-flex;max-width:135px;font-size:12px}
+ .evScroll{max-height:none;overflow:visible}
+ .evScroll table,.evScroll tbody{display:block;width:100%}
+ .evScroll thead{display:none}
+ .evScroll tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid #444d5a;margin-bottom:6px;background:#191d24}
+ .evScroll tbody th:first-child{position:static;grid-column:1/-1;min-width:0;max-width:none;display:flex;align-items:center;gap:8px;background:#262c36;box-shadow:none;padding:6px 8px}
+ .evScroll tbody td{min-width:0;display:block;padding:4px 8px;font-size:12px;overflow-wrap:anywhere}
+ .evScroll td:before{content:attr(data-label);font-size:11px;color:#aab5c4;display:block}
+ .evScroll .evGauge{min-width:0}
+}
+.crewFold{position:relative}
+.crewFold .skillHeading{position:absolute;top:4px;right:9px;max-width:56%;margin:0;pointer-events:none}
+.crewFold .skillHeading span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#preview .actions:empty{display:none}
+.inlineDetails .inlineKit .booster{min-width:0}
+@media(max-width:760px){
+ .inlineDetails .quick.inlineKit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+ .inlineDetails .quick.inlineKit>div{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+ .inlineDetails .quick.inlineKit h4{display:none}
+ .inlineDetails .quick.inlineKit .ammo{display:flex}
+ .inlineDetails .quick.inlineKit .ammo>span{display:flex;flex-direction:row;width:auto;gap:0;align-items:center;flex-wrap:nowrap}
+ .inlineDetails .quick.inlineKit .ammo img{width:24px;height:24px}
+ .inlineDetails .quick.inlineKit .ammo strong{font-size:10px}
+ .inlineDetails .quick.inlineKit .booster .slotWrap{width:32px}
+ .inlineDetails .quick.inlineKit .booster:before{content:'Инструкция';font-size:10px;color:#b5becb}
+ #preview .info .previewBadges{position:absolute;top:4px;right:1px}
+ #preview .scene{top:22px}
+ #preview .info h1{max-width:64%}
+ #preview .meta{line-height:1.3}
+ .evTools{gap:4px}
+ .evTools input{min-width:90px}
+}
+
+.filters .filterToggle{display:none}
+@media(max-width:760px){
+ .filters .filterToggle{display:inline-flex;order:1;font-size:12px;gap:4px;padding:4px 7px;min-height:30px;border:1px solid var(--border);border-radius:6px;background:#1a1f26}
+ .filters .filterToggle svg{height:13px;width:13px}
+ .filters.showFilters .filterToggle{color:var(--accent)}
+ .filters.showFilters .filterToggle svg{transform:rotate(90deg)}
+ .filters:not(.showFilters) :is(.nationFilter,#type,#tier,#state,.taskOrder){display:none}
+ .filters .search{order:0}
+ .filters #reset{order:2}
+ .filters .toggleAll{order:3;max-width:38%;padding:0 6px}
+ .filters .nationFilter,.filters #tier,.filters #type,.filters #state,.filters .taskOrder{order:4}
+ .filters .taskOrder{flex:1}
+ .filters .toggleAll i{display:none}
+ .filters .search input{padding-right:3px}
+ .filters .search{flex-basis:95px}
+ .crewFold .skillHeading{max-width:50%}
+}

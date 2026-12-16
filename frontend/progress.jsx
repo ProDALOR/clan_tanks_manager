@@ -146,7 +146,7 @@ export default function Progress({clan,players,demo,refresh}){
   const count=state=>state==='all'?rows.length:rows.filter(r=>r.state===state).length
   const hasLevel=rows.some(r=>r.score?.level)
   const hasCoupons=rows.some(r=>r.score?.coupons!=null)
-  const metric=r=>sort.key==='coupons'?r.score?.coupons:sort.key==='time'?r.score?.at:sort.key==='level'?percent(r.score?.level):percent(r.cells.get(sort.key))
+  const metric=r=>sort.key==='coupons'?r.score?.coupons:sort.key==='level'?percent(r.score?.level):percent(r.cells.get(sort.key))
   const visible=rows.filter(r=>(filter==='all'||filter===r.state)&&r.name.toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>{
     const names=a.name.localeCompare(b.name,'ru')
     if(sort.key==='name')return names*sort.dir
@@ -158,7 +158,7 @@ export default function Progress({clan,players,demo,refresh}){
     const active=sort.key===key
     return <th key={key} scope="col" aria-sort={active?(sort.dir===1?'ascending':'descending'):'none'}>
       <button title={desc||title} onClick={()=>order({key,dir:active?-sort.dir:key==='name'?1:-1})}>
-        <span>{title}</span><b>{active?(sort.dir===1?'↑':'↓'):'↕'}</b>
+        <span>{({'Чистый опыт':'★','Урон':'✦','Уничтожено':'⊗','Победы':'⚑'})[title.replace(' ↻','')]||''} {title}</span><b>{active?(sort.dir===1?'↑':'↓'):'↕'}</b>
       </button></th>
   }
   return <section className="evBoard">
@@ -172,6 +172,11 @@ export default function Progress({clan,players,demo,refresh}){
     </div>
     {error&&<p role="alert">Сервер недоступен. Показаны последние данные.</p>}
     <div className="evTools">
+      <select className="mobileSort" aria-label="Сортировка событий" value={sort.key} onChange={e=>order({key:e.target.value,dir:e.target.value==='name'?1:-1})}>
+        <option value="name">Игрок</option>{hasLevel&&<option value="level">Награды</option>}{hasCoupons&&<option value="coupons">Купоны</option>}
+        {columns.map(t=><option key={t.key} value={t.key}>{shortLabel(t.label)}</option>)}
+      </select>
+      <button className="mobileSort" aria-label="Направление сортировки" onClick={()=>order({...sort,dir:-sort.dir})}>{sort.dir===1?'↑':'↓'}</button>
       {groups.map(([key,title])=>(count(key)>0||filter===key)&&<button key={key} aria-pressed={filter===key} onClick={()=>show(key)}>{title} <b>{count(key)}</b></button>)}
       <input type="search" aria-label="Поиск игрока" placeholder="Поиск по нику" value={query} onChange={e=>search(e.target.value)}/>
     </div>
@@ -182,21 +187,21 @@ export default function Progress({clan,players,demo,refresh}){
         {hasLevel&&heading('level','Прогрессия','Общий прогресс наград')}
         {hasCoupons&&heading('coupons','Купоны','Баланс кланового магазина')}
         {columns.map(t=>heading(t.key,shortLabel(t.label)+(t.repeat?' ↻':''),shortLabel(t.label)))}
-        {heading('time','Обновлено')}
+
       </tr></thead>
       <tbody>{visible.map(r=><tr key={r.id}>
-        <th scope="row">{r.name}<small className={'evState '+r.state}>{r.state==='active'&&r.total?r.done+' из '+r.total+' задач':groups.find(g=>g[0]===r.state)[1]}</small></th>
-        {hasLevel&&<td><Gauge task={r.score?.level}/></td>}
-        {hasCoupons&&<td className="evCoupons">{r.score?.coupons==null?'—':num(r.score.coupons)}</td>}
-        {columns.map(t=><td key={t.key}><Gauge task={r.cells.get(t.key)} locked={r.score?.locked}/></td>)}
-        <td className="evStamp">{r.score?stamp(r.score.at):'—'}</td>
+        <th scope="row" title={r.score?'Обновлено '+stamp(r.score.at):'Нет отчёта'}>{r.name}{r.state==='locked'&&<small className="evState">До старта</small>}</th>
+        {hasLevel&&<td data-label="Награды"><Gauge task={r.score?.level}/></td>}
+        {hasCoupons&&<td className="evCoupons" data-label="Купоны">{r.score?.coupons==null?'—':num(r.score.coupons)}</td>}
+        {columns.map(t=><td key={t.key} data-label={shortLabel(t.label)+(t.repeat?" ↻":"")}><Gauge task={r.cells.get(t.key)} locked={r.score?.locked}/></td>)}
+
       </tr>)}</tbody></table>
       {!visible.length&&<p>Нет подходящих игроков</p>}
     </div>
     <div className="evGuide">
       <span>Данные обновляются при синхронизации ангара. Прочерк означает, что данных нет.</span>
       {columns.some(t=>t.repeat)&&<span>↻ Возобновляемые задачи считаются отдельно.</span>}
-      <details><summary>Условия задач</summary>{columns.map(t=><p key={t.key}>{t.label}{t.repeat?' ↻':''}</p>)}</details>
+
     </div>
   </section>
 }

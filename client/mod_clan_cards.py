@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.41'
+VERSION = '0.6.42'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -521,7 +521,8 @@ def upload_body(data, encoded=None):
     if _compress_upload and len(raw) >= 2048:
         try:
             import zlib
-            compressed = zlib.compress(raw, 1)
+            import base64
+            compressed = base64.b64encode(zlib.compress(raw, 1))
             if len(compressed) < len(raw):
                 return compressed, True
         except ImportError:
@@ -551,7 +552,7 @@ def send_hangar(owner, cards, full=False, encoded=None):
 
     body, compressed = upload_body(data, encoded)
     if compressed:
-        headers.append(('Content-Encoding', 'deflate'))
+        headers[-1] = ('Content-Type', 'application/x-ctm-zlib-base64')
 
     def received(response):
         global _last_upload, _compress_upload
@@ -586,7 +587,7 @@ def send_hangar(owner, cards, full=False, encoded=None):
                 schedule_export(30.0)
             else:
                 progress(0, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повторить — F9' % code)
-    print '[Clan Tanks Manager] Upload', len(data['tanks']), 'tanks,', len(body), 'bytes', 'deflate' if compressed else 'json'
+    print '[Clan Tanks Manager] Upload', len(data['tanks']), 'tanks,', len(body), 'bytes', 'zlib64' if compressed else 'json'
     BigWorld.fetchURL(_base + '/v1/hangars', received, headers, 20.0, 'POST', body)
 
 

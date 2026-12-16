@@ -919,7 +919,16 @@ async fn list(
         player.tanks = if q.name.is_some() {
             api::TankList::Full(h.tanks.clone())
         } else {
-            api::TankList::Brief(h.tanks.iter().map(|t| t.summary.clone()).collect())
+            api::TankList::Brief(
+                h.tanks
+                    .iter()
+                    .map(|t| {
+                        let mut summary = t.summary.clone();
+                        summary.filled = filled_slots(t);
+                        summary
+                    })
+                    .collect(),
+            )
         };
         player.rooms = rooms;
         player.timing = Some(h.timing.clone());
@@ -1138,7 +1147,7 @@ fn log_check(
 /// Загрузить ангар или изменения
 /// До 24 МиБ. Удаление доступно только с серверным ключом. Для изменений передайте base и removed. При конфликте базы отправьте полный снимок. tanks=null удаляет ангар.
 #[utoipa::path(post,path="/v1/hangars",tag="Мод",operation_id="upload_hangar",
-params(("Content-Encoding"=Option<String>,Header,description="identity или deflate (zlib)")),
+params(("Content-Encoding"=Option<String>,Header,description="identity или deflate (zlib). Для application/x-ctm-zlib-base64 передайте zlib в Base64 без Content-Encoding")),
 security(("modToken"=[])),request_body(content=Upload,content_type="application/json"),
 responses((status=200,description="Успешный ответ",body=api::Uploaded),
 (status=400,description="Проверьте параметры и формат данных",body=api::Error),
@@ -1156,6 +1165,10 @@ async fn upload(
     headers: HeaderMap,
     bytes: axum::body::Bytes,
 ) -> Reply<api::Uploaded> {
+    let ascii = headers.get("content-type").is_some_and(|v| {
+        v.as_bytes()
+            .eq_ignore_ascii_case(b"application/x-ctm-zlib-base64")
+    });
     let compressed = match headers.get("content-encoding") {
         None => false,
         Some(v) if v.as_bytes().eq_ignore_ascii_case(b"identity") => false,
@@ -1169,9 +1182,20 @@ async fn upload(
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if !compressed {
+        if !compressed && !ascii {
             return store_upload(&app, &bytes, access);
         }
+        // BigWorld clients can truncate binary request bodies at a NUL byte.
+        let decoded;
+        let bytes = if ascii {
+            use base64::Engine;
+            decoded = base64::engine::general_purpose::STANDARD
+                .decode(&bytes)
+                .map_err(|_| Code::BAD_REQUEST)?;
+            decoded.as_slice()
+        } else {
+            bytes.as_ref()
+        };
         let mut raw = Vec::new();
         let mut chunk = [0u8; 32768];
         let mut decoder = flate2::Decompress::new(true);
@@ -1446,6 +1470,18 @@ fn lookup_card(
     Ok(Json(None))
 }
 
+fn filled_slots(tank: &api::Tank) -> Option<u8> {
+    let loadout = &tank.details["loadout"];
+    let occupied = |key: &str| {
+        loadout[key]
+            .as_array()
+            .map(|items| items.iter().take(3).filter(|item| item.is_object()).count() as u8)
+    };
+    occupied("optDevices")
+        .zip(occupied("consumables"))
+        .map(|(equipment, supplies)| equipment + supplies)
+}
+
 fn garage_revision(h: &Hangar, rules: Option<&RoomRules>) -> String {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -1551,18 +1587,9 @@ async fn mod_vehicles(
         {
             continue;
         }
-        let loadout = &tank.details["loadout"];
-        let occupied = |key: &str| {
-            loadout[key]
-                .as_array()
-                .map(|items| items.iter().take(3).filter(|item| item.is_object()).count() as u8)
-        };
-        let filled = occupied("optDevices")
-            .zip(occupied("consumables"))
-            .map(|(equipment, supplies)| equipment + supplies);
         tanks.push(api::RosterVehicle {
             vehicle: v.clone(),
-            filled,
+            filled: filled_slots(tank),
         });
     }
     Ok(Json(Some(api::Vehicles {

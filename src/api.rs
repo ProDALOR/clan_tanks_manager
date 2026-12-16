@@ -136,6 +136,9 @@ pub struct Vehicle {
 }
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct Summary {
+    /// Заполнено слотов оборудования и снаряжения (0–6).
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub filled: Option<u8>,
     #[serde(flatten)]
     pub vehicle: Vehicle,
     pub elite: bool,
