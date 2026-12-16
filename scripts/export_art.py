@@ -14,6 +14,7 @@ FOLDERS = {
     'gui/maps/icons/artefact': 'item',
     'gui/maps/icons/shell/big': 'shell',
     'gui/maps/icons/modules': 'module',
+    'gui/maps/icons/tankmen/skills/big': 'skill',
     'gui/maps/icons/tankmen/roles/30x30': 'role',
 }
 PNG = b'\x89PNG\r\n\x1a\n'
@@ -28,6 +29,7 @@ def export(game, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     counts = Counter()
     seen = set()
+    small_skills = {}
     with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as temp:
         staging = Path(temp.name)
     try:
@@ -36,7 +38,10 @@ def export(game, output):
                 with ZipFile(path) as source:
                     for member in source.infolist():
                         folder, _, name = member.filename.rpartition('/')
-                        group = FOLDERS.get(folder)
+                        fallback = folder == 'gui/maps/icons/tankmen/skills/22x22'
+                        group = 'skill' if fallback else FOLDERS.get(folder)
+                        if folder == 'gui/maps/icons/quests/bonuses/big' and name.endswith('BattleBooster.png'):
+                            group = 'item'
                         if not group or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}\.png', name):
                             continue
                         entry = group + '/' + name
@@ -47,9 +52,17 @@ def export(game, output):
                         data = source.read(member)
                         if not data.startswith(PNG):
                             raise ValueError('Invalid PNG: ' + entry)
+                        if fallback:
+                            small_skills.setdefault(entry, data)
+                            continue
                         pack.writestr(entry, data)
                         seen.add(entry)
                         counts[group] += 1
+            for entry, data in small_skills.items():
+                if entry not in seen:
+                    pack.writestr(entry, data)
+                    seen.add(entry)
+                    counts['skill'] += 1
         if not counts['large'] or not counts['small']:
             raise ValueError('No vehicle previews found')
         with ZipFile(staging) as check:

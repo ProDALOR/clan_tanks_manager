@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use zip::ZipArchive;
 
 const GROUPS: &[&str] = &[
-    "small", "large", "nation", "item", "shell", "module", "role",
+    "small", "large", "nation", "item", "shell", "module", "role", "skill",
 ];
 const LIMIT: u64 = 4_000_000;
 
@@ -67,7 +67,7 @@ pub fn catalog() -> Catalog {
 
 /// Получить изображение из каталога
 #[utoipa::path(get,path="/art/{size}/{file}",tag="Сервис",operation_id="art_image",
-params(("size"=String,Path,description="small, large, nation, item, shell, module, role"),("file"=String,Path,description="Имя PNG")),
+params(("size"=String,Path,description="small, large, nation, item, shell, module, role, skill"),("file"=String,Path,description="Имя PNG")),
 responses((status=200,description="Успешный ответ",body=Vec<u8>,content_type="image/png"),
 (status=404,description="Нет данных",body=api::Error)))]
 pub async fn image(

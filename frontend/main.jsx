@@ -237,7 +237,13 @@ const shortDeviceNames={
   modernizedAimDrivesAimingStabilizer:'Управление огнём',modernizedTurbochargerRotationMechanism:'Мобильность',
   modernizedExtraHealthReserveAntifragmentationLining:'Выживаемость',modernizedTankRammerSights:'Каретка досылателя'
 }
-function Slots({items,labels=false,equipment=false,brief=false}){
+function directiveIcon(icon){
+  if(!icon)return
+  const code=icon.replace(/^(commander|gunner|driver|radioman|loader)_/,'')
+  const aliases={naturalCover:'camouflage',additionalInvisibilityDevice:'additInvisibilityDevice'}
+  return (Object.hasOwn(aliases,code)?aliases[code]:code)+'BattleBooster'
+}
+function Slots({items,labels=false,equipment=false,brief=false,directive=false}){
   if(!items)return <span className="muted">Нет данных</span>
   return <span className={'slots '+(labels?'labels':'')}>{Array.from({length:Math.max(labels?items.length:3,1)},(_,i)=>{
     const item=items[i]
@@ -247,7 +253,7 @@ function Slots({items,labels=false,equipment=false,brief=false}){
     const title=mark?item.name+' · '+mark[1]:item?.name||'Пустой слот'
     return <span className="slotWrap" key={i} title={title}>
       <span className={'slot '+(!item?'vacant':'')} data-variant={variant} role="img" aria-label={title}>
-        <Art group="item" code={item?.icon}/>
+        <Art group="item" code={directive?directiveIcon(item?.icon):item?.icon}/>
         <span>{item?.name?.slice(0,2)||'–'}</span>
         {mark&&<b aria-hidden="true">{mark[0]}</b>}
       </span>{labels&&<small>{label||'Пусто'}</small>}
@@ -256,11 +262,11 @@ function Slots({items,labels=false,equipment=false,brief=false}){
 }
 function QuickSetup({setup,inline=false}){
   if(!setup||!Object.keys(setup).length)return <p>Комплектация не передана.</p>
-  return <div className={'quick'+(inline?' inlineKit':'')}>
+  return <div className="quick inlineKit">
     {['optDevices','consumables'].map((key,i)=><div key={key}><h4>{i?'Снаряжение':'Оборудование'}</h4><Slots items={setup[key]} equipment={!i} brief={inline} labels/></div>)}
     <div><h4>Боекомплект</h4>
     <div className="ammo">{setup.shells?.length?setup.shells.map((s,i)=><span key={i} title={s.name}><Art group="shell" code={s.icon||({'ББ':'ARMOR_PIERCING','БП':'ARMOR_PIERCING_CR','ОФ':'HIGH_EXPLOSIVE','КС':'HOLLOW_CHARGE'})[s.name]}/><span className="ammoName">{s.name}</span> <strong>×{s.count??'—'}</strong></span>):'—'}</div>
-    </div><div className="booster"><h4>Инструкция</h4><Slots items={setup.battleBoosters} labels/></div>
+    </div><div className="booster"><h4>Инструкция</h4><Slots items={setup.battleBoosters} directive labels/></div>
   </div>
 }
 function selectionLabel(p){
@@ -327,13 +333,18 @@ function VehicleFilters({pool,filters,filter,reset,active,children}){
     levels:[...new Set(pool.map(t=>t.level))].sort((a,b)=>b-a),
     names:[...new Set(pool.map(t=>t.name))].sort()
   }),[pool])
-  const fields=[['tier','Уровень',levels.map(n=>[n,roman(n)])],['type','Класс',[...types]],['state','Состояние',Object.entries(states)]]
   return <div className="filters">
     <label className="search"><Icon name="search"/><input id="query" type="search" list="models" value={filters.query} onChange={e=>filter('query',e.target.value)} placeholder="Ник или машина" aria-label="Ник или машина"/>
     <datalist id="models">{names.map(n=><option key={n} value={n}/>)}</datalist></label>
-    {fields.map(([key,title,opts])=><label key={key}><select id={key} aria-label={title} value={filters[key]} onChange={e=>filter(key,e.target.value)}>
-      <option value="">{title}</option>{opts.map(([k,n])=><option key={k} value={k}>{n}</option>)}
-    </select></label>)}
+    <label><select id="tier" aria-label="Уровень" value={filters.tier} onChange={e=>filter('tier',e.target.value)}>
+      <option value="">Уровень</option>{levels.map(n=><option key={n} value={n}>{roman(n)}</option>)}
+    </select></label>
+    <div id="type" role="group" aria-label="Класс техники">
+      {[...types].map(([key,title])=><button key={key} type="button" aria-label={title} title={title}
+        aria-pressed={filters.type===key} onClick={()=>filter('type',filters.type===key?'':key)}><Glyph type={key}/></button>)}
+    </div>
+    <button id="state" type="button" title="Только готовая к бою техника" aria-pressed={filters.state==='ready'}
+      onClick={()=>filter('state',filters.state?'':'ready')}>Только готовые</button>
     {children}
     {(active||Object.values(filters).some(Boolean))&&<button id="reset" onClick={reset} title="Сбросить фильтры" aria-label="Сбросить фильтры"><Icon name="reset"/></button>}
   </div>
@@ -503,23 +514,38 @@ function RoomBoard({room,catalog,enter,offline,refresh,open}){
         <div className="pulse">{target.guest||target.indirect?'Данные от участника команды':'Активность · '+age(target.liveAt)}</div>
         {vehicle?<><div className="mini"><Picture v={vehicle} big/><h3>{vehicle.name}</h3><span className="muted">{vehicle.level?roman(vehicle.level)+' уровень':''} {vehicle.crew?' · Экипаж '+vehicle.crew:''}</span></div>
         {restriction(target,vehicle)&&<p className="invalid">Машина не подходит. {restriction(target,vehicle)}</p>}
-        {target.stale?<p>Последняя известная машина. Связь прервана.</p>:target.setup?<QuickSetup setup={target.setup}/>:target.guest?<p>Игрок не передаёт комплектацию.</p>:<Details key={target.id+'-'+vehicle.cd} p={target} t={vehicle} compact/>}</>:<p>{selectionLabel(target)}</p>}
+        {target.stale?<p>Последняя известная машина. Связь прервана.</p>:target.guest&&!target.setup?<p>Игрок не передаёт комплектацию.</p>:<Details key={target.id+'-'+vehicle.cd} p={target} t={vehicle} compact/>}</>:<p>{selectionLabel(target)}</p>}
       </div>
     </>}
   </section>
 }
-function equipmentLines(text){
-  return text.split('\n').slice(text.includes('\n')?1:0).filter(line=>!(/^(не )?элитная|^исследовано|^прокачка/i.test(line))).map((line,i)=>{
-    const [label,...value]=line.split(' — ')
-    return value.length?<div key={i} className="part"><small>{label}</small>{value.join(' — ')}</div>:<p key={i}>{line}</p>
-  })
-}
-function VehicleParts({d}){
-  const parts=['gun','turret','engine','chassis','radio'].filter(k=>d.modules?.[k]?.name)
-  return <>
-    {!!parts.length&&<><h3>Модули</h3><div className="parts">{parts.map(k=><div key={k}><Art group="module" code={(k==='turret'?'tower':k)+'Big'}/>{d.modules[k].name}</div>)}</div></>}
-    {!!d.crew?.length&&<><h3>Экипаж</h3><div className="roles">{d.crew.map((m,i)=><div key={i}><Art group="role" code={m?.role||'common'}/>{m?.roleUserName||'Вакансия'} <b>{m?.roleLevel!=null?m.roleLevel+'%':''}</b></div>)}</div></>}
-  </>
+function CrewSkills({crew}){
+  const [hint,show]=useState('')
+  const members=crew.filter(m=>m&&m.filled!==false)
+  const vacant=crew.length-members.length
+  return <section className="crewSkills" aria-label="Навыки экипажа">
+    <div className="skillHeading">Навыки экипажа <span aria-live="polite">{hint}</span></div>
+    {members.map((m,i)=>{
+      const role=m.roleUserName||m.role||'Танкист'
+      return <div className="skillRow" key={m?.slot??i}>
+        <span className="crewRole" title={role+(m?.roleLevel!=null?' · '+m.roleLevel+'%':'')}>
+          <Art group="role" code={m.role}/><span>{role}</span>
+          {m?.roleLevel!=null&&m.roleLevel<100&&<b>{m.roleLevel}%</b>}
+        </span>
+        <div className="perks">{!m.skills?.length?'Без навыков':m.skills.map((skill,j)=>{
+          const name=skill.userName||skill.name||'Навык'
+          const label=name+(skill.level!=null?' · '+skill.level+'%':'')
+          const learning=skill.level!=null&&skill.level<100
+          return <button type="button" className="perk" key={j} aria-label={label} title={label}
+            onMouseEnter={()=>show(label)} onMouseLeave={()=>show('')} onFocus={()=>show(label)} onBlur={()=>show('')} onClick={()=>show(label)}>
+            <Art group="skill" code={skill.name}/><span>{name}</span>
+            {learning&&<b>{skill.level}%</b>}
+          </button>
+        })}</div>
+      </div>
+    })}
+    {vacant>0&&<div className="skillRow muted">Свободных мест · {vacant}</div>}
+  </section>
 }
 const detailCache=new Map()
 function loadDetails(key,url){
@@ -532,36 +558,35 @@ function loadDetails(key,url){
 }
 function Details({p,t,compact=false,inline=false}){
   const [data,update]=useState(demo?t:null)
-  const [expanded,expand]=useState(false)
   const installed=p.current===t.cd&&p.setup
-  const needDetails=!installed||(!compact&&expanded)
+  const needDetails=!p.guest&&!!t.cd
   useEffect(()=>{
     if(demo){update(t);return}
     if(!needDetails)return
     let active=true
     update(null)
     const key=[p.id,t.cd,p.at,p.current,p.stale].join('/')
-    loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({body:'\nНет снимка машины.'})})
-    return ()=>{active=false}
-  },[p.id,t.cd,p.at,p.current,p.stale,needDetails])
+    const timer=setTimeout(()=>loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({})}),compact?160:0)
+    return ()=>{active=false;clearTimeout(timer)}
+  },[p.id,t.cd,p.at,p.current,p.stale,needDetails,compact])
   const d=data?.details
   const setup=installed||d?.loadout||data?.setup
-  const structured=d?.modules&&setup
-  return <>{setup?<QuickSetup setup={setup} inline={inline}/>:!data?'Загрузка…':compact?equipmentLines(data.body):null}
-    {!compact&&(data||installed)&&<details className="specDetails" onToggle={e=>{if(e.currentTarget.open)expand(true)}}><summary>Модули, экипаж и характеристики</summary>
-    {!data&&'Загрузка…'}
-    {data&&!structured&&equipmentLines(data.body||'')}
-    {d&&<>
-      <VehicleParts d={d}/>
-      {structured&&<details><summary>Навыки экипажа и текстовая сводка</summary>{equipmentLines(data.body)}</details>}
-      <h3>Состояние</h3>
-      <p>Прочность {d.health??'—'} / {d.maxHealth??'—'} · Ремонт {d.repairCost??'—'}</p>
-      <p>Боевая роль {d.roleName||'—'}</p>
+  const parts=['gun','turret','engine','chassis','radio'].filter(k=>d?.modules?.[k]?.name)
+  const more=d&&(parts.length||d.maxHealth!=null||d.repairCost!=null||d.roleName||d.loadout?.battleAbilities?.length||Object.keys(d.stats||{}).length||dev)
+  return <>
+    {setup?<QuickSetup setup={setup} inline={inline}/>:!data&&needDetails?'Загрузка…':<p>Комплектация не передана.</p>}
+    {!!d?.crew?.length&&<CrewSkills crew={d.crew}/>}
+    {!compact&&!!more&&<details className="specDetails"><summary>Модули и характеристики</summary>
+      {!!parts.length&&<div className="parts">{parts.map(k=><div key={k}><Art group="module" code={(k==='turret'?'tower':k)+'Big'}/>{d.modules[k].name}</div>)}</div>}
+      <div className="condition">
+        {d.maxHealth!=null&&<span>Прочность {d.health??'—'} / {d.maxHealth}</span>}
+        {d.repairCost!=null&&<span>Ремонт {d.repairCost}</span>}
+        {d.roleName&&<span>{d.roleName}</span>}
+      </div>
       {d.loadout?.battleAbilities?.length>0&&<div className="part"><small>Способности</small>{d.loadout.battleAbilities.map(a=>a.name).join(', ')}</div>}
       {Object.keys(d.stats||{}).length>0&&<h3>Статистика по режимам</h3>}
       {Object.entries(d.stats||{}).map(([k,s])=><div className="part" key={k}><small>{{Random:'Случайные',Clan:'Клановые',FortBattles:'Укрепрайон',FortSorties:'Вылазки',Comp7:'Натиск',Ranked:'Ранговые'}[k]||k.replace('Comp7_', 'Натиск · сезон ')}</small><span>Боёв {s.battles} · Побед {s.WinsCount==null?'—':(100*s.WinsCount/s.battles).toFixed(1)+'%'} · Средний урон {s.AvgDamage??'—'}</span></div>)}
       {dev&&<details><summary>Все данные машины</summary><pre>{JSON.stringify(d,null,2)}</pre></details>}
-    </>}
     </details>}
   </>
 }
@@ -605,7 +630,6 @@ function Preview({p,t,select,reason}){
       <h1>{t.name}</h1>
       <div className="meta"><Nation t={t}/>{t.type&&<Glyph type={t.type}/>}{t.level&&roman(t.level)+' уровень'} {t.type&&<><em>·</em>{types.get(t.type)||'Другая техника'}</>}</div>
       <div className="previewBadges">{t.state&&!(active&&p.ready!=null&&status(p,t)==='ready')&&<Badge p={p} t={t}/>}{active&&p.ready!=null&&<SelectedStatus ready={p.ready}/>}</div>
-      {t.state==='crew'&&ratio!=null&&total>present&&<small className="crewWarning">Свободных мест в экипаже · {total-present}</small>}
       {reason&&<div className="invalid">Не подходит · {reason}</div>}
       <div className="actions">{active?<span className="currentPick"><i/>{p.stale?'Последний известный выбор':p.indirect?'Выбор через участника':'Выбор игрока'}{Date.now()-p.liveAt>15000&&<small>{age(p.liveAt)}</small>}</span>:current?<button className="follow" onClick={select}><Picture v={current}/><span>К выбору игрока<b>{current.name}</b></span> →</button>:<span className="archive"><Icon name="clock"/>Просмотр ангара · {p.liveAt?selectionLabel(p):'Нет сигнала'}</span>}</div>
     </div>
