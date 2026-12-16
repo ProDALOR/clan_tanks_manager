@@ -28,7 +28,7 @@ function Gauge({task,locked}){
   const complete=pct===100
   return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={task.label}>
     <span>{task.value!=null?<>{num(task.value)} <small>/ {num(task.goal)}</small></>:'Выполнено'}{complete&&!locked&&<b>✓</b>}</span>
-    <div><i style={{width:pct+'%'}}/></div>
+    {(!complete||locked)&&<div><i style={{width:pct+'%'}}/></div>}
   </div>
 }
 // The order, goals and even the set of objectives can differ across players.
@@ -110,7 +110,11 @@ export function TeamEvents({clan,players,demo,refresh,publish}){
         title:t.label,name:shortLabel(t.label).replace('Чистый опыт','Опыт'),pct:percent(t),
         counter:t.done?'✓':t.value==null||!t.goal?'—':num(t.value)+' / '+num(t.goal)
       }))
-      scores[id]={label,title:lines.join('\n'),bars,stale:error,locked:score.locked}
+      const pending=tasks.map(percent).filter(v=>v!=null&&v<100)
+      const priorities=error||score.locked||!tasks.length||tasks.every(t=>percent(t)==null)?null:{
+        done, complete:done===tasks.length, nearest:pending.length?Math.max(...pending):null
+      }
+      scores[id]={priorities,label,title:lines.join('\n'),bars,stale:error,locked:score.locked}
     }
     publish(prev=>({...prev,[clan]:scores}))
   },[data,error,demo,clan,publish,ids])

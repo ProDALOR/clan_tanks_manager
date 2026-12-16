@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.26'
+VERSION = '0.6.27'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -203,10 +203,10 @@ def complex_text(card):
     return (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
 
 
-def quick_header(name, ready, age):
+def quick_header(name, ready):
     state, color = ready_style(ready)
     title = font(name, BRIGHT, 19) + u'     ' + font(state, color, 14)
-    return title if age is not None else title + u'   ' + font(u'Нет снимка', MUTED, 12)
+    return title
 
 
 SHELL_LABELS = {'ARMOR_PIERCING': u'ББ', 'ARMOR_PIERCING_CR': u'БП',
@@ -1033,6 +1033,10 @@ class Room(object):
         self.rules_at = 0
         self.vehicle_events = {}
         self.tooltip_state = ()
+        self.waiting = {}
+        self.hover = None
+        self.retry_after = 0
+        self.roster_missing = None
 
     def wake(self):
         import BigWorld
@@ -1047,6 +1051,7 @@ class Room(object):
         import BigWorld
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
+        self.hover = None
         if self.room:
             self.request(None, lambda response: None)
 
@@ -1064,14 +1069,25 @@ class Room(object):
                 return
             roles = {}
             room, names = roster(self.view, self.kind, roles)
-            if not room:
-                self.cards.clear()
-                self.names = {}
+            if not room or self.player not in names:
+                # A roster can be empty for a frame when the game rebuilds slots.
                 self.last = None
+                if self.roster_missing is None:
+                    self.roster_missing = time.time()
+                elif time.time() - self.roster_missing >= 2:
+                    self.cards.clear()
+                    self.names.clear()
+                    self.waiting.clear()
+                    self.hover = None
+                    self.tooltip_state = ()
                 return
+            self.roster_missing = None
             if room != self.room:
                 self.cards.clear()
                 self.vehicle_events.clear()
+                self.waiting.clear()
+                self.hover = None
+                self.tooltip_state = ()
             for pid, (event_cd, stamp) in self.vehicle_events.items():
                 if pid not in names or time.time()-stamp > 8:
                     del self.vehicle_events[pid]
@@ -1080,9 +1096,12 @@ class Room(object):
                     if not known or time.time()-stamp < 1:
                         names[pid] = name, event_cd, ready
             self.room, self.names = room, names
-            if self.player not in names:
-                self.cards.clear()
-                return
+            for pid in set(self.cards) | set(self.waiting):
+                if pid not in names:
+                    self.cards.pop(pid, None)
+                    self.waiting.pop(pid, None)
+                elif pid in self.cards and names[pid][1] and names[pid][1] != self.cards[pid][1].get('cd'):
+                    del self.cards[pid]
             cd = names[self.player][1]
             vehicle = g_currentVehicle.item
             squad = self.kind in ('comp7', 'squad')
@@ -1093,7 +1112,7 @@ class Room(object):
             sent = time.time()
             current_setup = compact_setup(vehicle) if cd and vehicle and vehicle.intCD == cd else None
             key = (room, tuple(sorted(names.items())), current_setup, roles, candidate, empty)
-            if self.last == key and sent - self.sent < 6.0:
+            if self.last == key and sent < self.retry_after:
                 self.refresh_tooltips()
                 return
             if cd and vehicle and vehicle.intCD == cd:
@@ -1125,7 +1144,10 @@ class Room(object):
                 except Exception:
                     pass
             self.last, self.sent = key, sent
-            self.cards[self.player] = (sent, card)
+            self.retry_after = sent + 6.0
+            # A squad may report no local selection while a peer sees it.
+            if not squad or cd or empty or self.player not in self.cards:
+                self.cards[self.player] = (sent, card)
             self.refresh_tooltips()
             self.request(card, lambda resp: self.receive(room, sent, resp))
         except Exception:
@@ -1141,17 +1163,27 @@ class Room(object):
                 raise ValueError('HTTP %s' % response.responseCode)
             cards = json.loads(response.body)
             for pid, card in cards.iteritems():
-                # Keep the local row. Server echoes add null counts and normalize
-                # flags, triggering two redundant redraws at each heartbeat.
-                if pid == self.player and self.kind in ('train', 'fort'):
+                if pid not in self.names or not isinstance(card, dict):
                     continue
-                if pid not in self.names or not isinstance(card['body'], basestring):
+                body, age = card.get('body'), card.get('age')
+                if not isinstance(body, basestring) or not isinstance(age, (int, long, float)):
                     continue
-                if len(card['body']) > 2400 or re.search(ur'[<>{}&]', card['body']):
+                if len(body) > 2400 or re.search(ur'[<>{}&]', body):
                     continue
-                self.cards[pid] = (sent - max(0, card['age']) / 1000., card)
-            for pid in set(self.cards) - set(cards):
-                if pid != self.player or self.kind not in ('train', 'fort'):
+                known = self.names[pid][1]
+                if (known or pid in self.vehicle_events) and (known or 0) != card.get('cd'):
+                    continue
+                if pid == self.player and (known or self.kind not in ('squad', 'comp7')):
+                    continue
+                previous, old = self.cards.get(pid, (0, {}))
+                stamp = sent - max(0, age) / 1000.
+                if old.get('cd') == card.get('cd') and old.get('setup') and (
+                        not card.get('setup') or stamp < previous):
+                    continue
+                self.cards[pid] = (stamp, card)
+            # Omission is not a departure. The local roster and TTL bound the cache.
+            for pid, (stamp, card) in self.cards.items():
+                if pid not in self.names or time.time()-stamp >= 25:
                     del self.cards[pid]
             self.refresh_tooltips()
             self.warned = False
@@ -1159,23 +1191,57 @@ class Room(object):
             if not self.warned:
                 print '[Clan Tanks Manager] Sync failed:', getattr(response, 'responseCode', '?')
                 self.warned = True
-            self.last = None
+            self.retry_after = time.time() + 3
+
+    def state(self, pid):
+        name, cd, ready = self.names[pid]
+        stamp, card = self.cards.get(pid, (0, {}))
+        now = time.time()
+        if not 0 <= now-stamp < 25:
+            card = {}
+        infer = self.kind in ('squad', 'comp7') and pid not in self.vehicle_events
+        if not cd and infer:
+            cd = card.get('cd')
+        if not cd or cd != card.get('cd'):
+            card = {}
+        complete = card.get('setup') or u'\n' in card.get('body', u'')
+        if complete:
+            self.waiting.pop(pid, None)
+            if ready is None:
+                ready = card.get('ready')
+            return (name, cd, ready, card.get('body'), card.get('setup'), bool(card.get('excluded')))
+        if cd or infer:
+            if self.waiting.get(pid, (None,))[0] != (cd or 0):
+                self.waiting[pid] = (cd or 0, now)
+            loading = now - self.waiting[pid][1] < 7
+            message = u'Загрузка данных…' if loading else u'Комплектация не передана' if cd else u'Выбор неизвестен'
+        else:
+            self.waiting.pop(pid, None)
+            message = u'Танк не выбран'
+        return (name, cd, ready, message, None, False)
 
     def refresh_tooltips(self):
+        if self is not _active:
+            return
+        if self.hover:
+            manager, pid, mode, old = self.hover
+            if pid not in self.names:
+                self.hover = None
+            else:
+                current = self.state(pid)
+                if old != current:
+                    self.hover = (manager, pid, mode, current)
+                    try:
+                        redraw(manager, complex_text(self.read(pid)), mode)
+                    except Exception as error:
+                        hover_log('refresh: ' + type(error).__name__)
         renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
-        if not renderer or self is not _active or not hasattr(self.view, renderer):
+        if not renderer or not hasattr(self.view, renderer):
             return
-        now = time.time()
-        # Ignore timestamps and heartbeat-only updates. Rebuild only when the
-        # visible card changes or expires, using the game's own roster renderer.
-        state = [(pid, self.names[pid], card.get('body'), card.get('setup'), card.get('excluded'))
-                 for pid, (stamp, card) in self.cards.iteritems()
-                 if pid in self.names and 0 <= now-stamp < 25
-                 and (self.names[pid][1] or 0) == card.get('cd')]
-        state.sort(key=lambda row: row[0])
-        if tuple(state) == self.tooltip_state:
+        state = {pid: self.state(pid) for pid in self.names}
+        if state == self.tooltip_state:
             return
-        self.tooltip_state = tuple(state)
+        self.tooltip_state = state
         try:
             if self.kind == 'train':
                 entity = self.view.prbEntity
@@ -1188,23 +1254,20 @@ class Room(object):
     def read(self, pid, full_name=None, persistent=False):
         if pid not in self.names:
             return
-        name, cd, ready = self.names[pid]
-        stamp, card = self.cards.get(pid, (0, {}))
-        age = int(time.time() - stamp)
-        if not cd and pid not in self.vehicle_events and self.kind in ('comp7', 'squad') and 0 <= age < 25:
-            cd = card.get('cd')
-        fresh = 0 <= age < 25 and (cd or 0) == card.get('cd')
+        name, cd, ready, body, setup, excluded = self.state(pid)
+        fresh = setup or u'\n' in body
+        age = int(time.time()-self.cards[pid][0]) if fresh else None
         rows = visible_members({pid: (name, cd, ready)})
-        if not fresh:
-            card = dict(cd=cd, body=u'Комплектация не передана' if cd else u'Выбор неизвестен' if self.kind in ('comp7', 'squad') and pid not in self.vehicle_events else u'Танк не выбран')
-        model = rows[0] if rows else None
-        if ready is None and fresh:
-            ready = card.get('ready')
-        if persistent and not fresh:
-            return None
-        header = quick_header(full_name or name, ready, age if fresh else None)
-        return header, quick_text(card, model, age if fresh and not persistent else None)
+        card = dict(cd=cd, body=body, setup=setup, excluded=excluded)
+        header = quick_header(full_name or name, ready)
+        return header, quick_text(card, rows[0] if rows else None, None if persistent else age)
 
+
+def redraw(manager, text, mode):
+    # Reuse the active Scaleform tooltip without opening another window.
+    _, data, linkage = manager._complex.build(mode, getattr(manager, '_ToolTip__isAdvancedKeyPressed', False), text)
+    if data:
+        manager.show(data, linkage)
 
 
 def hook(cls, name, wrap):
@@ -1263,15 +1326,32 @@ def bind(cls, kind):
     hook(cls, '_dispose', leave)
 
 
+def tooltip_hidden(original):
+    def hide(manager, *args, **kwargs):
+        if _active and _active.hover and _active.hover[0] is manager:
+            _active.hover = None
+        if _horizontal.owner is manager:
+            _horizontal.owner = _horizontal.target = None
+        return original(manager, *args, **kwargs)
+    return hide
+
+
 def tooltip(original):
     def show(manager, tooltipID, *args, **kwargs):
-        if _active and tooltipID:
+        room = _active
+        if room and tooltipID:
             try:
                 text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
-                if not text.startswith(('#', '{HEADER}<font color="%s" size="19">' % BRIGHT)):
-                    card = _active.read(lookup(text, _active.names))
-                    if card:
-                        tooltipID = complex_text(card)
+                room.hover = None
+                if not _horizontal.creating:
+                    _horizontal.owner = _horizontal.target = None
+                    if not text.startswith('#'):
+                        pid = lookup(text.split('{/HEADER}', 1)[0], room.names)
+                        if pid:
+                            if not text.startswith('{HEADER}<font color="%s" size="19">' % BRIGHT):
+                                tooltipID = complex_text(room.read(pid))
+                            if manager is not None:
+                                room.hover = (manager, pid, args[0] if args else kwargs.get('stateType','INFO'), room.state(pid))
             except Exception:
                 traceback.print_exc()
         return original(manager, tooltipID, *args, **kwargs)
@@ -1280,6 +1360,9 @@ def tooltip(original):
 
 def player_tooltip(original):
     def show(manager, tooltipType, args, stateType):
+        if _active:
+            _active.hover = None
+            _horizontal.owner = _horizontal.target = None
         if _active and args:
             try:
                 ids = set()
@@ -1320,7 +1403,7 @@ def tooltip_row(room, row):
     if not isinstance(row, dict):
         return row
     pid = str(row.get('dbID'))
-    if pid not in room.cards or pid not in room.names:
+    if pid not in room.names:
         return row
     name, cd, ready = room.names[pid]
     if row.get('userName') and clean(row['userName']) != name:
@@ -1398,6 +1481,9 @@ def horizontal_slot(slots, origin, size, point):
 class HorizontalHover(object):
     def __init__(self):
         self.timer = self.view = self.owner = self.target = None
+        self.creating = False
+        self.misses = 0
+        self.failures = 0
 
     def clear(self):
         owner, self.owner, self.target = self.owner, None, None
@@ -1420,6 +1506,7 @@ class HorizontalHover(object):
             return
         self.stop()
         self.view = view
+        self.failures = self.misses = 0
         self.timer = BigWorld.callback(0.1, self.poll)
 
     def poll(self):
@@ -1439,6 +1526,7 @@ class HorizontalHover(object):
                 self.update(view, room, window)
             else:
                 self.clear()
+            self.failures = 0
             self.timer = BigWorld.callback(0.1, self.poll)
         except Exception as error:
             import sys
@@ -1446,7 +1534,12 @@ class HorizontalHover(object):
             while tb.tb_next:
                 tb = tb.tb_next
             hover_log('horizontal fallback %s line %s' % (type(error).__name__, tb.tb_lineno))
-            self.stop()
+            # A transient view-model error should not disable hover until reopening.
+            self.failures += 1
+            if self.failures >= 3:
+                self.stop()
+            else:
+                self.timer = BigWorld.callback(1.0, self.poll)
 
     def update(self, view, room, window):
         import GUI
@@ -1475,22 +1568,36 @@ class HorizontalHover(object):
         hover_log('horizontal window: %d slots, %d members' % (len(slots), len(room.names)))
         slot = horizontal_slot(slots, (left, top), (width, height), point)
         if slot is None:
-            self.clear()
+            self.misses += 1
+            if self.misses >= 2:
+                self.clear()
             return
+        self.misses = 0
         hover_log('horizontal occupied slot')
         pid = str(slot.player.getAccID())
-        state = room.cards.get(pid)
-        card = state[1] if state and 0 <= time.time() - state[0] < 25 else {}
-        target = (pid, room.names.get(pid), card.get('body'), card.get('setup'), card.get('excluded'))
+        if pid not in room.names:
+            pid = lookup(clean(slot.player.commonData.getName()), room.names)
+        if pid not in room.names:
+            self.clear()
+            return
+        if room.hover:
+            # The game's own slot tooltip has priority over hit-testing.
+            return
+        target = (pid, room.state(pid))
         if self.target == target:
             return
-        self.clear()
         text = squad_card(room, slot)
         if not text:
-            hover_log('horizontal member unavailable')
             return
         manager = dependency.instance(IAppLoader).getApp().getToolTipMgr()
-        manager.onCreateComplexTooltip(text, 'INFO')
+        if self.owner is manager and hasattr(manager, '_complex'):
+            redraw(manager, text, 'INFO')
+        else:
+            self.creating = True
+            try:
+                manager.onCreateComplexTooltip(text, 'INFO')
+            finally:
+                self.creating = False
         self.owner, self.target = manager, target
         hover_log('horizontal card shown')
 
@@ -1889,6 +1996,8 @@ def configure():
         if hasattr(StrongholdBattleRoom, 'as_setMembersS'):
             hook(StrongholdBattleRoom, 'as_setMembersS', fort_tooltips)
         hook(ToolTip, 'onCreateComplexTooltip', tooltip)
+        if hasattr(ToolTip, 'onHideTooltip'):
+            hook(ToolTip, 'onHideTooltip', tooltip_hidden)
         hook(ToolTip, 'onCreateTypedTooltip', player_tooltip)
         try:
             from gui.impl.lobby.platoon.view.platoon_members_view import SquadMembersView

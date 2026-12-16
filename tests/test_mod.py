@@ -43,9 +43,9 @@ assert all('ctm/' + key + '.png' in equipment for key in ('optDevices','bond','t
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
 assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
-assert mod.READY in mod.quick_header('Player', True, 3)
-assert mod.WAITING in mod.quick_header('Player', False, 4)
-assert mod.MUTED in mod.quick_header('Player', None, None)
+assert mod.READY in mod.quick_header('Player', True)
+assert mod.WAITING in mod.quick_header('Player', False)
+assert mod.MUTED in mod.quick_header('Player', None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
@@ -231,6 +231,19 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         mod._horizontal.poll()
         mod._horizontal.poll()
         assert len(events)==1 and 'Player [CLAN]' in events[0] and 'rammer.png' in events[0]
+        # Brief slot refresh and a changed setup must not hide/recreate the window.
+        model.getSlots = lambda:[]
+        mod._horizontal.poll()
+        assert len(events)==1
+        model.getSlots = lambda:slots
+        mgr._complex=Obj(build=lambda mode,advanced,value:(None,value,'link'))
+        mgr.show=lambda data,link:events.append(data)
+        old=b.cards['1']
+        b.cards['1']=(old[0],dict(old[1],excluded=True))
+        mod._horizontal.poll()
+        mod._horizontal.poll()
+        assert len(events)==2 and u'Не подходит' in events[-1].decode('utf8')
+        b.cards['1']=old
         mouse.position = (0.85, 0)
         mod._horizontal.poll()
         assert events[-1] is None
@@ -282,18 +295,37 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert typed(manager, 'user', [{'playerDBID':1}, {'accountDbID':2}], 1) == 'original'
     assert typed(manager, 'other', [{'dbID':3}], 1) == 'original'
     stamp, card = b.cards['1']
+    # Missing or partial responses must not discard a recent matching setup.
+    b.receive(b.room, b.sent-1, Obj(responseCode=200, body=json.dumps({'1':dict(card,age=0,body='late')})))
+    b.receive(b.room, b.sent, Obj(responseCode=200, body='{}'))
+    assert b.cards['1'][1] is card
+    stub = dict(cd=card['cd'], age=0, body=u'Комплектация не передана')
+    b.receive(b.room, b.sent, Obj(responseCode=200, body=json.dumps({'1':stub})))
+    assert b.cards['1'][1] is card
     b.cards['1'] = (stamp-26, card)
     if mode == 'train':
-        assert make_rows(view)['listData'][0]['fullName'] == 'Player [CLAN]'
+        assert u'Загрузка' in make_rows(view)['listData'][0]['fullName'].decode('utf8')
     assert u'Навык' not in b.read('1')[1]
+    assert u'Загрузка' in b.read('1')[1]
+    b.waiting['1'] = (b.waiting['1'][0], 0)
     assert u'Комплектация не передана' in b.read('1')[1]
     assert 'rammer.png' not in b.read('1')[1]
-    assert b.read('1', persistent=True) is None
+    assert u'Комплектация не передана' in b.read('1', persistent=True)[1]
+    updates=[]
+    mgr=Obj(_complex=Obj(build=lambda mode,advanced,value:(None,value,'link')),
+            show=lambda data,link:updates.append(data))
+    initial=mod.tooltip(lambda manager,text,state:text)(mgr,'Player','INFO')
+    assert u'Комплектация не передана' in initial.decode('utf8')
+    b.receive(b.room,b.sent,Obj(responseCode=200,body=json.dumps({'1':dict(card,age=0)})))
+    b.refresh_tooltips()
+    assert len(updates)==1 and 'rammer.png' in updates[0]
+    mod.tooltip_hidden(lambda manager:None)(mgr)
+    assert not b.hover
     tank.intCD += 1
     b.tick()
     assert u'Навык' not in b.read('1')[1]
     a.close()
-    b.sent -= 6.1
+    b.retry_after = 0
     b.tick()
     assert '1' not in b.cards
     b.close()
