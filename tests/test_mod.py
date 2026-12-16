@@ -373,6 +373,54 @@ answer(-1,cd=791,body='Late\ninfo')
 assert ('1',791) not in room.snapshots
 sys.modules['BigWorld'].fetchURL = fetch
 mod._base = None
+# Native CTM panel: no list load until a row opens, fixed-size visible page,
+# no duplicate updates on heartbeat, no write to another player's selection.
+import ctm_roster
+mod._base=mod.server_base(sys.argv[1])
+mod._active=room=mod.Room(view,'special')
+room.room={'kind':'special','id':'52'}
+room.names={'1':('Player',700,True),'2':('Player_2',701,False)}
+room.roles={'1':dict(commander=True,group='main'),'2':dict(group='reserve')}
+room.rules=dict(levels=[10],slot=[],blocked=[])
+room.panel=panel=ctm_roster.Panel(mod,room)
+messages=[]
+closed=[]
+panel.view=Obj(flashObject=Obj(as_setPanel=messages.append),destroy=lambda:closed.append(True))
+requests=[]
+sys.modules['BigWorld'].fetchURL=lambda *args:requests.append(args)
+panel.refresh()
+panel.refresh()
+assert len(messages)==1 and not requests
+assert [r['key'] for r in messages[-1]['rows']]==['p:1','','p:2']
+panel.action('click','p:2')
+assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
+assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
+tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
+answer(0,tanks=tanks)
+assert len(messages[-1]['rows'])==10 and '23' in messages[-1]['info']
+panel.action('click','ready')
+assert '11 ' in messages[-1]['info']
+panel.action('click','next')
+assert panel.offset>0
+panel.action('click','prev')
+panel.action('click','reset')
+panel.action('click','level')
+assert panel.level==10
+panel.action('click','type')
+assert panel.kind==1
+panel.action('click','p:2')
+panel.action('click','p:2')
+assert len(requests)==1
+room.lookup_card('2',1005)
+answer(-1,cd=1005,age=0,body='Demo\ninfo',snapshot=True,setup=card['setup'])
+assert ('2',1005) in room.snapshots and not room.cards and room.names['2'][1]==701
+panel.action('click','p:1')
+assert len(requests)==3
+panel.close()
+answer(-1,tanks=tanks)
+assert not panel.garages and closed==[True]
+sys.modules['BigWorld'].fetchURL=fetch
+mod._active=mod._base=None
 print 'Client simulation OK'
 old_inventory = mod.inventory
 mod.inventory = lambda: {1:Obj(intCD=1,level=10,descriptor=1,shells=Obj(installed=Obj(getItems=lambda:[]))),

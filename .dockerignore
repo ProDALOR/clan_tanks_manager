@@ -25,3 +25,8 @@ client/**
 !client/tooltip/
 !client/tooltip/*.png
 !client/progress.js
+
+!client/ctm_roster.py
+!client/scaleform/
+!client/scaleform/*.hx
+!client/scaleform/build.hxml

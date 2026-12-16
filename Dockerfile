@@ -1,9 +1,15 @@
 # syntax=docker/dockerfile:1
+FROM haxe:4.3.7@sha256:bba68cba459a4ae28eb3cdf750d6a3af6236e3aaa2c8d66e8c2e5bb3e26c0bb0 AS panel
+WORKDIR /build
+COPY client/scaleform/ client/scaleform/
+RUN mkdir dist && haxe client/scaleform/build.hxml
+
 FROM python:2.7.18-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS mod
 WORKDIR /build
 COPY Cargo.toml ./
 COPY scripts/build.py scripts/
-COPY client/mod_clan_cards.py client/progress.js client/
+COPY client/mod_clan_cards.py client/ctm_roster.py client/progress.js client/
+COPY --from=panel /build/dist/ctm-roster.swf dist/
 COPY client/tooltip/ client/tooltip/
 RUN python scripts/build.py
 

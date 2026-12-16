@@ -13,7 +13,7 @@ _timer = None
 _base = None
 _publishing = False
 _room_timer = None
-
+_roster_ui = None
 
 
 def notice(message):
@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.28'
+VERSION = '0.6.29'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1051,6 +1051,8 @@ class Room(object):
         self.lookups = {}
         self.snapshots = {}
         self.web_only = False
+        self.panel = None
+        self.roles = {}
         self.hover = None
         self.retry_after = 0
         self.roster_missing = None
@@ -1064,8 +1066,14 @@ class Room(object):
     def request(self, card, callback):
         post_sync(self.room, self.player, card, callback)
 
+    def close_panel(self):
+        if self.panel:
+            self.panel.close()
+            self.panel = None
+
     def close(self):
         import BigWorld
+        self.close_panel()
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
         self.hover = None
@@ -1092,6 +1100,7 @@ class Room(object):
                 if self.roster_missing is None:
                     self.roster_missing = time.time()
                 elif time.time() - self.roster_missing >= 2:
+                    self.close_panel()
                     self.cards.clear()
                     self.names.clear()
                     self.lookups.clear()
@@ -1102,6 +1111,7 @@ class Room(object):
                 return
             self.roster_missing = None
             if room != self.room:
+                self.close_panel()
                 self.cards.clear()
                 self.vehicle_events.clear()
                 self.lookups.clear()
@@ -1117,7 +1127,13 @@ class Room(object):
                     if not known or time.time()-stamp < 1:
                         names[pid] = name, event_cd, ready
             previous_names = self.names
-            self.room, self.names = room, names
+            self.room, self.names, self.roles = room, names, roles
+            if _roster_ui and not self.panel:
+                import sys
+                self.panel = _roster_ui.Panel(sys.modules[__name__], self)
+                if self.kind != 'squad':
+                    panel = self.panel
+                    BigWorld.callback(.25, lambda: panel.toggle() if self.panel is panel and not panel.touched else None)
             for pid in set(self.cards) | set(self.waiting) | set(self.lookups):
                 if pid not in names:
                     self.cards.pop(pid, None)
@@ -1219,11 +1235,11 @@ class Room(object):
                 self.warned = True
             self.retry_after = time.time() + 3
 
-    def lookup_card(self, pid):
+    def lookup_card(self, pid, preview=None):
         if not _base or not self.room or pid not in self.names or self is not _active or not allowed():
             return
         import BigWorld
-        room, cd = self.room, self.names[pid][1] or 0
+        room, cd = self.room, preview or self.names[pid][1] or 0
         if not cd and (self.web_only or self.kind not in ('squad', 'comp7') or pid in self.vehicle_events):
             return
         now = time.time()
@@ -1239,12 +1255,13 @@ class Room(object):
         if sum(1 for _, start in self.lookups.values() if now-start < .25) >= 4:
             return
         token = self.lookups[pid] = (cd, now)
-        self.waiting[pid] = token
+        if not preview:
+            self.waiting[pid] = token
 
         def current():
             return (self is _active and self.room == room and allowed() and
                     self.lookups.get(pid) is token and pid in self.names and
-                    (self.names[pid][1] or 0) == cd and (cd or pid not in self.vehicle_events))
+                    (preview or (self.names[pid][1] or 0) == cd) and (cd or pid not in self.vehicle_events))
 
         def fetch_snapshot():
             # The deployed website also exposes an exact single-vehicle read.
@@ -1270,7 +1287,7 @@ class Room(object):
                     card = dict(cd=card.get('cd'), body=card.get('body'), age=0, snapshot=True,
                                 setup=(card.get('details') or {}).get('loadout'))
                 if valid_card(card) and card.get('cd') and (not cd or card['cd'] == cd) and usable_card(card):
-                    if card.get('snapshot') and cd:
+                    if (card.get('snapshot') or preview) and cd:
                         # Keep only what the tooltip renders, including on web fallback.
                         gear = card.get('setup') or {}
                         card['setup'] = {key: [{k: item[k] for k in ('icon','name','variant','count') if k in item}
@@ -1286,7 +1303,7 @@ class Room(object):
                         if stamp >= previous or not usable_card(old):
                             self.cards[pid] = (stamp, card)
                             hover_log('live player card received')
-                else:
+                elif not preview:
                     self.waiting[pid] = (cd, 0)
                 self.refresh_tooltips()
             except Exception as error:
@@ -1337,6 +1354,8 @@ class Room(object):
     def refresh_tooltips(self):
         if self is not _active:
             return
+        if self.panel:
+            self.panel.refresh()
         if self.hover:
             manager, pid, mode, old = self.hover
             if pid not in self.names:
@@ -1457,7 +1476,7 @@ def tooltip_hidden(original):
 def tooltip(original):
     def show(manager, tooltipID, *args, **kwargs):
         room = _active
-        if room and tooltipID:
+        if room and tooltipID and not (room.panel and room.panel.drawing):
             try:
                 text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
                 room.hover = None
@@ -1640,7 +1659,9 @@ class HorizontalHover(object):
                 hover_log('horizontal window hidden')
                 self.stop()
                 return
-            if room and room.kind in ('squad', 'comp7'):
+            if room and room.panel and room.panel.hover:
+                self.owner = self.target = None
+            elif room and room.kind in ('squad', 'comp7'):
                 self.update(view, room, window)
             else:
                 self.clear()
@@ -1850,6 +1871,8 @@ def key_down(event):
     import BigWorld
     if getattr(BigWorld.player(), 'arena', None) is not None:
         return
+    if event.key == getattr(Keys, 'KEY_F6', None) and _active and _active.panel:
+        _active.panel.toggle()
     if event.key == Keys.KEY_F7 and _base:
         try:
             from gui.shared.event_dispatcher import showBrowserOverlayView
@@ -2073,7 +2096,7 @@ def progression_message(original):
 
 
 def configure():
-    global _config, _base, _publishing
+    global _config, _base, _publishing, _roster_ui
     try:
         with open(CONFIG, 'rb') as f:
             config = json.loads(f.read().decode('utf-8-sig'))
@@ -2106,6 +2129,11 @@ def configure():
         from gui.Scaleform.daapi.view.lobby.prb_windows.BattleSessionWindow import BattleSessionWindow
         from gui.Scaleform.daapi.view.lobby.fortifications.stronghold_battle_room import StrongholdBattleRoom
         from gui.Scaleform.framework.tooltip_mgr import ToolTip
+        try:
+            from gui.mods import ctm_roster
+            _roster_ui = ctm_roster
+        except ImportError:
+            traceback.print_exc()
         bind(TrainingRoomBase, 'train')
         if hasattr(TrainingRoomBase, '_makeAccountsData'):
             hook(TrainingRoomBase, '_makeAccountsData', training_tooltips)
@@ -2161,8 +2189,11 @@ def pause(*args, **kwargs):
 
 
 def fini():
-    global _publishing, _config
+    global _publishing, _config, _roster_ui
     disconnected()
+    if _roster_ui:
+        _roster_ui.unregister()
+        _roster_ui = None
     _publishing, _config = False, None
     while _events:
         event, handler = _events.pop()

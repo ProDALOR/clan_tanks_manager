@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -15,6 +16,9 @@ archive = dist / f'ClanTanksManager-Mod-{version}.zip'
 example = root / 'client/config.example.json'
 with ZipFile(mod) as package:
     assert package.testzip() is None
+    assert package.read('res/scripts/client/gui/mods/ctm_roster.pyc')[:4] == bytes.fromhex('03f30d0a')
+    movie = zlib.decompress(package.read('res/gui/flash/ctmRoster.swf')[8:])
+    assert all(v in movie for v in (b'CtmRoster', b'as_setPanel', b'main', b'ctmAction'))
     for label in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'optDevices',
                   'shells', 'consumables', 'battleBoosters', 'commander', 'gunner', 'loader',
                   'driver', 'radioman'):

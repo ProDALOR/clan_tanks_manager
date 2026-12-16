@@ -1,0 +1,7 @@
+-cp client/scaleform
+CtmRoster
+--swf dist/ctm-roster.swf
+--swf-version 11.4
+-D swf-header=420:400:24:161616
+-D no-traces
+-dce full

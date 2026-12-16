@@ -31,6 +31,8 @@ jobs:
         run: |
           mkdir -p dist
           docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src:ro" -v "$PWD/dist:/src/dist" -w /src haxe:4.3.7@sha256:bba68cba459a4ae28eb3cdf750d6a3af6236e3aaa2c8d66e8c2e5bb3e26c0bb0 haxe client/scaleform/build.hxml
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
             -v "$PWD:/src:ro" -v "$PWD/dist:/src/dist" -w /src "$PYTHON_IMAGE" python scripts/build.py
           version=$(python3 scripts/package_mod.py)
           (cd dist && sha256sum -c SHA256SUMS.txt)

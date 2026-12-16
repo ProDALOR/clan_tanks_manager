@@ -1328,7 +1328,6 @@ struct Change {
     #[serde(default)]
     seq: u64,
 }
-/// Синхронизировать команду
 #[derive(Deserialize, utoipa::ToSchema)]
 struct PlayerRequest {
     room: RoomKey,
@@ -1381,6 +1380,49 @@ fn lookup_card(app: &Shared, room: RoomKey, player: String, requested: Option<u6
             "snapshot":true,"age":at.saturating_sub(h.at)})));
     }
     Ok(Json(V::Null))
+}
+
+/// Краткий список машин игрока для панели Scaleform. Учитывает его ограничения в этой команде.
+#[utoipa::path(post,path="/v1/vehicles",tag="Мод",operation_id="mod_vehicles",
+security(("modToken"=[])),request_body=PlayerRequest,
+responses((status=200,description="Список машин без комплектаций или null, если игрок не передал ангар",body=Object),
+(status=400,description="Некорректный игрок или команда"),(status=401,description="Требуется токен мода")))]
+async fn mod_vehicles(
+    State(app): State<Shared>,
+    _access: Access,
+    Json(q): Json<PlayerRequest>,
+) -> Reply {
+    if !numeric(&q.player) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let room = RoomInput::Key(q.room).into_key()?;
+    let db = app.db.lock().unwrap();
+    let at = now();
+    let Some(h) = db.hangars.get(&q.player) else {
+        return Ok(Json(V::Null));
+    };
+    let rules = db
+        .slots
+        .get(&q.player)
+        .filter(|s| s.room == room && at.saturating_sub(s.at) < 25000)
+        .and_then(|s| s.rules.as_ref());
+    let mut tanks = Vec::new();
+    for t in &h.summary {
+        let Some(cd) = t["cd"].as_u64() else { continue };
+        if let Some(r) = rules {
+            let lvl = t["level"].as_u64().unwrap_or(0) as u8;
+            if (!r.levels.is_empty() && !r.levels.contains(&lvl))
+                || (!r.slot.is_empty() && !r.slot.contains(&(cd as u32)))
+                || r.blocked.contains(&(cd as u32))
+            {
+                continue;
+            }
+        }
+        tanks.push(json!({"cd":cd,"name":t["name"],"level":t["level"],"type":t["type"],"state":t["state"],"art":t["art"]}));
+    }
+    Ok(Json(
+        json!({"tanks":tanks,"age":at.saturating_sub(h.at),"restricted":rules.is_some()}),
+    ))
 }
 
 /// Текущая карточка одного участника в указанной команде.
@@ -1724,6 +1766,7 @@ async fn serve(port: u16) {
             OpenApiRouter::default()
                 .routes(routes!(sync))
                 .routes(routes!(mod_player))
+                .routes(routes!(mod_vehicles))
                 .routes(routes!(mod_tank))
                 .layer(DefaultBodyLimit::max(65536)),
         )

@@ -30,7 +30,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
   const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
-    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/player','/v1/tank','/v1/progress','/v1/hangars']
+    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/player','/v1/vehicles','/v1/tank','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
     const secured=path.startsWith('/v1/')
@@ -210,6 +210,14 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal((await post('sync',{player:'31',room:{kind:'squad',id:'4'},seq:4,card})).status,200)
     const lookup={player:'31',room:{kind:'squad',id:'4'}}
     assert.equal((await post('player',lookup,'bad')).status,401)
+    assert.equal((await post('vehicles',lookup,'bad')).status,401)
+    const panel=await (await post('vehicles',lookup)).json()
+    assert.equal(panel.restricted,true)
+    assert.deepEqual(panel.tanks.map(t=>t.cd),[2])
+    assert.equal(panel.tanks[0].details,undefined)
+    const other=await (await post('vehicles',{...lookup,room:{kind:'fort',id:'4'}})).json()
+    assert.equal(other.tanks.length,2)
+    assert.equal(other.restricted,false)
     const activeCard=await (await post('player',lookup)).json()
     assert.equal(activeCard.cd,1)
     assert.equal(activeCard.ready,true)
