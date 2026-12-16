@@ -65,14 +65,19 @@ pub fn catalog() -> Catalog {
     Catalog(Some(Mutex::new(archive)))
 }
 
+/// Получить изображение из каталога
+#[utoipa::path(get,path="/art/{size}/{file}",tag="Сервис",operation_id="art_image",
+params(("size"=String,Path,description="small, large, nation, item, shell, module, role"),("file"=String,Path,description="Имя PNG")),
+responses((status=200,description="Успешный ответ",body=Vec<u8>,content_type="image/png"),
+(status=404,description="Нет данных",body=api::Error)))]
 pub async fn image(
     State(app): State<Shared>,
-    Path((group, file)): Path<(String, String)>,
+    Path((size, file)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, Code> {
-    if !GROUPS.contains(&group.as_str()) || !valid_file(&file) {
+    if !GROUPS.contains(&size.as_str()) || !valid_file(&file) {
         return Err(Code::NOT_FOUND);
     }
-    let data = tokio::task::spawn_blocking(move || app.art.read(&group, &file))
+    let data = tokio::task::spawn_blocking(move || app.art.read(&size, &file))
         .await
         .ok()
         .flatten()

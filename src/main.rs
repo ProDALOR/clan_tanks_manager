@@ -1,3 +1,5 @@
+mod api;
+use utoipa_axum::{router::OpenApiRouter, routes};
 mod art;
 mod installer;
 mod progress;
@@ -9,7 +11,6 @@ use axum::{
         IntoResponse,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
@@ -54,25 +55,29 @@ struct Hangar {
     content_revision: u64,
     timing: V,
 }
-#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, utoipa::ToSchema,
+)]
 struct RoomKey {
     kind: String,
     id: String,
 }
 
-impl RoomKey {
-    // Older clients send "kind-id". Keep IDs as strings, including 64-bit ones.
-    fn incoming(value: V) -> Result<Option<Self>, Code> {
-        let room: Self = match value {
-            V::String(s) if s == "hangar" => return Ok(None),
-            V::String(s) => {
-                let (kind, id) = s.split_once('-').ok_or(Code::BAD_REQUEST)?;
-                Self {
-                    kind: kind.into(),
-                    id: id.into(),
-                }
-            }
-            other => serde_json::from_value(other).map_err(|_| Code::BAD_REQUEST)?,
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(untagged)]
+enum RoomInput {
+    Key(RoomKey),
+    Lobby(Lobby),
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+enum Lobby {
+    #[serde(rename = "hangar")]
+    Hangar,
+}
+impl RoomInput {
+    fn into_key(self) -> Result<Option<RoomKey>, Code> {
+        let Self::Key(room) = self else {
+            return Ok(None);
         };
         if !matches!(
             room.kind.as_str(),
@@ -257,18 +262,46 @@ fn expire_disk(conn: &rusqlite::Connection, cutoff: u64) -> rusqlite::Result<()>
     Ok(())
 }
 impl Store {
-    fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let conn = rusqlite::Connection::open(path)?;
-        conn.execute_batch("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS hangars(player TEXT PRIMARY KEY, at INTEGER NOT NULL, data BLOB NOT NULL);")?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER, timing TEXT, PRIMARY KEY(player,revision));")?;
-        if !conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sync_log') WHERE name='timing')",
+    fn init_schema(conn: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+        const SCHEMA: i64 = 1;
+        conn.execute_batch("PRAGMA secure_delete=ON")?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let tables: i64 = tx.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             [],
-            |row| row.get::<_, bool>(0),
-        )? {
-            conn.execute("ALTER TABLE sync_log ADD COLUMN timing TEXT", [])?;
+            |row| row.get(0),
+        )?;
+        let columns = |table: &str| -> rusqlite::Result<Vec<String>> {
+            tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
+                .query_map([table], |row| row.get(0))?
+                .collect()
+        };
+        let hangars = columns("hangars")?;
+        if version > SCHEMA || (tables > 0 && hangars != ["player", "at", "data"]) {
+            return Err(rusqlite::Error::InvalidQuery);
         }
-        progress::init(&conn)?;
+        let log = columns("sync_log")?;
+        let events = columns("event_progress")?;
+        let outdated = log != ["player", "revision", "at", "vehicles", "skipped", "timing"]
+            || (!events.is_empty()
+                && events
+                    != [
+                        "clan", "event", "player", "title", "season", "dates", "at", "data",
+                    ]);
+        if !hangars.is_empty() && outdated {
+            eprintln!("Resetting incompatible CTM tables");
+            tx.execute_batch("DROP TABLE IF EXISTS event_progress; DROP TABLE IF EXISTS sync_log; DROP TABLE hangars;")?;
+        }
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS hangars(player TEXT PRIMARY KEY, at INTEGER NOT NULL, data BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER, timing TEXT, PRIMARY KEY(player,revision));")?;
+        progress::init(&tx)?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
+        tx.commit()
+    }
+    fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut conn = rusqlite::Connection::open(path)?;
+        Self::init_schema(&mut conn)?;
         expire_disk(&conn, now().saturating_sub(86400000))?;
         let mut store = Self::default();
         {
@@ -710,15 +743,17 @@ impl Feed {
         self.snapshot = data;
     }
 }
-async fn events(
-    State(app): State<Shared>,
-    Query(q): Query<Map<String, String>>,
-) -> impl IntoResponse {
+/// Поток команд (SSE)
+/// Первый пакет соответствует /api/presence. При delta=1 возможны частичные обновления.
+#[utoipa::path(get,path="/api/events",tag="Сайт",operation_id="main_events",
+params(api::StreamQuery),
+responses((status=200,description="Успешный ответ",body=String,content_type="text/event-stream")))]
+async fn events(State(app): State<Shared>, Query(q): Query<api::StreamQuery>) -> impl IntoResponse {
     let mut rx = app.updates.subscribe();
-    let clan = q.get("clan").cloned();
+    let clan = q.clan;
     let feed = app.feed(clan.clone());
     let stream = Sse::new(async_stream::stream! {
-        let incremental=q.get("delta").is_some_and(|s|s=="1");
+        let incremental=q.delta.as_deref()==Some("1");
         let mut seen=0;
         let mut deadline=tokio::time::Instant::now();
         loop {
@@ -751,14 +786,16 @@ async fn events(
     )
 }
 
-async fn presence(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -> Json<V> {
-    Json(
-        app.db
-            .lock()
-            .unwrap()
-            .presence(q.get("clan").map(String::as_str)),
-    )
+/// Текущие команды, выбранная техника и готовность
+#[utoipa::path(get,path="/api/presence",tag="Сайт",operation_id="main_presence",
+params(api::ClanQuery),
+responses((status=200,description="Успешный ответ",body=api::Presence)))]
+async fn presence(State(app): State<Shared>, Query(q): Query<api::ClanQuery>) -> Json<V> {
+    Json(app.db.lock().unwrap().presence(q.clan.as_deref()))
 }
+/// Кланы и количество игроков с опубликованными ангарами
+#[utoipa::path(get,path="/api/clans",tag="Сайт",operation_id="main_clans",
+responses((status=200,description="Успешный ответ",body=[api::Clan])))]
 async fn clans(State(app): State<Shared>) -> Json<V> {
     let db = app.db.lock().unwrap();
     let mut counts = Map::new();
@@ -772,25 +809,28 @@ async fn clans(State(app): State<Shared>) -> Json<V> {
             .collect(),
     ))
 }
-async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -> Reply {
+/// Ангары игроков
+/// Передайте clan или all=1. При since объедините изменения по id и удалите отсутствующих в ids.
+#[utoipa::path(get,path="/api/hangars",tag="Сайт",operation_id="main_list",
+params(api::PlayersQuery),
+responses((status=200,description="Успешный ответ",body=api::Players),
+(status=400,description="Проверьте параметры и формат данных",body=api::Error)))]
+async fn list(State(app): State<Shared>, Query(q): Query<api::PlayersQuery>) -> Reply {
     let db = app.db.lock().unwrap();
-    let clan = q.get("clan");
+    let clan = q.clan.as_ref();
     let scope = clan
-        .filter(|_| q.get("teams").is_some_and(|s| s == "1"))
+        .filter(|_| q.teams.as_deref() == Some("1"))
         .map(|tag| db.scope(tag));
-    if clan.is_none() && q.get("all").map(String::as_str) != Some("1") {
+    if clan.is_none() && q.all.as_deref() != Some("1") {
         return Err(Code::BAD_REQUEST);
     }
-    let since = q
-        .get("since")
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|v| *v <= db.revision);
+    let since = q.since.filter(|v| *v <= db.revision);
     let revision = scope
         .as_ref()
         .map_or(db.revision, |(ids, _)| db.visible_revision(ids));
     let include: HashSet<&str> = q
-        .get("include")
-        .map(String::as_str)
+        .include
+        .as_deref()
         .unwrap_or("")
         .split(',')
         .take(80)
@@ -802,23 +842,23 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         if scope.as_ref().map_or_else(
             || clan.is_some_and(|c| c != &h.clan),
             |(ids, _)| !ids.contains(pid),
-        ) || q.get("name").is_some_and(|n| n != &h.name)
+        ) || q.name.as_ref().is_some_and(|n| n != &h.name)
         {
             continue;
         }
         let id = public_id(pid);
         let since = since.filter(|_| !include.contains(id.as_str()));
-        ids.push(id);
+        ids.push(id.clone());
         if since.is_some_and(|v| h.revision <= v) {
             continue;
         }
-        if q.get("meta").is_some_and(|v| v == "1") && since.is_some_and(|v| h.content_revision <= v)
-        {
-            meta.insert(public_id(pid), json!({"at":h.at,"timing":h.timing}));
+        if q.meta.as_deref() == Some("1") && since.is_some_and(|v| h.content_revision <= v) {
+            meta.insert(id, json!({"at":h.at,"timing":h.timing}));
             continue;
         }
-        if q.get("roster").is_some_and(|v| v == "1") {
-            players.push(json!({"id":public_id(pid),"name":h.name,"clan":h.clan,"at":h.at,"tanks":[],"rooms":[]}));
+        if q.roster.as_deref() == Some("1") {
+            players
+                .push(json!({"id":id,"name":h.name,"clan":h.clan,"at":h.at,"tanks":[],"rooms":[]}));
             continue;
         }
         let rooms = db
@@ -833,36 +873,52 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
             })
             .into_iter()
             .collect::<Vec<_>>();
-        let tanks = if q.contains_key("name") {
+        let tanks = if q.name.is_some() {
             &h.tanks
         } else {
             &h.summary
         };
-        players.push(json!({"id":public_id(pid),"name":h.name,"clan":h.clan,"at":h.at,"tanks":tanks,"rooms":rooms,"timing":h.timing,"version":h.version}))
+        players.push(json!({"id":id,"name":h.name,"clan":h.clan,"at":h.at,"tanks":tanks,"rooms":rooms,"timing":h.timing,"version":h.version}))
     }
     Ok(Json(
         json!({"players":players,"meta":meta,"ids":ids,"revision":revision,"now":now()}),
     ))
 }
+impl Store {
+    fn public_hangar(&self, id: &str) -> Result<(&String, &Hangar), Code> {
+        self.hangars
+            .iter()
+            .find(|(k, _)| public_id(k) == id)
+            .ok_or(Code::NOT_FOUND)
+    }
+}
+/// До 12 последних синхронизаций за сутки
+#[utoipa::path(get,path="/api/history/{id}",tag="Сайт",operation_id="main_history",
+params(("id"=String,Path,description="Публичный id игрока")),
+responses((status=200,description="Успешный ответ",body=[api::History]),
+(status=404,description="Нет данных",body=api::Error),
+(status=500,description="Ошибка сервера",body=api::Error),
+(status=503,description="Сервис недоступен",body=api::Error)))]
 async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Reply {
     let db = app.db.lock().unwrap();
-    let pid = db
-        .hangars
-        .keys()
-        .find(|k| public_id(k) == id)
-        .ok_or(Code::NOT_FOUND)?;
+    let (pid, _) = db.public_hangar(&id)?;
     let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
     let mut stmt=conn.prepare("SELECT at,vehicles,skipped FROM sync_log WHERE player=?1 AND at>=?2 ORDER BY revision DESC LIMIT 12").map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
     let rows=stmt.query_map(rusqlite::params![pid,now().saturating_sub(86400000)],|row|Ok(json!({"at":row.get::<_,u64>(0)?,"count":row.get::<_,u64>(1)?,"skipped":row.get::<_,u64>(2)?}))).map_err(|_|Code::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(V::Array(rows.filter_map(Result::ok).collect())))
+    Ok(Json(V::Array(
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?,
+    )))
 }
+/// Комплектация машины с учётом последнего выбора
+#[utoipa::path(get,path="/api/tank/{id}/{cd}",tag="Сайт",operation_id="main_detail",
+params(("id"=String,Path,description="Публичный id игрока"),("cd"=u64,Path,description="Код машины")),
+responses((status=200,description="Успешный ответ",body=api::Tank),
+(status=400,description="Проверьте параметры и формат данных",body=api::Error),
+(status=404,description="Нет данных",body=api::Error)))]
 async fn detail(State(app): State<Shared>, Path((id, cd)): Path<(String, u64)>) -> Reply {
     let db = app.db.lock().unwrap();
-    let (pid, h) = db
-        .hangars
-        .iter()
-        .find(|(k, _)| public_id(k) == id)
-        .ok_or(Code::NOT_FOUND)?;
+    let (pid, h) = db.public_hangar(&id)?;
     let mut tank = h
         .tanks
         .iter()
@@ -884,7 +940,7 @@ async fn detail(State(app): State<Shared>, Path((id, cd)): Path<(String, u64)>) 
     }
     Ok(Json(tank))
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 struct Upload {
     #[serde(default)]
     base: Option<u64>,
@@ -897,6 +953,7 @@ struct Upload {
     name: String,
     #[serde(default)]
     clan: String,
+    #[schema(value_type=Option<Vec<api::Tank>>,required=true)]
     tanks: V,
     #[serde(default)]
     timing: V,
@@ -937,11 +994,31 @@ fn log_check(
     Ok(())
 }
 
-async fn upload(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::Bytes) -> Reply {
-    let access = app.authorize(&headers)?;
-    let compressed = match headers.get("content-encoding").map(|v| v.as_bytes()) {
-        None | Some(b"identity") => false,
-        Some(b"deflate") => true,
+/// Загрузить ангар или изменения
+/// До 24 МиБ. Удаление доступно только с серверным ключом. Для изменений передайте base и removed. При конфликте базы отправьте полный снимок. tanks=null удаляет ангар.
+#[utoipa::path(post,path="/v1/hangars",tag="Мод",operation_id="main_upload",
+params(("Content-Encoding"=Option<String>,Header,description="identity или deflate (zlib)")),
+security(("modToken"=[])),request_body(content=Upload,content_type="application/json"),
+responses((status=200,description="Успешный ответ",body=api::Uploaded),
+(status=400,description="Проверьте параметры и формат данных",body=api::Error),
+(status=401,description="Требуется токен мода",body=api::Error),
+(status=403,description="Операция запрещена",body=api::Error),
+(status=409,description="Устаревшая версия или конфликт данных",body=api::Error),
+(status=413,description="Превышен размер запроса",body=api::Error),
+(status=415,description="Неподдерживаемый формат",body=api::Error),
+(status=429,description="Слишком много запросов",body=api::Error),
+(status=500,description="Ошибка сервера",body=api::Error),
+(status=503,description="Сервис недоступен",body=api::Error)))]
+async fn upload(
+    State(app): State<Shared>,
+    access: Access,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Reply {
+    let compressed = match headers.get("content-encoding") {
+        None => false,
+        Some(v) if v.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        Some(v) if v.as_bytes().eq_ignore_ascii_case(b"deflate") => true,
         _ => return Err(Code::UNSUPPORTED_MEDIA_TYPE),
     };
     static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -1158,23 +1235,31 @@ fn store_upload(app: &Shared, bytes: &[u8], access: Access) -> Reply {
     Ok(Json(json!({"count":count,"base":revision})))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 struct Change {
     #[serde(default)]
     visit: u64,
     #[serde(default)]
     battle: bool,
-    room: V,
+    room: RoomInput,
     player: String,
+    #[schema(value_type=Option<api::Card>,required=true)]
     card: V,
     #[serde(default)]
     seq: u64,
 }
-async fn sync(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::Bytes) -> Reply {
-    app.authorize(&headers)?;
-    if bytes.len() > 65536 {
-        return Err(Code::PAYLOAD_TOO_LARGE);
-    }
+/// Синхронизировать команду
+/// room — объект с kind и строковым id или значение hangar. До 64 КиБ. seq возрастает. card=null означает выход. Для начала боя передайте battle, visit и seq. Ответ содержит карточки по номерам аккаунтов и при необходимости _needHangar или closed.
+#[utoipa::path(post,path="/v1/sync",tag="Мод",operation_id="main_sync",
+security(("modToken"=[])),request_body(content=Change,content_type="application/json"),
+responses((status=200,description="Успешный ответ",body=Object),
+(status=400,description="Проверьте параметры и формат данных",body=api::Error),
+(status=401,description="Требуется токен мода",body=api::Error),
+(status=403,description="Запись отключена",body=api::Error),
+(status=409,description="Устаревшая версия или конфликт данных",body=api::Error),
+(status=413,description="Превышен размер запроса",body=api::Error),
+(status=429,description="Слишком много запросов",body=api::Error)))]
+async fn sync(State(app): State<Shared>, _access: Access, bytes: axum::body::Bytes) -> Reply {
     let Change {
         visit,
         battle,
@@ -1183,7 +1268,7 @@ async fn sync(State(app): State<Shared>, headers: HeaderMap, bytes: axum::body::
         card,
         seq,
     } = serde_json::from_slice(&bytes).map_err(|_| Code::BAD_REQUEST)?;
-    let room = RoomKey::incoming(room)?;
+    let room = room.into_key()?;
     if !numeric(&player) {
         return Err(Code::BAD_REQUEST);
     }
@@ -1382,6 +1467,12 @@ fn main() {
     serve(port);
 }
 
+/// Проверить доступность сервера
+#[utoipa::path(get,path="/healthz",tag="Сервис",operation_id="main_health",
+responses((status=200,description="Успешный ответ",body=String,content_type="text/plain")))]
+async fn health_check() -> &'static str {
+    "ok"
+}
 #[tokio::main]
 async fn serve(port: u16) {
     let key = std::env::var("CLAN_KEY")
@@ -1451,35 +1542,50 @@ async fn serve(port: u16) {
     // Compress public JSON and static files only. Keep the stream, installer
     // configuration, mod downloads and game uploads outside this middleware.
     let gzip = CompressionLayer::new().quality(CompressionLevel::Fastest);
-    let public = Router::new()
-        .route("/api/clans", get(clans))
-        .route("/api/progress", get(progress::list))
-        .route("/api/hangars", get(list))
-        .route("/api/presence", get(presence))
-        .route("/api/history/{id}", get(history))
-        .route("/api/tank/{id}/{cd}", get(detail))
-        .fallback_service(ServeDir::new("web"))
-        .layer(gzip);
-    let mut routes = Router::new()
+    let public = OpenApiRouter::<Shared>::default()
+        .routes(routes!(clans))
+        .routes(routes!(progress::list))
+        .routes(routes!(list))
+        .routes(routes!(presence))
+        .routes(routes!(history))
+        .routes(routes!(detail))
+        .layer(gzip.clone());
+    let (routes, spec) = OpenApiRouter::<Shared>::new()
         .merge(public)
-        .route("/healthz", get(|| async { "ok" }))
-        .route("/api/mod", get(installer::info))
-        .route("/api/mod/file", get(installer::file))
-        .route("/api/mod/config", post(installer::config))
-        .route(
-            "/v1/progress",
-            post(progress::upload).layer(DefaultBodyLimit::max(32768)),
+        .routes(routes!(health_check))
+        .routes(routes!(installer::info))
+        .routes(routes!(installer::file))
+        .routes(routes!(installer::config))
+        .routes(routes!(events))
+        .routes(routes!(art::image))
+        .merge(
+            OpenApiRouter::default()
+                .routes(routes!(progress::upload))
+                .layer(DefaultBodyLimit::max(32768)),
         )
-        .route("/v1/hangars", post(upload))
-        .route("/v1/sync", post(sync))
-        .route("/api/events", get(events))
-        .route("/art/{size}/{file}", get(art::image));
+        .merge(
+            OpenApiRouter::default()
+                .routes(routes!(sync))
+                .layer(DefaultBodyLimit::max(65536)),
+        )
+        .merge(
+            OpenApiRouter::default()
+                .routes(routes!(upload))
+                .layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
+        )
+        .split_for_parts();
+    let mut routes = routes
+        .layer(axum::middleware::from_fn(api::errors))
+        .merge(api::docs(spec).layer(gzip.clone()))
+        .merge(
+            Router::new()
+                .fallback_service(ServeDir::new("web"))
+                .layer(gzip),
+        );
     if std::env::var("CLAN_DEMO").as_deref() == Ok("1") {
         routes = routes.route_service("/demo", ServeFile::new("web/index.html"));
     }
-    let web = routes
-        .layer(DefaultBodyLimit::max(UPLOAD_LIMIT))
-        .with_state(app);
+    let web = routes.with_state(app);
     let bind = std::env::var("CLAN_BIND")
         .unwrap_or_else(|_| "127.0.0.1".into())
         .parse::<std::net::IpAddr>()
@@ -1498,6 +1604,37 @@ async fn serve(port: u16) {
 mod tests {
     use super::*;
     #[test]
+    fn reset_only_outdated_ctm_tables() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE hangars(player TEXT PRIMARY KEY, at INTEGER, data BLOB);
+        INSERT INTO hangars VALUES('1',0,x'01');
+        CREATE TABLE sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER);
+        CREATE TABLE other(value INTEGER); INSERT INTO other VALUES(42);").unwrap();
+        Store::init_schema(&mut db).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM hangars", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT value FROM other", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+        db.execute_batch("INSERT INTO hangars VALUES('2',0,x'02'); PRAGMA user_version=0;")
+            .unwrap();
+        Store::init_schema(&mut db).unwrap();
+        db.execute_batch("PRAGMA user_version=9").unwrap();
+        assert!(Store::init_schema(&mut db).is_err());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM hangars", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+    #[test]
     fn expiration() {
         let mut db = Store::default();
         db.slots.insert(
@@ -1509,7 +1646,10 @@ mod tests {
                 rules: None,
                 excluded: false,
                 observed: Map::new(),
-                room: RoomKey::incoming(json!("train-1")).unwrap(),
+                room: Some(RoomKey {
+                    kind: "train".into(),
+                    id: "1".into(),
+                }),
                 ready: None,
                 setup: V::Null,
                 roster: vec![],

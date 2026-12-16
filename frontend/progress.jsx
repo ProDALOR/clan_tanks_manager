@@ -93,7 +93,7 @@ export default function Progress({clan,players,demo,refresh}){
     select(id);show('all');search('');order({key:'name',dir:1});setData(null);cache.current=null
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
-    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом 0.6.23 или новее. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
+    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом 0.6.24 или новее. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
     {!!players.length&&<p>Игроков клана · {players.length}</p>}</section>
   const {rows,columns}=matrix(players,scores)
   const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','Недоступно'],['unknown','Нет данных']]

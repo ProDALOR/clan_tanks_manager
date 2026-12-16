@@ -227,18 +227,8 @@ const equipmentMarks={
   bond:['БОН','Боновое'],trophy:['ТР','Трофейное'],trophyUp:['ТР+','Улучшенное трофейное'],
   exp1:['Т1','Экспериментальное · уровень 1'],exp2:['Т2','Экспериментальное · уровень 2'],exp3:['Т3','Экспериментальное · уровень 3']
 }
-// Older live slots have only names and icons. Never infer upgrades from a shared icon.
-const legacyBond=new Set(['Усовершенствованная компоновка','Система отвода пороховых газов',
-  'Экспериментальная система заряжания','Юстированная оптика','Комплекс стабилизационного оборудования',
-  'Улучшенный компрессор','Повышенная снарядостойкость','Усовершенствованный прицел'])
 function equipmentType(item){
   if(Object.hasOwn(equipmentMarks,item.variant))return item.variant
-  if(item.isModernized||item.icon?.startsWith('modernized')){
-    const level=item.level||item.name?.match(/[ТT]([123])$/)?.[1]
-    if([1,2,3].includes(Number(level)))return 'exp'+level
-  }
-  if(item.isTrophy||/^Трофейн/i.test(item.name))return item.isUpgraded?'trophyUp':'trophy'
-  if(item.isDeluxe||legacyBond.has(item.name))return 'bond'
 }
 const shortDeviceNames={
   rammer:'Досылатель',aimingStabilizer:'Стабилизатор',improvedVentilation:'Вентиляция',
@@ -270,7 +260,7 @@ function QuickSetup({setup,inline=false}){
   return <div className={'quick'+(inline?' inlineKit':'')}>
     {['optDevices','consumables'].map((key,i)=><div key={key}><h4>{i?'Снаряжение':'Оборудование'}</h4><Slots items={setup[key]} equipment={!i} brief={inline} labels/></div>)}
     <div><h4>Боекомплект</h4>
-    <div className="ammo">{setup.shells?.length?setup.shells.map((s,i)=><span key={i}><Art group="shell" code={s.icon||({'ББ':'ARMOR_PIERCING','БП':'ARMOR_PIERCING_CR','ОФ':'HIGH_EXPLOSIVE','КС':'HOLLOW_CHARGE'})[s.name]}/>{s.name} <strong>×{s.count??'—'}</strong></span>):'—'}</div>
+    <div className="ammo">{setup.shells?.length?setup.shells.map((s,i)=><span key={i} title={s.name}><Art group="shell" code={s.icon||({'ББ':'ARMOR_PIERCING','БП':'ARMOR_PIERCING_CR','ОФ':'HIGH_EXPLOSIVE','КС':'HOLLOW_CHARGE'})[s.name]}/><span className="ammoName">{s.name}</span> <strong>×{s.count??'—'}</strong></span>):'—'}</div>
     </div><div className="booster"><h4>Инструкция</h4><Slots items={setup.battleBoosters} labels/></div>
   </div>
 }
@@ -654,7 +644,7 @@ function App({clan}){
   const [hover,setHover]=useState(null)
   const [modal,setModal]=useState(null)
   const clanRows=rows.filter(p=>p.clan===clan)
-  const catalog=rooms.filter(r=>r.kind!=='clan'&&r.people.some(p=>p.clan===clan&&(!p.guest||clan)))
+  const catalog=rooms.filter(r=>r.people.some(p=>p.clan===clan&&(!p.guest||clan)))
   const room=view==='rooms'&&catalog.length===1?catalog[0]:catalog.find(r=>r.key===view)
   const source=(view==='players'?clanRows:room?.people.map(p=>({...p,room:{kind:room.kind,id:room.id}}))||[]).map(p=>offline?{...p,stale:true,ready:null,setup:null}:p)
   const hasRules=room&&room.people.some(p=>p.rules)
@@ -671,7 +661,7 @@ function App({clan}){
   const p=chosen?.p
   const following=inspect?.follow&&inspect.id===p?.id&&p?.current
   const tank=following?chosenTank(p):chosen?.tanks.find(t=>inspect?.id===p.id&&inspect?.cd===t.cd&&inspect.current===p.current)||chosen?.first
-  const pageSize=24
+  const pageSize=72
   const pages=Math.ceil((chosen?.tanks.length||0)/pageSize)
   const pageKey=JSON.stringify([p?.id,filters,model?.cd,applyRules,view])
   const atPage=Math.max(0,Math.min(pages-1,paging?.key===pageKey?paging.index:Math.floor((chosen?.tanks.indexOf(tank)||0)/pageSize)))
@@ -760,12 +750,12 @@ function App({clan}){
       <article>{tank?<Preview p={p} t={tank} reason={room&&restriction(p,tank)} select={()=>{setInspect({id:p.id,follow:true});setPlayer(p.id);page(null)}}/>:<NoSelection p={p} open={v=>setInspect({id:p.id,cd:v.cd,current:p.current})}/>}
       {following&&!chosen.tanks.some(t=>t.cd===tank.cd)&&<button className="modelTag" onClick={()=>setInspect(null)}>Вне фильтров · Вернуться к подбору <Icon name="left"/></button>}
       <div className="caption" id="garageTitle">Техника игрока <span>{chosen.tanks.length}{chosen.tanks.length!==p.tanks.length&&' / '+p.tanks.length}</span>
-        <div className="layout" role="group" aria-label="Вид ангара">{['grid','list'].map((m,i)=><button key={m} aria-label={i?'Список':'Плитки'} title={i?'Список':'Плитки'} aria-pressed={layout===m} onClick={()=>changeLayout(m)}><Icon name={m}/></button>)}</div>
-      </div>
       {pages>1&&<div className="pager"><button disabled={!atPage} aria-label="Предыдущая страница" onClick={()=>turn(atPage-1)}><Icon name="left"/></button>
         <select aria-label="Страница ангара" value={atPage} onChange={e=>turn(+e.target.value)}>{Array.from({length:pages},(_,i)=><option key={i} value={i}>{i*pageSize+1}–{Math.min(chosen.tanks.length,(i+1)*pageSize)} из {chosen.tanks.length}</option>)}</select>
         <button disabled={atPage>=pages-1} aria-label="Следующая страница" onClick={()=>turn(atPage+1)}><Icon name="right"/></button></div>}
-      <div id="garage" className={layout}>{chosen.tanks.slice(atPage*pageSize,(atPage+1)*pageSize).map(v=><button className={'tile '+(v.cd===tank?.cd?'chosen':'')} aria-pressed={v.cd===tank?.cd} key={v.cd} onClick={()=>{
+        <div className="layout" role="group" aria-label="Вид ангара">{['grid','list'].map((m,i)=><button key={m} aria-label={i?'Список':'Плитки'} title={i?'Список':'Плитки'} aria-pressed={layout===m} onClick={()=>changeLayout(m)}><Icon name={m}/></button>)}</div>
+      </div>
+      <div id="garage" className={layout}>{chosen.tanks.slice(atPage*pageSize,(atPage+1)*pageSize).map(v=><button className={'tile '+(v.cd===tank?.cd?'chosen':'')} title={v.name+' · '+states[status(p,v)]} aria-label={v.name+' · '+pct(v)+' · '+states[status(p,v)]} aria-pressed={v.cd===tank?.cd} key={v.cd} onClick={()=>{
         if(v.cd===tank?.cd)return setModal({p,t:v})
         setInspect({id:p.id,cd:v.cd,current:p.current})
         if(document.querySelector('#preview').getBoundingClientRect().top<0||innerWidth<740)document.querySelector('#preview').scrollIntoView({block:'start'})

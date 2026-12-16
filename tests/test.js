@@ -25,6 +25,35 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   const post=(route,data,token=key)=>fetch(base+'/v1/'+route,{method:'POST',headers:{authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data)})
   const send=(player,room,cd,seq)=>post('sync',{player,room,seq,card:cd?{cd,body:'Selected '+cd}:null})
   const get=async path=>(await fetch(base+path)).json()
+  const spec=await get('/api/openapi.json')
+  assert.equal(spec.info.version,(await get('/api/mod')).version)
+  assert.equal(spec.servers[0].url,'../')
+  const ids=new Set()
+  const endpoints=['/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
+    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/progress','/v1/hangars']
+  assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
+  for(const path of endpoints){
+    const secured=path.startsWith('/v1/')
+    const op=spec.paths[path][secured||path.endsWith('/config')?'post':'get']
+    assert.ok(op.operationId && !ids.has(op.operationId))
+    ids.add(op.operationId)
+    assert.deepEqual(op.security,secured?[{modToken:[]}]:undefined)
+    if(secured)assert.ok(op.requestBody.content['application/json'])
+    assert.ok(op.responses['200'])
+  }
+  assert.ok(!JSON.stringify(spec,(field,value)=>{
+    if(field==='$ref')assert.ok(spec.components.schemas[value.split('/').pop()],value)
+    return value
+  }).includes(key))
+  const redirect=await fetch(base+'/swagger-ui',{redirect:'manual'})
+  assert.equal(redirect.headers.get('location'),'swagger-ui/')
+  assert.equal((await fetch(base+'/swagger-ui/')).status,200)
+  assert.deepEqual(await get('/api/hangars?since=abc&clan=X'),{status:400,error:'Bad Request'})
+  assert.equal((await send('31','squad-4',1,1)).status,400)
+  for(const [route,n] of [['sync',65536],['progress',32768]]){
+    assert.equal((await post(route,'x'.repeat(n))).status,413)
+    assert.equal((await post(route,'x'.repeat(n),'wrong')).status,401)
+  }
   assert.equal((await post('hangars',{},'wrong')).status,401)
   assert.equal((await post('hangars',{player:'1',name:'a',clan:'X',tanks:[{}]})).status,400)
   if(process.env.PY27){
@@ -79,9 +108,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   }
   const initial=await next()
   assert.deepEqual(initial.rooms,[])
-  await send('31','squad-4',1,1)
+  await send('31',{kind:'squad',id:'4'},1,1)
   assert.equal((await next()).rooms.length,1)
-  await Promise.all([send('32','squad-4',2,1),send('33','squad-9',1,1)])
+  await Promise.all([send('32',{kind:'squad',id:'4'},2,1),send('33',{kind:'squad',id:'9'},1,1)])
   const state=await get('/api/hangars?all=1')
   const [a,b,c]=state.players
   const delta=await get('/api/hangars?all=1&since='+state.revision)
@@ -94,9 +123,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal((await missing.json())._needHangar,true)
   assert.equal(a.rooms[0].id,b.rooms[0].id)
   assert.notEqual(a.rooms[0].id,c.rooms[0].id)
-  assert.equal((await send('31','squad-4',2,3)).status,200)
-  assert.equal((await send('31','squad-4',1,2)).status,409)
-  const cards=await (await send('32','squad-4',1,2)).json()
+  assert.equal((await send('31',{kind:'squad',id:'4'},2,3)).status,200)
+  assert.equal((await send('31',{kind:'squad',id:'4'},1,2)).status,409)
+  const cards=await (await send('32',{kind:'squad',id:'4'},1,2)).json()
   assert.deepEqual(Object.keys(cards),['31','32'])
   assert.equal(cards['31'].cd,2)
   assert.equal(cards['32'].cd,1)
@@ -107,6 +136,15 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const errors=[]
     p.on('pageerror',err=>errors.push(err.message))
     p.setDefaultTimeout(4500)
+    const docs=await browser.newPage()
+    await docs.route('**/ctm/**',r=>r.continue({url:r.request().url().replace('/ctm/','/')}))
+    await docs.goto(base+'/ctm/swagger-ui/')
+    await docs.locator('[id$="main_clans"] .opblock-summary').click({timeout:4000})
+    await docs.locator('.try-out__btn').click()
+    const result=docs.waitForRequest(base+'/ctm/api/clans',{timeout:4000})
+    await docs.locator('button.execute').click()
+    assert.equal((await (await result).response()).status(),200)
+    await docs.close()
     await p.goto(base)
     await p.fill('#clan','[one]')
     assert.equal(await p.locator('.member').count(),0)
@@ -138,7 +176,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await p.reload()
     await p.waitForSelector('button.teamRow')
     assert.match(await p.locator('.selection').first().innerText(),/Объект 140/)
-    await send('33','squad-4',1,2)
+    await send('33',{kind:'squad',id:'4'},1,2)
     await p.waitForFunction(()=>document.querySelectorAll('button.teamRow').length===3)
     assert.match(await p.locator('.identity').last().innerText(),/TWO/)
     assert.equal(await p.locator('#rooms button').count(),3)
@@ -155,8 +193,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await p.locator('button.teamRow').count(),2)
     assert.equal(await p.locator('.roomHeading select').count(),0)
     const roster=[{player:'31',name:'Aster',ready:true,cd:1},{player:'32',name:'Beta',ready:false,cd:1},{player:'34',name:'Guest',ready:false,cd:null}]
-    const card={cd:1,body:'test',ready:true,roster,rules:{levels:[10],blocked:[1],slot:[]},setup:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond'},{name:'Трофейная оптика',icon:'coatedOptics',variant:'trophyUp'},{name:'Система Т2',icon:'modernizedAimDrivesAimingStabilizer'}]}}
-    assert.equal((await post('sync',{player:'31',room:'squad-4',seq:4,card})).status,200)
+    const card={cd:1,body:'test',ready:true,roster,rules:{levels:[10],blocked:[1],slot:[]},setup:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond'},{name:'Трофейная оптика',icon:'coatedOptics',variant:'trophyUp'},{name:'Система Т2',variant:'exp2',icon:'modernizedAimDrivesAimingStabilizer'}]}}
+    assert.equal((await post('sync',{player:'31',room:{kind:'squad',id:'4'},seq:4,card})).status,200)
     await p.waitForFunction(()=>document.querySelector('.selection')?.textContent.includes('ИС-7'))
     assert.equal(await p.locator('button.teamRow').count(),3)
     assert.equal(await p.locator('.confirm.yes').count(),1)
@@ -248,14 +286,14 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.deepEqual(errors,[])
   }
   await send('31',{kind:'train',id:'4'},1,5)
-  const squad=await (await send('32','squad-4',1,3)).json()
+  const squad=await (await send('32',{kind:'squad',id:'4'},1,3)).json()
   assert.deepEqual(Object.keys(squad),['32'])
   assert.equal((await send('31',{kind:'clan',id:'ONE'},1,6)).status,400)
-  await send('31','squad-4',null,6)
+  await send('31',{kind:'squad',id:'4'},null,6)
   assert.equal((await get('/api/hangars?clan=ONE')).players[0].rooms[0].kind,'train')
   // Two independent observers see overlapping parts of a mixed-clan platoon.
   const report=async(player,cd,roster)=>{
-    const response=await post('sync',{player,room:'comp7-18',
+    const response=await post('sync',{player,room:{kind:'comp7',id:'18'},
       card:{cd,body:'test',roster,setup:{optDevices:[{name:'Device'}]}}})
     assert.equal(response.status,200)
     return response.json()
@@ -292,16 +330,16 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(merged.rows.Visitor.vehicle,'Second')
   assert.equal(merged.rows.Gamma.cd,1)
   assert.equal(merged.rows.Other,undefined)
-  await post('sync',{player:'33',room:'comp7-18',card:{cd:0,body:'unknown',candidate:1,roster:[{...two,cd:null}]}})
+  await post('sync',{player:'33',room:{kind:'comp7',id:'18'},card:{cd:0,body:'unknown',candidate:1,roster:[{...two,cd:null}]}})
   merged=await observe()
   assert.equal(merged.players[c.id].cd,2)
   assert.equal(merged.players[c.id].candidate,null)
-  await post('sync',{player:'33',room:'comp7-18',card:{cd:0,body:'empty',unselected:true,roster:[{...two,cd:null}]}})
+  await post('sync',{player:'33',room:{kind:'comp7',id:'18'},card:{cd:0,body:'empty',unselected:true,roster:[{...two,cd:null}]}})
   merged=await observe()
   assert.equal(merged.players[c.id].cd,0)
   assert.equal(merged.players[c.id].unselected,true)
   await report('31',1,[one])
-  await post('sync',{player:'33',room:'comp7-18',card:{cd:0,body:'unknown',candidate:1,roster:[{...two,cd:null}]}})
+  await post('sync',{player:'33',room:{kind:'comp7',id:'18'},card:{cd:0,body:'unknown',candidate:1,roster:[{...two,cd:null}]}})
   merged=await observe()
   assert.equal(merged.players[c.id].candidate,1)
   assert.equal(merged.players[c.id].cd,0)
@@ -319,11 +357,11 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await page.locator('#preview h1').innerText(),'Объект 140')
     await report('33',1,[{...two,cd:1}])
     await page.waitForFunction(()=>document.querySelector('#preview h1')?.textContent==='ИС-7')
-    const syncRoom=(player,visit,seq,card,battle=false,room='comp7-18')=>post('sync',{player,visit,seq,card,battle,room})
+    const syncRoom=(player,visit,seq,card,battle=false,room={kind:'comp7',id:'18'})=>post('sync',{player,visit,seq,card,battle,room})
     const selected={cd:1,body:'test',roster:[one,two,guest]}
     await syncRoom('31',130,131,selected)
     await syncRoom('33',40,41,selected)
-    await syncRoom('32',90,91,{cd:1,body:'test'},false,'squad-18')
+    await syncRoom('32',90,91,{cd:1,body:'test'},false,{kind:'squad',id:'18'})
     await page.goto(base+'/?clan=TWO&room=comp7%3A18')
     await page.waitForSelector('button.teamRow')
     assert.equal((await (await syncRoom('32',90,92,null,true)).json()).closed,false)
@@ -396,10 +434,10 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   const patch=await (await fetch(url+'api/hangars?clan=XX&meta=1&since='+changed.base)).json()
   assert.equal(patch.players.length,0)
   assert.equal(patch.meta[patch.ids[0]].timing.finish,15)
-  const legacy=await (await fetch(url+'api/hangars?clan=XX&since='+changed.base)).json()
-  assert.equal(legacy.players[0].tanks.length,2)
+  const fullResponse=await (await fetch(url+'api/hangars?clan=XX&since='+changed.base)).json()
+  assert.equal(fullResponse.players[0].tanks.length,2)
   assert.equal((await send({base,tanks:[]})).status,409)
-  await send({room:'squad-11',card:{cd:1,body:'test',ready:true}},'sync')
+  await send({room:{kind:'squad',id:'11'},card:{cd:1,body:'test',ready:true}},'sync')
   assert.equal((await send({version:undefined,event:{title:'Season',season:'S',dates:'',locked:false,level:null,
     tasks:[{label:'Wins',goal:5,value:2,repeat:false,done:false}]}},'progress')).status,200)
   await stop()

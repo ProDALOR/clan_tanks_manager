@@ -60,6 +60,8 @@ jobs:
           trap 'docker logs smoke; docker rm -f smoke' EXIT
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/healthz
           docker exec smoke /app/clan-cards --healthcheck
+          curl -fsS http://127.0.0.1:8787/api/openapi.json -o /dev/null
+          curl -fsS http://127.0.0.1:8787/swagger-ui/ -o /dev/null
           curl -fsS http://127.0.0.1:8787/api/mod/file -o "$RUNNER_TEMP/ctm.mtmod"
           python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None and "meta.xml" in z.namelist()' "$RUNNER_TEMP/ctm.mtmod"
           test "$(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/mod/config)" = 403

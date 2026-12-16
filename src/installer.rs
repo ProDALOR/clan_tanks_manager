@@ -81,6 +81,9 @@ impl Installer {
         Sha256::digest(expected) == Sha256::digest(token)
     }
 }
+/// Версии и доступность установки
+#[utoipa::path(get,path="/api/mod",tag="Установка",operation_id="installer_info",
+responses((status=200,description="Успешный ответ",body=api::ModInfo)))]
 pub async fn info(State(app): State<Shared>) -> impl IntoResponse {
     let i = &app.installer;
     (
@@ -90,6 +93,10 @@ pub async fn info(State(app): State<Shared>) -> impl IntoResponse {
         ),
     )
 }
+/// Скачать файл мода
+#[utoipa::path(get,path="/api/mod/file",tag="Установка",operation_id="installer_file",
+responses((status=200,description="Успешный ответ",body=Vec<u8>,content_type="application/octet-stream"),
+(status=404,description="Нет данных",body=api::Error)))]
 pub async fn file(State(app): State<Shared>) -> Result<impl IntoResponse, Code> {
     let bytes = app.installer.file.clone().ok_or(Code::NOT_FOUND)?;
     Ok((
@@ -102,6 +109,11 @@ pub async fn file(State(app): State<Shared>) -> Result<impl IntoResponse, Code> 
         bytes,
     ))
 }
+/// Создать персональную конфигурацию. Не передавайте ключ другим игрокам
+#[utoipa::path(post,path="/api/mod/config",tag="Установка",operation_id="installer_config",
+responses((status=200,description="Успешный ответ",body=api::ModConfig),
+(status=403,description="Операция запрещена",body=api::Error),
+(status=500,description="Ошибка сервера",body=api::Error)))]
 pub async fn config(State(app): State<Shared>) -> Result<impl IntoResponse, Code> {
     let installer = &app.installer;
     let mac = installer.signing.clone().ok_or(Code::FORBIDDEN)?;

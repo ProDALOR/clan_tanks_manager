@@ -20,22 +20,22 @@ pub fn expire(conn: &Connection, at: u64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(utoipa::ToSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Task {
+pub struct Task {
     label: String,
     repeat: bool,
     done: bool,
     value: Option<u64>,
     goal: Option<u64>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(utoipa::ToSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Level {
+pub struct Level {
     value: u64,
     goal: u64,
 }
-#[derive(Deserialize)]
+#[derive(utoipa::ToSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Progress {
     title: String,
@@ -45,9 +45,9 @@ struct Progress {
     level: Option<Level>,
     tasks: Vec<Task>,
 }
-#[derive(Deserialize)]
+#[derive(utoipa::ToSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Upload {
+pub struct ProgressUpload {
     player: String,
     name: String,
     clan: String,
@@ -64,13 +64,27 @@ fn counter(value: u64, goal: u64) -> bool {
     value <= 1_000_000_000 && (1..=1_000_000_000).contains(&goal)
 }
 
+/// Сохранить личную прогрессию
+/// До 32 задач, 32 КиБ. Сначала опубликуйте ангар.
+#[utoipa::path(post,path="/v1/progress",tag="Мод",operation_id="progress_upload",
+security(("modToken"=[])),request_body(content=ProgressUpload,content_type="application/json"),
+responses((status=200,description="Успешный ответ",body=api::Saved),
+(status=400,description="Проверьте параметры и формат данных",body=api::Error),
+(status=401,description="Требуется токен мода",body=api::Error),
+(status=403,description="Запись отключена",body=api::Error),
+(status=409,description="Устаревшая версия или конфликт данных",body=api::Error),
+(status=413,description="Превышен размер запроса",body=api::Error),
+(status=415,description="Неподдерживаемый формат",body=api::Error),
+(status=422,description="Неверные поля JSON",body=api::Error),
+(status=429,description="Слишком много запросов",body=api::Error),
+(status=500,description="Ошибка сервера",body=api::Error),
+(status=503,description="Сервис недоступен",body=api::Error)))]
 pub async fn upload(
     State(app): State<Shared>,
-    headers: HeaderMap,
-    Json(input): Json<Upload>,
+    _access: Access,
+    Json(input): Json<ProgressUpload>,
 ) -> Reply {
-    app.authorize(&headers)?;
-    let Upload {
+    let ProgressUpload {
         player,
         name,
         clan,
@@ -158,11 +172,19 @@ pub async fn upload(
     Ok(Json(json!({"ok":true})))
 }
 
-pub async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -> Reply {
-    let clan = q
-        .get("clan")
-        .filter(|s| text(s, 32))
-        .ok_or(Code::BAD_REQUEST)?;
+/// Прогресс игроков клана
+/// Для проверки изменений передайте event и since. При unchanged=true сохраните прежние результаты.
+#[utoipa::path(get,path="/api/progress",tag="Сайт",operation_id="progress_list",
+params(api::ProgressQuery),
+responses((status=200,description="Успешный ответ",body=api::Events),
+(status=400,description="Проверьте параметры и формат данных",body=api::Error),
+(status=500,description="Ошибка сервера",body=api::Error),
+(status=503,description="Сервис недоступен",body=api::Error)))]
+pub async fn list(State(app): State<Shared>, Query(q): Query<api::ProgressQuery>) -> Reply {
+    let clan = &q.clan;
+    if !text(clan, 32) {
+        return Err(Code::BAD_REQUEST);
+    }
     let db = app.db.lock().unwrap();
     let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
     let mut stmt = conn
@@ -176,15 +198,13 @@ pub async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>
         .collect::<Result<Vec<_>,_>>().map_err(db_err)?;
     let selected = events
         .iter()
-        .find(|e| e["id"].as_str() == q.get("event").map(String::as_str))
+        .find(|e| e["id"].as_str() == q.event.as_deref())
         .or(events.first());
     let Some(event) = selected else {
         return Ok(Json(json!({"events":[]})));
     };
     let id = event["id"].as_str().unwrap();
-    if q.get("event").map(String::as_str) == Some(id)
-        && q.get("since").map(String::as_str) == event["revision"].as_str()
-    {
+    if q.event.as_deref() == Some(id) && q.since.as_deref() == event["revision"].as_str() {
         return Ok(Json(json!({"events":events,"unchanged":true})));
     }
     let mut stmt=conn.prepare("SELECT player,at,data FROM event_progress WHERE clan=? AND event=? ORDER BY at DESC LIMIT 500").map_err(db_err)?;

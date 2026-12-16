@@ -397,20 +397,8 @@ try:
     large = [dict(detail, cd=i) for i in range(1, 21)]
     before = len(outgoing)
     mod.send_hangar(2, large, True)
-    assert len(outgoing) == before + 1 and not mod._plain_upload
+    assert len(outgoing) == before + 1
     assert len(json.load(urllib2.urlopen(endpoint))['players'][0]['tanks']) == 20
-    encodings = []
-    def old_server(url, cb, headers, timeout, method, data):
-        encodings.append(dict(headers).get('Content-Encoding'))
-        if encodings[-1]:
-            cb(Obj(responseCode=415))
-        else:
-            assert len(json.loads(data)['tanks']) == 20
-            cb(Obj(responseCode=200, body='{}'))
-    sys.modules['BigWorld'].fetchURL = old_server
-    mod.send_hangar(2, large, True)
-    assert encodings == ['deflate', None]
-    mod._plain_upload = False
     sys.modules['BigWorld'].fetchURL = fetch
     mod.selection_changed()
     delays = []
@@ -469,7 +457,7 @@ try:
     assert len(queue)==2
     messages=[]
     sys.modules['BigWorld'].fetchURL=lambda url,cb,headers,timeout,method,body:messages.append(json.loads(body))
-    mod.post_sync('squad-4','2',dict(cd=1,body='x'),lambda response:None)
+    mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
     mod.pause()
     mod.battle_start()
     mod.battle_start()
@@ -481,7 +469,7 @@ try:
     mod.milestone('hangar')
     queue.pop()[1]()
     assert 250<queue[0][0]<=253 and len(queue)==2
-    mod.post_sync('squad-4','2',dict(cd=1,body='x'),lambda response:None)
+    mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
     assert messages[-1]['visit']>messages[0]['visit']
     sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)
     mod._started = 0

@@ -39,8 +39,7 @@ _start_timer = _batch_timer = None
 _events = []
 _metrics = {}
 _last_upload = None
-_plain_upload = False
-VERSION = '0.6.23'
+VERSION = '0.6.24'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -636,7 +635,7 @@ def upload_body(data, encoded=None):
         meta = dict(data)
         tanks = meta.pop('tanks')
         raw = compact_json(meta)[:-1] + ',"tanks":[' + ','.join(encoded[t['cd']] for t in tanks) + ']}'
-    if not _plain_upload and len(raw) >= 2048:
+    if len(raw) >= 2048:
         try:
             import zlib
             compressed = zlib.compress(raw, 1)
@@ -672,18 +671,13 @@ def send_hangar(owner, cards, full=False, encoded=None):
         headers.append(('Content-Encoding', 'deflate'))
 
     def received(response):
-        global _last_upload, _plain_upload
+        global _last_upload
         code = getattr(response, 'responseCode', '?')
         if code == 200:
             _export_due[owner] = max(_export_due.get(owner, 0), started + 300.0)
         if epoch != _epoch or not allowed():
             return
         print '[Clan Tanks Manager] Hangar HTTP', code, '%.1f ms' % ((time.clock()-sent)*1000)
-        if compressed and code in (400, 415):
-            # Older servers only understand JSON without Content-Encoding.
-            _plain_upload = True
-            send_hangar(owner, cards, full, encoded)
-            return
         if code == 409 and 'base' in data:
             _last_upload = None
             send_hangar(owner, cards, True, encoded)
@@ -903,7 +897,7 @@ def roster(view, kind, roles=None):
                     roles[str(p.dbID)] = dict(commander=player_flag(p, 'isCommander'), group=role)
     if not number:
         return None, {}
-    return '%s-%d' % (kind, number), result
+    return dict(kind=kind, id=str(number)), result
 
 
 def room_rules(entity, kind):
@@ -1645,7 +1639,7 @@ def key_down(event):
             clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
             query = 'clan=' + quote(clan.encode('utf8'))
             if _active and _active.room and _publishing:
-                query += '&room=' + quote(_active.room.replace('-', ':', 1))
+                query += '&room=' + quote(_active.room['kind'] + ':' + _active.room['id'])
             showBrowserOverlayView(_base + '/?' + query)
         except Exception:
             traceback.print_exc()
