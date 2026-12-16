@@ -513,15 +513,12 @@ class Panel(object):
             self.offset = 0
         elif key.startswith('pick:') and self.parent:
             _,field,option = key.split(':')
-            if not any(o['key']==key for o in self.filters.get(field,())):
+            if not any(o['key']==key and o.get('available',True) for o in self.filters.get(field,())):
                 return
             if field=='level':
                 self.level = int(option)
             elif field=='type':
-                if option=='all':
-                    self.kinds.clear()
-                else:
-                    self.kinds.symmetric_difference_update([int(option)])
+                self.kinds.symmetric_difference_update([int(option)])
             elif field=='nation':
                 self.nation = option
             elif field=='ready':
@@ -560,13 +557,10 @@ class Panel(object):
         classes = Counter(t.get('type') for t in tanks)
         if classes:
             self.kinds.intersection_update(i for i,(name,_) in enumerate(TYPES) if classes[name])
-        menu = [dict(key='pick:type:all',text=u'Все классы',icon=m.game_image('icons/filters/tanks','all',27,17),selected=not self.kinds)]
-        for i,(name,label) in enumerate(TYPES):
-            if classes[name]:
-                item = option('type',i,label,classes[name],i in self.kinds)
-                item['icon'] = m.game_image('icons/filters/tanks',name,27,17)
-                menu.append(item)
-        self.filters['type'] = menu
+        self.filters['type'] = [
+            dict(key='pick:type:%d'%i,icon=m.game_image('icons/filters/tanks',name,27,17),
+                 available=bool(classes[name]),selected=i in self.kinds)
+            for i,(name,_) in enumerate(TYPES)]
         if self.kinds:
             names = set(TYPES[i][0] for i in self.kinds)
             tanks = [t for t in tanks if t.get('type') in names]
@@ -589,6 +583,41 @@ class Panel(object):
             tanks = [t for t in tanks if (t.get('state')=='ready')==(self.status=='ready')]
         return tanks
 
+    def task_indicator(self, task):
+        n,goal = task.get('value'),task.get('goal')
+        pct = 100 if task.get('done') else max(0,min(100,100*n//goal)) if n is not None and goal else -1
+        label = task.get('label','')
+        image = self.mod.game_image('icons/awards','victory',14,14) if label==u'Победы' else self.mod.game_image(
+            'icons/achievements/summary/kpi/small',TASK_ICONS.get(label),14,14)
+        return pct,image
+
+    def roster_progress(self, event):
+        # Four 54px task cells between the name and the rewards column.
+        m = self.mod
+        score = event.get('score') or {}
+        tasks = score.get('tasks') or []
+        if not tasks or score.get('locked'):
+            label = u'Нет данных' if not score else u'Нет задач'
+            if score.get('locked'):
+                date = re.match(ur'(\d\d\.\d\d)', event.get('dates') or '')
+                label = u'Старт '+date.group(1) if date else u'До старта'
+            return [m.font(label,m.MUTED,12)],[216],[]
+        cells,widths,bars = [],[],[]
+        for task in tasks[:3 if len(tasks)>4 else 4]:
+            pct,image = self.task_indicator(task)
+            icon = image or m.font((task.get('label') or u'?')[:2],m.MUTED,11)
+            text = u'%d%%'%pct if pct>=0 else u'—'
+            cells.extend([icon,m.font(text,m.READY if pct==100 else m.WAITING if pct>0 else m.MUTED,11)])
+            widths.extend([19,35])
+            bars.append(pct)
+        if len(tasks)>4:
+            cells.append(m.font(u'+%d'%(len(tasks)-3),m.MUTED,12))
+            widths.append(54)
+        elif len(tasks)<4:
+            cells.append(u'')
+            widths.append(54*(4-len(tasks)))
+        return cells,widths,bars
+
     def event_rows(self, event):
         m = self.mod
         score = event.get('score') or {}
@@ -610,10 +639,8 @@ class Panel(object):
             cells,widths,bars = [],[],[]
             for task in tasks[i:i+2]:
                 n,goal = task.get('value'),task.get('goal')
-                pct = 100 if task.get('done') else min(100,100*n//goal) if n is not None and goal else -1
+                pct,image = self.task_indicator(task)
                 label = task.get('label','')
-                image = m.game_image('icons/awards','victory',14,14) if label==u'Победы' else m.game_image(
-                    'icons/achievements/summary/kpi/small',TASK_ICONS.get(label),14,14)
                 if label==u'Чистый опыт':
                     label = u'Опыт'
                 if len(label)>11:
@@ -766,24 +793,21 @@ class Panel(object):
             marked = False
             meter = -1
             ready_dot = False
+            signal = 0
             if key.startswith('p:'):
-                cd, ready = selected[value]
+                ready = selected[value][1]
+                signal = 0x65d9a5 if ready is True else 0xff7565 if ready is False else 0x959da9
                 badge = m.game_image('icons/platoon/members_window','commander',14,14) if roles.get(value,{}).get('commander') else u''
-                name = players[value][0]
-                model = m.visible_members({value:(players[value][0],cd,ready)})
-                model = model[0] if model else {}
-                icon = m.game_image('shop/vehicles/180x135',model.get('art'),32,20)
-                label,color = m.ready_style(ready)
-                if ready is False:
-                    color = RED
                 marked = value in self.children
-                score = self.progress.get(value,{}).get('score') or {}
-                level = score.get('level')
+                event = self.progress.get(value,{})
+                level = (event.get('score') or {}).get('level')
                 meter = min(100,100*level['value']//level['goal']) if level and level.get('goal') else -1
                 totals = u'%d/%d'%(level['value'],level['goal']) if meter>=0 else u'—'
-                widths = [22,119,38,103,71,55]
-                cells = [badge,m.font(name,m.ACCENT if value in self.children else m.BRIGHT,13),
-                         icon,m.font(model.get('vehicle') or (u'№%s'%cd if cd else u'—'),m.MUTED,13),m.font(label,color,13),m.font(totals,m.ACCENT if meter>=0 else m.MUTED,12)]
+                tasks,spans,bars = self.roster_progress(event)
+                left = 2
+                widths = [19,10,109]+spans+[54]
+                cells = [badge,u'',m.font(players[value][0],m.ACCENT if marked else m.BRIGHT,13)]+tasks+[
+                    m.font(totals,m.READY if meter>=100 else m.ACCENT if meter>=0 else m.MUTED,12)]
                 bg = 0x4c3824 if value in self.children else 0x25231d
             elif key.startswith('kit:'):
                 if isinstance(value,dict):
@@ -834,15 +858,14 @@ class Panel(object):
                 cells = [m.font(value,m.MUTED if value.startswith(u'Событие') else m.ACCENT if value in (u'РЕЗЕРВ',u'Загрузка ангара…') else RED,13)]
                 widths = [408]
                 bg = 0x312c22
-            rows.append(dict(key=key,cells=cells,widths=widths,color=bg,bars=bars,left=left,empty=empty,marked=marked,meter=meter,readyDot=ready_dot,height=38 if key.startswith('kit:') else 24 if key.startswith('v:') else 20))
+            rows.append(dict(key=key,cells=cells,widths=widths,color=bg,bars=bars,left=left,empty=empty,marked=marked,meter=meter,signal=signal,readyDot=ready_dot,height=38 if key.startswith('kit:') else 24 if key.startswith('v:') else 20))
         if self.parent:
             title = players[self.expanded][0]+count
             tier = self.single_level or self.level
             if len(allowed)==1 and (room.kind=='fort' or self.expanded==room.player):
                 tier = allowed[0]
             level_label = m.LEVELS[tier] if 0<tier<len(m.LEVELS) else u'Уровень'
-            kind = u' + '.join(TYPES[i][1] for i in sorted(self.kinds)) or u'Класс'
-            labels = [level_label,kind if len(self.kinds)<3 else u'Классы · %d'%len(self.kinds),FILTERS[self.status],u'Сброс']
+            labels = [level_label,u'',FILTERS[self.status],u'Сброс']
         else:
             ready = groups.values().count(1)
             title = u'CTM  ·  %s  ·  %d/%d готовы'%(MODES[room.kind],ready,ready+groups.values().count(2))

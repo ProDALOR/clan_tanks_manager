@@ -443,6 +443,12 @@ ranked = [dict(tanks[0],filled=6),dict(tanks[1],filled=6),dict(tanks[3],filled=4
 assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,1001,1003,1005,1007,1000]
 answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dict(label='Win',value=1,goal=5),
     dict(label='Done',done=True),dict(label='Unknown')])))
+assert root.rows[-1]['bars']==[20,100,-1]
+assert root.rows[-1]['signal']==0xff7565 and root.rows[0]['signal']==0x65d9a5
+assert sum(root.rows[-1]['widths'])==408 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
+for n in (0,1,2,3,4,5,32):
+    cells,widths,bars=root.roster_progress(dict(score=dict(tasks=[dict(label=u'Урон',value=1,goal=2)]*n)))
+    assert len(cells)==len(widths) and sum(widths)==216 and bars==[50]*(n if n<=4 else 3)
 assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
 assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][4]
 assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
@@ -466,13 +472,15 @@ panel.garages['2'] = (at,vehicles,restricted)
 panel.refresh()
 assert messages[-1]['choices']['ready'][1]['text']==u'Готовы · 11'
 assert any('uk.png' in choice['icon'] for choice in messages[-1]['choices']['nation'])
+panel.action('click','pick:type:1')
+assert not panel.kinds
 panel.action('click','pick:type:0')
 panel.action('click','pick:nation:GB')
 assert panel.nation=='GB' and messages[-1]['reset'] and '1/23' in messages[-1]['title']
 assert [row['key'] for row in panel.rows if row['key']]==['v:2:1000']
 panel.action('click','reset')
 assert not panel.nation and not messages[-1]['reset']
-assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==2
+assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==5
 assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][2]
 assert len(messages[-1]['rows'])==13 and u'23/23' in messages[-1]['title']
 panel.action('click','pick:ready:ready')
@@ -544,7 +552,7 @@ assert any('rammer.png' in cell for row in panel.rows for cell in row['cells'])
 assert any('exp3.png' in cell for row in panel.rows for cell in row['cells'])
 assert all(row['widths'][-7:-1]==[22,17]*3 for row in panel.rows if row['key'].startswith('v:'))
 answer(5,**{'2':dict(version='v1',revision=None,progress=dict(dates='18.12.2026',score=dict(locked=True,level=dict(value=5,goal=6))))})
-assert '18.12' in panel.rows[0]['cells'][0] and root.rows[-1]['meter']==83
+assert '18.12' in panel.rows[0]['cells'][0] and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][3]
 assert len(requests)==6
 root.next_check=0
 root.poll()

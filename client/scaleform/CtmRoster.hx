@@ -14,6 +14,7 @@ class CtmRoster extends AbstractWindowView {
     private var list:Array<Sprite>;
     private var buttons:Array<Sprite>;
     private var nation:Sprite;
+    private var classes:Array<Sprite> = [];
     private var flag:TextField;
     private var info:TextField;
     private var menu:Sprite;
@@ -156,7 +157,7 @@ class CtmRoster extends AbstractWindowView {
             row.graphics.drawRect(0,0,w,25);
             row.graphics.endFill();
             var pad=6;
-            if(slot.name=="nation" || slot.name=="type"){
+            if(slot.name=="nation"){
                 field(row,4,2,32,12).htmlText=item.icon;
                 pad=38;
             }
@@ -171,7 +172,7 @@ class CtmRoster extends AbstractWindowView {
     private function clicked(e:MouseEvent):Void {
         var slot:Sprite=cast e.currentTarget;
         var key=slot.name;
-        if(choices!=null && (key=="level" || key=="nation" || key=="type" || key=="ready")){
+        if(choices!=null && (key=="level" || key=="nation" || key=="ready")){
             showMenu(slot,Reflect.field(choices,key));
             return;
         }
@@ -238,6 +239,29 @@ class CtmRoster extends AbstractWindowView {
         send("click",e.delta>0?"up":"down");
     }
 
+    private function classButtons(options:Array<Dynamic>):Void {
+        if(options==null) return;
+        for(i in 0...options.length){
+            var option=options[i];
+            if(i==classes.length){
+                var item=button(108+i*31,5,29,option.key);
+                buttons.pop();
+                label(item,"");
+                field(item,-1,2,32,12).htmlText=option.icon;
+                pane.setChildIndex(item,pane.getChildIndex(menu));
+                classes.push(item);
+            }
+            var item=classes[i];
+            item.mouseEnabled=item.mouseChildren=item.buttonMode=option.available;
+            item.alpha=option.available ? 1 : 0.35;
+            if(option.selected){
+                marker.graphics.beginFill(0xffaa50);
+                marker.graphics.drawRect(item.x+2,29,25,2);
+                marker.graphics.endFill();
+            }
+        }
+    }
+
     private function filterButton(slot:Sprite,x:Int,w:Int,original:Int,enabled:Bool):Void {
         slot.x=x;
         slot.getChildAt(0).width=w;
@@ -301,11 +325,13 @@ class CtmRoster extends AbstractWindowView {
         choices=data.choices;
         if(menu.numChildren>0) dismiss();
         var roster=data.slot==0;
+        var tabs=!roster || (data.enabled[1] && data.enabled[2]) || (data.enabled[3] && (data.enabled[1] || data.enabled[2]));
+        marker.graphics.clear();
         paged=data.info!="";
         info.visible=paged;
         for (i in 0...buttons.length) {
             var b=buttons[i];
-            b.visible=i<4 || paged;
+            b.visible=i<4 ? tabs : paged;
             label(b,data.labels[i]);
             if(i>=4) continue;
             var enabled:Bool=roster ? data.enabled[i] : true;
@@ -318,27 +344,27 @@ class CtmRoster extends AbstractWindowView {
             var levels:Array<Dynamic>=choices.level;
             var nations:Array<Dynamic>=choices.nation;
             var kinds:Array<Dynamic>=choices.type;
-            filterButton(buttons[0],6,73,97,levels!=null && levels.length>2);
+            filterButton(buttons[0],6,55,97,levels!=null && levels.length>2);
             nation.visible=nations!=null && nations.length>1;
             if(nation.visible){
                 for(option in nations) if(option.selected) flag.htmlText=option.icon;
-                filterButton(nation,83,50,50,nations.length>2);
-                flag.x=nations.length>2 ? 4 : 10;
+                filterButton(nation,64,41,50,nations.length>2);
+                flag.x=nations.length>2 ? 0 : 6;
             }
-            filterButton(buttons[1],137,99,93,kinds!=null && kinds.length>1);
-            filterButton(buttons[2],240,101,114,choices.ready!=null);
+            buttons[1].visible=false;
+            classButtons(kinds);
+            filterButton(buttons[2],264,90,114,choices.ready!=null);
             buttons[3].visible=data.reset;
-            buttons[3].x=345;
-            buttons[3].getChildAt(0).width=69;
+            buttons[3].x=357;
+            buttons[3].getChildAt(0).width=57;
         }
-        marker.graphics.clear();
-        if(roster){
+        if(roster && tabs){
             var active:Int=data.group;
             marker.graphics.beginFill(0xffaa50);
             marker.graphics.drawRect(buttons[active].x+5,29,[87,83,104,79][active],2);
             marker.graphics.endFill();
         }
-        var top=38;
+        var top=tabs ? 38 : 6;
         for (i in 0...list.length) {
             var clip=list[i];
             var r:Dynamic=data.rows[i];
@@ -357,6 +383,11 @@ class CtmRoster extends AbstractWindowView {
             if(r.marked){
                 clip.graphics.beginFill(0xffaa50);
                 clip.graphics.drawRect(0,0,3,height);
+                clip.graphics.endFill();
+            }
+            if(r.signal!=0){
+                clip.graphics.beginFill(r.signal);
+                clip.graphics.drawCircle(24,10,3);
                 clip.graphics.endFill();
             }
             if(r.meter>=0){
@@ -388,9 +419,9 @@ class CtmRoster extends AbstractWindowView {
             var bars:Array<Dynamic>=r.bars;
             for(j in 0...bars.length){
                 var percent:Int=bars[j];
-                var span=408/bars.length;
-                var x=j*span+7;
-                var width=span-14;
+                var span=roster ? 54 : 408/bars.length;
+                var x=j*span+(roster ? 141 : 7);
+                var width=span-(roster ? 6 : 14);
                 clip.graphics.beginFill(percent<0 ? 0x333434 : 0x505054);
                 clip.graphics.drawRect(x,16,width,4);
                 clip.graphics.endFill();
