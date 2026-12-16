@@ -1,0 +1,152 @@
+import React,{useEffect,useRef,useState} from 'react'
+
+const num=n=>n.toLocaleString('ru')
+const stamp=at=>new Date(at).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
+const percent=t=>t?.done?100:t?.value!=null&&t.goal?Math.min(100,t.value*100/t.goal):null
+const shortLabel=label=>{
+  if(/чистого|чист.*опыта/i.test(label))return 'Чистый опыт'
+  if(/уничтожить.*машин/i.test(label))return 'Уничтожено'
+  if(/победить в/i.test(label))return 'Победы'
+  if(/нанести.*урона/i.test(label))return 'Урон'
+  return label
+}
+function sample(players){
+  const event={id:'demo',title:'Лучи надежды',season:'Сила времени · Этап 5',dates:'18.12.2026 – 28.12.2026'}
+  const scores={}
+  players.slice(0,-1).forEach(({id,name},i)=>{
+    const tasks=['Чистый опыт','Уничтожено','Победы','Урон'].map((label,j)=>{
+      const goal=[5000,15,20,60000][j]
+      return {label,goal,value:i===0?goal:Math.floor(goal*((i*3+j*5)%11)/10),repeat:!j}
+    })
+    scores[id]={tasks,name,level:{value:6-i,goal:6},at:Date.now()-i*60000}
+  })
+  return {events:[event],event,scores}
+}
+function Gauge({task,locked}){
+  const pct=percent(task)
+  if(pct==null)return <span className="evUnknown" title="Нет данных">—</span>
+  const complete=pct===100
+  return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={task.label}>
+    <span>{task.value!=null?<>{num(task.value)} <small>/ {num(task.goal)}</small></>:'Выполнено'}{complete&&!locked&&<b>✓</b>}</span>
+    <div><i style={{width:pct+'%'}}/></div>
+  </div>
+}
+// The order, goals and even the set of objectives can differ across players.
+function matrix(players,scores){
+  const columns=new Map(), people=new Map(players.map(p=>[p.id,p.name]))
+  for(const [id,s] of Object.entries(scores))if(!people.has(id))people.set(id,s.name)
+  const rows=Array.from(people,([id,name])=>{
+    const score=scores[id], cells=new Map()
+    for(const task of score?.tasks||[]){
+      const label=task.label.replace(/\s+/g,' ').trim()
+      let key='task:'+label.toLocaleLowerCase('ru')
+      while(cells.has(key))key+='*'
+      cells.set(key,task)
+      if(!columns.has(key))columns.set(key,{label,key,repeat:task.repeat})
+    }
+    const todo=[...cells.values()].filter(t=>!t.repeat)
+    const done=todo.filter(t=>percent(t)===100).length
+    const state=!score?'unknown':score.locked?'locked':todo.length&&done===todo.length?'done':'active'
+    return {id,name,score,cells,state,done,total:todo.length}
+  })
+  return {rows,columns:[...columns.values()]}
+}
+export default function Progress({clan,players,demo,refresh}){
+  const [eventId,select]=useState(()=>new URLSearchParams(location.search).get('event')||'')
+  const [data,setData]=useState(null), [error,setError]=useState(false)
+  const [query,search]=useState(''), [filter,show]=useState('all')
+  const [sort,order]=useState({key:'name',dir:1})
+  const cache=useRef(null)
+  useEffect(()=>{
+    if(demo)return
+    const controller=new AbortController()
+    let pending=false
+    async function load(){
+      if(document.hidden||pending)return
+      pending=true
+      try{
+        const q=new URLSearchParams({clan})
+        const last=cache.current
+        if(eventId)q.set('event',eventId)
+        if(last?.event&&(!eventId||last.event.id===eventId)){
+          q.set('event',last.event.id)
+          q.set('since',last.event.revision)
+        }
+        const res=await fetch('./api/progress?'+q,{signal:controller.signal,cache:'no-store'})
+        if(!res.ok)throw Error()
+        const json=await res.json()
+        if(controller.signal.aborted)return
+        cache.current=json.unchanged?{...last,events:json.events}:json
+        setData(cache.current);setError(false)
+      }catch{if(!controller.signal.aborted)setError(true)}
+      finally{pending=false}
+    }
+    load()
+    const timer=setInterval(load,30000)
+    document.addEventListener('visibilitychange',load)
+    return ()=>{clearInterval(timer);controller.abort();document.removeEventListener('visibilitychange',load)}
+  },[clan,eventId,refresh,demo])
+  const {events=[],event,scores={}}=(CTM_DEMO&&demo?sample(players):data)||{}
+  function switchEvent(id){
+    const url=new URL(location.href)
+    url.searchParams.set('event',id);history.replaceState(null,'',url)
+    select(id);show('all');search('');order({key:'name',dir:1});setData(null);cache.current=null
+  }
+  if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
+    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Откройте «Личную прогрессию» в игре с модом 0.6.23 или новее. Когда страница загрузится, мод передаст задачи и счётчики автоматически.</p>}
+    {!!players.length&&<p>Игроков клана · {players.length}</p>}</section>
+  const {rows,columns}=matrix(players,scores)
+  const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','Недоступно'],['unknown','Нет данных']]
+  const count=state=>state==='all'?rows.length:rows.filter(r=>r.state===state).length
+  const hasLevel=rows.some(r=>r.score?.level)
+  const metric=r=>sort.key==='time'?r.score?.at:sort.key==='level'?percent(r.score?.level):percent(r.cells.get(sort.key))
+  const visible=rows.filter(r=>(filter==='all'||filter===r.state)&&r.name.toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>{
+    const names=a.name.localeCompare(b.name,'ru')
+    if(sort.key==='name')return names*sort.dir
+    const x=metric(a),y=metric(b)
+    if(x==null||y==null)return (x==null)-(y==null)||names
+    return (x-y)*sort.dir||names
+  })
+  function heading(key,title,desc){
+    const active=sort.key===key
+    return <th key={key} scope="col" aria-sort={active?(sort.dir===1?'ascending':'descending'):'none'}>
+      <button title={desc||title} onClick={()=>order({key,dir:active?-sort.dir:key==='name'?1:-1})}>
+        <span>{title}</span><b>{active?(sort.dir===1?'↑':'↓'):'↕'}</b>
+      </button></th>
+  }
+  return <section className="evBoard">
+    <div className="evHead">
+      <div><div className="evSeason">{event.season} {event.dates&&<span>{event.dates}</span>}</div>
+        <h2>{event.title}</h2></div>
+      {events.length>1&&<select value={event.id} aria-label="Событие" onChange={e=>switchEvent(e.target.value)}>
+        {events.map(e=><option key={e.id} value={e.id}>{[e.season,e.title,e.dates].filter(Boolean).join(' · ')}</option>)}
+      </select>}
+      <div className="evTotals"><strong>{rows.length-count('unknown')} <small>/ {rows.length}</small></strong>передали данные</div>
+    </div>
+    {error&&<p role="alert">Сервер недоступен. Показаны последние данные.</p>}
+    <div className="evTools">
+      {groups.map(([key,title])=>(count(key)>0||filter===key)&&<button key={key} aria-pressed={filter===key} onClick={()=>show(key)}>{title} <b>{count(key)}</b></button>)}
+      <input type="search" aria-label="Поиск игрока" placeholder="Поиск по нику" value={query} onChange={e=>search(e.target.value)}/>
+    </div>
+    <div className="evScroll">
+      <table aria-label="Прогресс клана"><thead><tr>
+        {heading('name','Игрок')}
+        {hasLevel&&heading('level','Прогрессия','Общий прогресс наград')}
+        {columns.map(t=>heading(t.key,shortLabel(t.label)+(t.repeat?' ↻':''),t.label))}
+        {heading('time','Обновлено')}
+      </tr></thead>
+      <tbody>{visible.map(r=><tr key={r.id}>
+        <th scope="row">{r.name}<small className={'evState '+r.state}>{r.state==='active'&&r.total?r.done+' из '+r.total+' задач':groups.find(g=>g[0]===r.state)[1]}</small></th>
+        {hasLevel&&<td><Gauge task={r.score?.level}/></td>}
+        {columns.map(t=><td key={t.key}><Gauge task={r.cells.get(t.key)} locked={r.score?.locked}/></td>)}
+        <td className="evStamp">{r.score?stamp(r.score.at):'—'}</td>
+      </tr>)}</tbody></table>
+      {!visible.length&&<p>Нет подходящих игроков</p>}
+    </div>
+    <div className="evGuide">
+      <span>Данные обновляются при открытии «Личной прогрессии» в игре. Прочерк означает, что данных нет.</span>
+      {columns.some(t=>t.repeat)&&<span>↻ Возобновляемые задачи считаются отдельно.</span>}
+      <details><summary>Условия задач</summary>{columns.map(t=><p key={t.key}>{t.label}{t.repeat?' ↻':''}</p>)}</details>
+    </div>
+  </section>
+}

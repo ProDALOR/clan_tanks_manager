@@ -24,3 +24,4 @@ client/**
 !client/mod_clan_cards.py
 !client/tooltip/
 !client/tooltip/*.png
+!client/progress.js

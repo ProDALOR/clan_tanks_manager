@@ -1,3 +1,4 @@
+import Progress from './progress'
 import {InstallButton} from './installer'
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -27,7 +28,7 @@ const get=async (url,signal)=>{
   if(!res.ok)throw Error(res.status)
   return res.json()
 }
-function useDirectory(clan){
+function useDirectory(clan,rosterOnly){
   const [players,setPlayers]=useState(()=>demo?sample():[])
   const [live,setLive]=useState(null)
   const [connection,setConnection]=useState(demo?'Демоданные':'Подключение…')
@@ -56,7 +57,7 @@ function useDirectory(clan){
         const added=latest?.ids.filter(id=>!known.has(id))||[]
         const partial=revision>=0&&latest&&added.length<=80
         const changes=partial?'&meta=1&since='+revision+(added.length?'&include='+added.join(','):''):''
-        const list=await get('./api/hangars?teams=1&clan='+tag+changes,current.signal)
+        const list=await get('./api/hangars?teams=1&clan='+tag+(rosterOnly?'&roster=1':'')+changes,current.signal)
         if(disposed)return
         setPlayers(prev=>{
           if(!partial)return list.players
@@ -139,7 +140,7 @@ function useDirectory(clan){
       clearInterval(fallback)
       clearInterval(timer)
     }
-  },[reload,clan])
+  },[reload,clan,rosterOnly])
   const directory=useMemo(()=>{
     const rooms=new Map()
     const rows=players.map(p=>{
@@ -488,7 +489,7 @@ function Modal({data,close}){
   const {p,t}=data
   return <dialog id="panel" ref={ref} onCancel={close} onClick={e=>{if(e.target===ref.current)close()}}><div className="inner"><button id="close" aria-label="Закрыть" onClick={close}><Icon name="close"/></button>
     {p?<><div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name} · {p.clan||'Без клана'}</p></div><div id="body"><Details p={p} t={t}/></div></>:<>
-    <h2>Игроки и команды</h2><p>Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде нажмите на строку, чтобы закрепить карточку.</p><h3>Оборудование</h3><p>Фиолетовая метка БОН — боновое оборудование. Розовые ТР и ТР+ — трофейное и улучшенное трофейное. Золотые Т1, Т2 и Т3 — уровни экспериментального оборудования. Старые моды могут не передавать улучшение.</p><p>В игре наведите курсор на игрока, чтобы увидеть его комплектацию. F7 — сайт, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
+    <h2>Игроки и команды</h2><p>Для смены клана нажмите на его тег. В командах видны и участники из других кланов.</p><p>Наведите на игрока для быстрого просмотра. Нажмите на него для выбора ангара. В команде нажмите на строку, чтобы закрепить карточку.</p><h3>События</h3><p>Откройте «Личную прогрессию» в игре. Мод отправит данные вашего игрока автоматически. На вкладке «События» выберите этап и нажмите на заголовок задачи, чтобы отсортировать игроков.</p><h3>Оборудование</h3><p>Фиолетовая метка БОН — боновое оборудование. Розовые ТР и ТР+ — трофейное и улучшенное трофейное. Золотые Т1, Т2 и Т3 — уровни экспериментального оборудования. Старые моды могут не передавать улучшение.</p><p>В игре наведите курсор на игрока, чтобы увидеть его комплектацию. F7 — сайт, F9 — обновление ангара. Автоматический сбор проходит каждые пять минут вне боя.</p></>}
   </div></dialog>
 }
 function PlayerTip({p,t,rect}){
@@ -632,12 +633,14 @@ function Finder({rows,pick}){
   </section>
 }
 function App({clan}){
-  const {rows,rooms,connection,refresh}=useDirectory(clan)
+  const [rosterOnly,setRosterOnly]=useState(()=>currentView()==='progress')
+  const {rows,rooms,connection,refresh}=useDirectory(clan,rosterOnly)
   const [finder,find]=useState(false)
   const [model,pick]=useState(null)
   const [paging,page]=useState(null)
   const offline=!demo&&connection!=='На связи'
   const [view,setView]=useState(currentView)
+  const [progressRefresh,refreshProgress]=useState(0)
   const [garage,showGarage]=useState(false)
   const [applyRules,setRules]=useState(true)
   const [layout,setLayout]=useState(()=>{try{return localStorage.getItem('garageView')==='list'?'list':'grid'}catch{return 'grid'}})
@@ -675,6 +678,7 @@ function App({clan}){
   function turn(index){page({key:pageKey,index});document.getElementById('garageTitle')?.scrollIntoView({block:'start'})}
   function reset(){setFilters(blank);setInspect(null);pick(null);page(null)}
   function navigate(v){
+    if(v!=='progress')setRosterOnly(false)
     setRules(true)
     find(false);pick(null);page(null)
     showGarage(false)
@@ -682,6 +686,7 @@ function App({clan}){
   }
   function enter(v){
     const url=new URL(location.href)
+    url.searchParams.delete('event')
     if(v==='players')url.searchParams.delete('room');else url.searchParams.set('room',v)
     if(location.href!==url.href)history.pushState(null,'',url)
     navigate(v)
@@ -716,14 +721,15 @@ function App({clan}){
   <PortalHeader help={()=>setModal({})}>
     <div className="title"><a className="changeClan" href={location.pathname} title="Сменить клан"><Icon name="shield"/><span>{clan?'['+clan+']':'Без клана'}</span><Icon name="right"/></a>
     <span id="source" role="status">{demo?<Icon name="eye"/>:connection==='На связи'?<b className="light ready"/>:null}{connection==='На связи'?'Сервер на связи':connection}</span>
-    <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={refresh}><Icon name="reset"/></button></div>
+    <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={()=>{refresh();refreshProgress(n=>n+1)}}><Icon name="reset"/></button></div>
   </PortalHeader>
   <main className={'wrap '+(room&&!garage?'inRoom ':'')+(offline?'offline':'')}>
     <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Игроки <small>{clanRows.length}</small></button>
-    <button className={view!=='players'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Команды <small>{catalog.length}</small></button></div>
+    <button className={view!=='players'&&view!=='progress'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Команды <small>{catalog.length}</small></button>
+    <button className={view==='progress'?'on':''} onClick={()=>enter('progress')}><Icon name="flag"/>События</button></div>
     {offline&&rows.length>0&&<div className="syncWarning">Показаны последние данные. Готовность могла измениться.</div>}
     {room&&<div className="viewSwitch"><button className={!garage?'active':''} onClick={()=>showGarage(false)}>Состав</button><button className={garage?'active':''} onClick={()=>showGarage(true)}>Техника участников</button></div>}
-    {offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'&&!room?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>
+    {view==='progress'?<Progress clan={clan} players={clanRows} demo={demo} refresh={progressRefresh}/>:offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:view==='rooms'&&!room?<RoomList rooms={catalog} enter={enter}/>:room&&!garage?<RoomBoard offline={offline} key={room.key} room={room} catalog={catalog} enter={enter}/>:<>
     {room&&garage&&<RoomHeading room={room} catalog={catalog} enter={enter}/>}
     {room&&garage&&<div className="gameRules">
       <label><input type="checkbox" checked={!!hasRules&&applyRules} disabled={!hasRules} onChange={e=>{setRules(e.target.checked);setInspect(null)}}/>Условия команды</label>

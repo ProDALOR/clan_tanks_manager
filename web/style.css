@@ -616,3 +616,51 @@ main.wrap{padding-bottom:32px}
   .filters:not(:has(#reset)) .search{grid-column:1/-1}
   .gear .slot>b{font-size:10px;padding:0 2px}
 }
+
+/* Clan event progression */
+.evBoard,.evEmpty{border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--panel);margin-top:5px}
+.evEmpty{text-align:center;padding:clamp(35px,8vw,95px) 20px}
+.evEmpty p{max-width:530px;margin:12px auto;color:var(--dim);line-height:1.55}
+.evHead,.evTools,.evGuide{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.evHead{padding:21px 24px;border-left:3px solid var(--brand);background:linear-gradient(110deg,#35231f 0%,#1d2027 58%);gap:20px}
+.evHead>div:first-child{flex:1;min-width:190px}
+.evHead h2,.evEmpty h2{margin:0;font-size:clamp(20px,2vw,26px);font-weight:650;overflow-wrap:anywhere}
+.evSeason{display:flex;flex-wrap:wrap;gap:5px 16px;color:#ff9974;font-weight:600;font-size:13px;margin-bottom:6px;overflow-wrap:anywhere}
+.evSeason span,.evTotals,.evGuide,.evStamp,.evUnknown,.evState{color:var(--dim);font-weight:400}
+.evTotals{text-align:right;font-size:12px}.evTotals strong{display:block;color:white;font-size:23px}
+.evTotals small{font-size:16px;color:var(--dim)}
+.evTools{padding:14px 20px;gap:6px}
+.evTools button,.evBoard input,.evBoard select{font-size:13px;padding:8px 11px;border:1px solid var(--border);border-radius:6px;background:#111419;max-width:100%}
+.evTools button{gap:7px;background:#212630;color:#ced3dd}
+.evTools button[aria-pressed=true]{border-color:#f2532280;background:#f2532220;color:#ffad8b}
+.evTools button b{font-weight:600}
+.evBoard input{margin-left:auto;width:208px}.evBoard select{width:260px}
+.evScroll{overflow:auto;max-height:65vh;scrollbar-color:#48505c #15181e}
+.evScroll table{border-spacing:0;text-align:left;width:100%;font-size:14px;table-layout:auto}
+.evScroll th,.evScroll td{padding:12px 16px;min-width:136px;border-bottom:1px solid var(--border);background:#191d24}
+.evScroll thead th{background:#242933;position:sticky;top:0;z-index:2;padding:0}
+.evScroll th:first-child{position:sticky;left:0;min-width:175px;max-width:235px;overflow-wrap:anywhere;box-shadow:1px 0 var(--border);z-index:1}
+.evScroll thead th:first-child{z-index:3}
+.evScroll thead button{justify-content:space-between;font-size:13px;width:100%;text-align:left;padding:13px 16px;color:#c1c9d4;gap:6px;font-weight:600}
+.evScroll thead button span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;max-width:180px}
+.evScroll thead b{color:#7b8594}.evScroll th:not([aria-sort=none]) button b,.evScroll thead button:hover{color:var(--accent)}
+.evScroll tbody tr:hover>*{background:#212630}
+.evState{display:block;font-size:12px;margin-top:3px}.evState.done,.evGauge.finished span,.evGauge.finished b{color:var(--green)}
+.evGauge span{display:block;white-space:nowrap;font-weight:600}.evGauge small{color:#aab3c0;font-size:12px;font-weight:400}.evGauge b{margin-left:7px}
+.evGauge>div{background:#333a46;border-radius:4px;height:4px;overflow:hidden;margin-top:7px}
+.evGauge i{display:block;background:var(--accent);height:100%;border-radius:4px}
+.evGauge.finished i{background:var(--green)}.evGauge.locked span{color:var(--dim)}.evGauge.locked i{background:#8993a2}
+.evStamp,.evGuide{font-size:12px}.evStamp{white-space:nowrap}
+.evGuide{padding:14px 20px;line-height:1.5;gap:5px 16px}.evGuide summary{cursor:pointer;color:var(--accent)}
+.evGuide details[open]{flex-basis:100%}.evGuide p{margin:6px 0;overflow-wrap:anywhere}
+.evScroll>p,.evBoard>p{padding:8px 20px}
+@media(max-width:740px){
+  #rooms,.inRoom #rooms{column-gap:4px}
+  #rooms button,.inRoom #rooms button{font-size:12px;padding:8px;gap:4px}
+  #rooms small{display:none}
+  .evHead,.evTools,.evGuide{padding:12px;gap:8px}
+  .evTotals{display:flex;align-items:baseline;gap:6px}.evTotals strong,.evTotals small{font-size:14px}
+  .evBoard input,.evBoard select{width:100%}.evTools button{padding:6px 8px;font-size:12px}
+  .evScroll th,.evScroll td,.evScroll thead button{padding:10px;min-width:112px;font-size:12px}
+  .evScroll th:first-child{min-width:110px;max-width:125px}.evState{font-size:11px}
+}

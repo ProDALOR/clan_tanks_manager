@@ -1,0 +1,200 @@
+use super::*;
+use rusqlite::{Connection, OptionalExtension, params};
+
+const RETENTION: u64 = 90 * 86400000;
+pub fn init(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS event_progress (
+      clan TEXT NOT NULL, event TEXT NOT NULL, player TEXT NOT NULL,
+      title TEXT NOT NULL, season TEXT NOT NULL, dates TEXT NOT NULL,
+      at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(clan,event,player));
+      CREATE INDEX IF NOT EXISTS event_age ON event_progress(at);",
+    )?;
+    expire(conn, now())
+}
+pub fn expire(conn: &Connection, at: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM event_progress WHERE at<=?",
+        [at.saturating_sub(RETENTION)],
+    )?;
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Task {
+    label: String,
+    repeat: bool,
+    done: bool,
+    value: Option<u64>,
+    goal: Option<u64>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Level {
+    value: u64,
+    goal: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    title: String,
+    season: String,
+    dates: String,
+    locked: bool,
+    level: Option<Level>,
+    tasks: Vec<Task>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    player: String,
+    name: String,
+    clan: String,
+    event: Progress,
+}
+
+fn db_err(_: rusqlite::Error) -> Code {
+    Code::INTERNAL_SERVER_ERROR
+}
+fn valid(s: &str, n: usize) -> bool {
+    text(s, n) && !s.trim().is_empty() && !s.contains('\n')
+}
+fn counter(value: u64, goal: u64) -> bool {
+    value <= 1_000_000_000 && (1..=1_000_000_000).contains(&goal)
+}
+
+pub async fn upload(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Upload>,
+) -> Reply {
+    app.authorize(&headers)?;
+    let Upload {
+        player,
+        name,
+        clan,
+        event: e,
+    } = input;
+    if !numeric(&player)
+        || !valid(&name, 64)
+        || !valid(&clan, 32)
+        || !valid(&e.title, 180)
+        || !text(&e.season, 120)
+        || !text(&e.dates, 96)
+        || !(1..=32).contains(&e.tasks.len())
+        || e.level.as_ref().is_some_and(|l| !counter(l.value, l.goal))
+        || e.tasks.iter().any(|t| {
+            !valid(&t.label, 240)
+                || match (t.value, t.goal) {
+                    (Some(v), Some(g)) => !counter(v, g),
+                    (None, None) => false,
+                    _ => true,
+                }
+        })
+        || !e
+            .tasks
+            .iter()
+            .any(|t| t.value.is_some() || t.done || e.locked)
+    {
+        return Err(Code::BAD_REQUEST);
+    }
+    let id = public_id(&json!([clan, e.season, e.title, e.dates]).to_string());
+    let data = json!({"name":name,"tasks":e.tasks,"level":e.level,"locked":e.locked}).to_string();
+    let db = app.db.lock().unwrap();
+    if let Some(h) = db.hangars.get(&player)
+        && (h.name != name || h.clan != clan)
+    {
+        return Err(Code::CONFLICT);
+    }
+    let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let player = public_id(&player);
+    let at = now();
+    let previous: Option<(u64, String)> = conn
+        .query_row(
+            "SELECT at,data FROM event_progress WHERE clan=? AND event=? AND player=?",
+            params![clan, id, player],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    if let Some((stamp, old)) = previous {
+        if old == data && at.saturating_sub(stamp) < 300000 {
+            return Ok(Json(json!({"ok":true})));
+        }
+    } else {
+        let count: u64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM event_progress WHERE clan=?",
+                [&clan],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if count >= 6400 {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+    }
+    let last: u64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(at),0) FROM event_progress WHERE clan=? AND event=?",
+            params![clan, id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO event_progress VALUES (?,?,?,?,?,?,?,?)",
+        params![
+            clan,
+            id,
+            player,
+            e.title,
+            e.season,
+            e.dates,
+            at.max(last + 1),
+            data
+        ],
+    )
+    .map_err(db_err)?;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -> Reply {
+    let clan = q
+        .get("clan")
+        .filter(|s| text(s, 32))
+        .ok_or(Code::BAD_REQUEST)?;
+    let db = app.db.lock().unwrap();
+    let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT event,title,season,dates,MAX(at),COUNT(*) FROM event_progress
+      WHERE clan=? GROUP BY event ORDER BY MAX(at) DESC LIMIT 64",
+        )
+        .map_err(db_err)?;
+    let events=stmt.query_map([clan],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"season":r.get::<_,String>(2)?,"dates":r.get::<_,String>(3)?,
+        "revision":format!("{}-{}",r.get::<_,u64>(4)?,r.get::<_,u64>(5)?)}))).map_err(db_err)?
+        .collect::<Result<Vec<_>,_>>().map_err(db_err)?;
+    let selected = events
+        .iter()
+        .find(|e| e["id"].as_str() == q.get("event").map(String::as_str))
+        .or(events.first());
+    let Some(event) = selected else {
+        return Ok(Json(json!({"events":[]})));
+    };
+    let id = event["id"].as_str().unwrap();
+    if q.get("event").map(String::as_str) == Some(id)
+        && q.get("since").map(String::as_str) == event["revision"].as_str()
+    {
+        return Ok(Json(json!({"events":events,"unchanged":true})));
+    }
+    let mut stmt=conn.prepare("SELECT player,at,data FROM event_progress WHERE clan=? AND event=? ORDER BY at DESC LIMIT 500").map_err(db_err)?;
+    let mut rows = stmt.query(params![clan, id]).map_err(db_err)?;
+    let mut scores = serde_json::Map::new();
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let value: String = row.get(2).map_err(db_err)?;
+        let mut data: V = serde_json::from_str(&value).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        data["at"] = json!(row.get::<_, u64>(1).map_err(db_err)?);
+        scores.insert(row.get(0).map_err(db_err)?, data);
+    }
+    Ok(Json(json!({"events":events,"event":event,"scores":scores})))
+}

@@ -341,6 +341,23 @@ try:
     sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
     mod.inventory = lambda: {tank.intCD: tank}
     mod.export_hangar(False)
+    scripts = []
+    mod.PROGRESSION_JS = 'test'
+    browser = Obj(executeJavascript=lambda js,frame:scripts.append((js,frame)))
+    listener = Obj(_EventListener__browserProxy=browser)
+    finish = mod.progression_finish(lambda *args: 77)
+    assert finish(listener,3,True,'https://example.org/personal-progression/',200)==77 and not scripts
+    finish(listener,4,True,mod.PROGRESSION_ORIGIN+'personal-progression/',200)
+    assert scripts==[('test',4)]
+    message = mod.progression_message(lambda *args: 42)
+    assert message(listener,1,'ordinary',1,'',1)==42
+    event = dict(season=u'Сезон', title=u'Этап', dates='', level=None, locked=True,
+                 tasks=[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)])
+    message(listener,1,'CTM_PROGRESS:'+json.dumps(event),1,'',1)
+    report = json.load(urllib2.urlopen(mod._base+'/api/progress?clan=DEMO'))
+    assert report['event']['title']==u'Этап' and len(report['scores'])==1
+    mod.progression_begin(lambda *args: None)(listener,4,True,'https://example.org/')
+    assert not listener._ctm_progress
     endpoint = mod._base + '/api/hangars?clan=DEMO'
     public = json.load(urllib2.urlopen(endpoint))['players'][0]
     assert public['clan'] == 'DEMO' and public['name'] == 'Player_2'

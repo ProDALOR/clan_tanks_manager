@@ -40,7 +40,7 @@ _events = []
 _metrics = {}
 _last_upload = None
 _plain_upload = False
-VERSION = '0.6.22'
+VERSION = '0.6.23'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -1769,6 +1769,96 @@ def server_base(url):
     return str(url)[:-len('/v1/sync')]
 
 
+# Replaced at package build time; there is no remote script or page download.
+PROGRESSION_JS = None
+PROGRESSION_ORIGIN = 'https://shevents-ru-static.lstprod.net/'
+_progress_sent = None
+
+
+def progression_begin(original):
+    def begin(listener, frameId, isMainFrame, url):
+        if isMainFrame:
+            listener._ctm_progress = False
+        return original(listener, frameId, isMainFrame, url)
+    return begin
+
+
+def progression_finish(original):
+    def finish(listener, frameId, isMainFrame, url, httpStatusCode):
+        result = original(listener, frameId, isMainFrame, url, httpStatusCode)
+        try:
+            if isMainFrame and _publishing and allowed() and PROGRESSION_JS and url.startswith(PROGRESSION_ORIGIN):
+                listener._ctm_progress = (_epoch, account_id())
+                browser = listener._EventListener__browserProxy
+                try:
+                    browser.executeJavascript(PROGRESSION_JS, frameId)
+                except (TypeError, ValueError):
+                    browser.executeJavascript(PROGRESSION_JS, '')
+                print '[Clan Tanks Manager] Event page loaded'
+        except Exception as error:
+            print '[Clan Tanks Manager] Event page unavailable', type(error).__name__
+        return result
+    return finish
+
+
+def account_id():
+    import account_helpers
+    return str(account_helpers.getAccountDatabaseID())
+
+
+def publish_progress(data):
+    import BigWorld
+    from gui.clans.clan_cache import g_clanCache
+    global _progress_sent
+    if not isinstance(data, dict) or set(data) != set(('season','title','dates','locked','level','tasks')):
+        return
+    if not isinstance(data['tasks'], list) or not 1 <= len(data['tasks']) <= 32:
+        return
+    for task in data['tasks']:
+        if not isinstance(task, dict) or set(task) != set(('label','repeat','done','value','goal')):
+            return
+    if data['level'] is not None and (not isinstance(data['level'], dict) or set(data['level']) != set(('value','goal'))):
+        return
+    clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
+    if not clan:
+        return
+    body = compact_json(dict(player=account_id(), clan=clan, name=clean(BigWorld.player().name), event=data))
+    if len(body) > 32768 or (_progress_sent and _progress_sent[0] == body and time.time()-_progress_sent[1]<300):
+        return
+    print '[Clan Tanks Manager] Progress read', len(data['tasks']), 'tasks, counters', sum(t['value'] is not None for t in data['tasks']), 'locked', data['locked']
+    epoch = _epoch
+    def received(response):
+        global _progress_sent
+        code = getattr(response, 'responseCode', None)
+        print '[Clan Tanks Manager] Progress HTTP', code, 'tasks', len(data['tasks'])
+        if epoch == _epoch and code == 200:
+            _progress_sent = (body,time.time())
+    headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
+    BigWorld.fetchURL(_base + '/v1/progress', received, headers, 8.0, 'POST', body)
+
+
+def progression_message(original):
+    def message(listener, level, message, lineNumber, source, viewId):
+        prefix = 'CTM_PROGRESS:'
+        if not isinstance(message, basestring) or not message.startswith(prefix):
+            return original(listener, level, message, lineNumber, source, viewId)
+        try:
+            if (_publishing and allowed() and len(message)<=32768 and
+                    getattr(listener, '_ctm_progress', None) == (_epoch, account_id())):
+                data = json.loads(message[len(prefix):])
+                if data == 'ready':
+                    print '[Clan Tanks Manager] Progress reader ready'
+                elif isinstance(data, dict) and 'probe' in data:
+                    counts = data['probe']
+                    if isinstance(counts, list) and len(counts) == 5 and all(type(n) is int for n in counts):
+                        print '[Clan Tanks Manager] Progress elements', counts
+                else:
+                    publish_progress(data)
+        except Exception as error:
+            print '[Clan Tanks Manager] Progress ignored', type(error).__name__
+    return message
+
+
 def configure():
     global _config, _base, _publishing
     try:
@@ -1790,6 +1880,13 @@ def configure():
         _config = config
         if config.get('publishHangar') is True:
             _publishing = True
+            try:
+                from MTWebBrowser import EventListener
+                hook(EventListener, 'onBeginLoadingFrame', progression_begin)
+                hook(EventListener, 'onFinishLoadingFrame', progression_finish)
+                hook(EventListener, 'onAddConsoleMessage', progression_message)
+            except (ImportError, AttributeError):
+                print '[Clan Tanks Manager] No event browser support'
         if config.get('enabled') is not True:
             return
         from gui.Scaleform.daapi.view.lobby.trainings.TrainingRoomBase import TrainingRoomBase

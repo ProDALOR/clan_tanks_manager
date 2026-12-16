@@ -37,6 +37,26 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const tanks=['ИС-7','Объект 140'].map((name,i)=>({cd:i+1,name,art:i?'R97_Object_140':'R45_IS-7',type:'heavyTank',body:'test\ninfo',crew:'3/3',state:'ready',level:10,progress:100,elite:true}))
     assert.equal((await post('hangars',{player,name,clan,tanks})).status,200)
   }
+  const task={label:'Победы',value:0,goal:20,done:false,repeat:false}
+  const event={title:'Этап 5',season:'Сезон',dates:'',tasks:[task],level:{value:5,goal:6},locked:true}
+  const progressReport={player:'31',clan:'ONE',name:'Aster',event}
+  assert.equal((await post('progress',progressReport,'wrong')).status,401)
+  assert.equal((await post('progress',{...progressReport,clan:'TWO'})).status,409)
+  assert.equal((await post('progress',{...progressReport,event:{...event,tasks:[{...task,goal:0}]}})).status,400)
+  assert.equal((await post('progress',progressReport)).status,200)
+  const rosterOnly=await get('/api/hangars?clan=ONE&roster=1')
+  assert.equal(rosterOnly.players.length,2)
+  assert.ok(rosterOnly.players.every(p=>!p.tanks.length))
+  const first=await get('/api/progress?clan=ONE')
+  assert.equal(Object.keys(first.scores).length,1)
+  assert.equal(Object.values(first.scores)[0].tasks[0].value,0)
+  assert.equal((await get('/api/progress?clan=TWO')).events.length,0)
+  const since='/api/progress?clan=ONE&event='+first.event.id+'&since='+first.event.revision
+  assert.ok((await get(since)).unchanged)
+  await post('progress',{...progressReport,event:{...event,locked:false,tasks:[{...task,value:12}]}})
+  assert.equal(Object.values((await get(since)).scores)[0].tasks[0].value,12)
+  await post('progress',{...progressReport,event:{...event,season:'Другой сезон',tasks:[{...task,label:'Опыт',repeat:true}]}})
+  assert.equal((await get('/api/progress?clan=ONE')).events.length,2)
   assert.equal((await get('/api/hangars?clan=ONE')).players.length,2)
   assert.equal((await get('/api/hangars?all=1')).players.length,3)
   const scoped=await get('/api/presence?clan=ONE')
@@ -96,6 +116,20 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await p.locator('#source').click()
     assert.equal(await p.locator('.diagnostics,.history').count(),0)
     assert.equal(await p.locator('.member').count(),2)
+    await p.getByRole('button',{name:'События'}).click()
+    await p.waitForSelector('.evBoard')
+    assert.equal(await p.locator('.evBoard tbody tr').count(),2)
+    assert.match(await p.locator('.evBoard thead').innerText(),/Опыт/)
+    await p.selectOption('.evBoard select',first.event.id)
+    await p.waitForFunction(()=>document.querySelector('.evBoard tbody')?.innerText.includes('12 / 20'))
+    await p.reload()
+    await p.waitForFunction(()=>document.querySelector('.evBoard tbody')?.innerText.includes('12 / 20'))
+    await p.locator('.evTools button').filter({hasText:'Нет данных'}).click()
+    assert.equal(await p.locator('.evBoard tbody tr').count(),1)
+    assert.match(await p.locator('.evBoard tbody').innerText(),/Beta/)
+    await p.setViewportSize({width:390,height:844})
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await p.setViewportSize({width:1380,height:940})
     await p.getByRole('button',{name:/^Команды/}).click()
     await p.waitForSelector('button.teamRow')
     assert.equal(await p.locator('.roomCard').count(),0)
@@ -107,7 +141,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await send('33','squad-4',1,2)
     await p.waitForFunction(()=>document.querySelectorAll('button.teamRow').length===3)
     assert.match(await p.locator('.identity').last().innerText(),/TWO/)
-    assert.equal(await p.locator('#rooms button').count(),2)
+    assert.equal(await p.locator('#rooms button').count(),3)
     assert.equal(await p.locator('.roomHeading option[value="clan:TWO"]').count(),0)
     const mixed=await get('/api/hangars?teams=1&clan=TWO')
     assert.equal(mixed.players.length,3)
@@ -366,8 +400,11 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.equal(legacy.players[0].tanks.length,2)
   assert.equal((await send({base,tanks:[]})).status,409)
   await send({room:'squad-11',card:{cd:1,body:'test',ready:true}},'sync')
+  assert.equal((await send({version:undefined,event:{title:'Season',season:'S',dates:'',locked:false,level:null,
+    tasks:[{label:'Wins',goal:5,value:2,repeat:false,done:false}]}},'progress')).status,200)
   await stop()
   url=await start()
+  assert.equal((await (await fetch(url+'api/progress?clan=XX')).json()).event.title,'Season')
   const [p]=(await (await fetch(url+'api/hangars?clan=XX')).json()).players
   assert.deepEqual(p.tanks.map(v=>[v.cd,v.state]),[[1,'repair'],[3,'ready']])
   assert.equal(p.version,'0.6.0')
@@ -456,4 +493,49 @@ test('Mod installer, public configuration and browser ZIP',async t=>{
   assert.ok(check.files.includes(path.basename(pkg)))
   assert.ok(check.files.some(f=>f.startsWith('clan.cards_0.6.1.mtmod.')&&f.endsWith('.bak')))
   assert.ok(!check.files.includes('clan.cards_0.6.1.mtmod'))
+})
+
+test('Event parser reads the rendered task cards and emits only changes',{skip:!process.env.TEST_BROWSER},async t=>{
+  const browser=await require('playwright').chromium.launch({channel:'msedge',headless:true})
+  t.after(()=>browser.close())
+  const page=await browser.newPage()
+  const snapshots=[]
+  page.on('console',msg=>{
+    if(msg.text().startsWith('CTM_PROGRESS:{')){
+      const data=JSON.parse(msg.text().slice('CTM_PROGRESS:'.length))
+      if(data.tasks)snapshots.push(data)
+    }
+  })
+  const fixture=`<main class="PersonalProgressionPage_base--a">
+    <div class="HeaderSubTitle_seasonText--aa">Сезон «Сила времени»</div>
+    <div class="HeaderSubTitle_stage--ab">Этап 5</div>
+    <span class="HeaderSubTitle_stageDate--b">18.12.2026 – 28.12.2026</span>
+    <div class="ProgressionHeader_base--b"><i class="ProgressionHeader_lockIcon--c"></i></div>
+    <div class="TaskCard_base--f"><span>Возобновляемая задача</span>
+      <div class="TaskCard_content--t">Чистый опыт<div class="TaskCard_progress--t">0 / 5&nbsp;000</div></div></div>
+    <div class="TaskCard_base--123"><div class="TaskCard_content--t">Победить в 20 боях.</div>
+      <div class="TaskCard_progress--u" id="wins">0 / 20</div></div>
+    <div class="ProgressionLevel_base--g"><span>6</span><span class="ProgressionLevel_token--d">5/6</span></div>
+    <div>Unrelated content</div>
+    </main>`
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:fixture}))
+  const parser=path.resolve('client/progress.js')
+  await page.goto('https://shevents-ru-static.lstprod.net/personal-progression/')
+  await page.addScriptTag({path:parser})
+  await page.waitForTimeout(900)
+  assert.equal(snapshots.length,1)
+  assert.deepEqual(snapshots[0].level,{value:5,goal:6})
+  assert.equal(snapshots[0].locked,true)
+  assert.deepEqual(snapshots[0].tasks[0],{label:'Чистый опыт',repeat:true,goal:5000,value:0,done:false})
+  assert.ok(!JSON.stringify(snapshots[0]).includes('Unrelated'))
+  await page.evaluate(()=>{
+    document.querySelector('i').remove()
+    document.querySelector('#wins').textContent='17 / 20'
+  })
+  await page.waitForTimeout(900)
+  assert.equal(snapshots[1].tasks[1].value,17)
+  assert.equal(snapshots[1].locked,false)
+  await page.evaluate(()=>document.querySelector('#wins').textContent='17 / 20')
+  await page.waitForTimeout(900)
+  assert.equal(snapshots.length,2)
 })

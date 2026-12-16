@@ -1,5 +1,6 @@
 mod art;
 mod installer;
+mod progress;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -267,6 +268,7 @@ impl Store {
         )? {
             conn.execute("ALTER TABLE sync_log ADD COLUMN timing TEXT", [])?;
         }
+        progress::init(&conn)?;
         expire_disk(&conn, now().saturating_sub(86400000))?;
         let mut store = Self::default();
         {
@@ -813,6 +815,10 @@ async fn list(State(app): State<Shared>, Query(q): Query<Map<String, String>>) -
         if q.get("meta").is_some_and(|v| v == "1") && since.is_some_and(|v| h.content_revision <= v)
         {
             meta.insert(public_id(pid), json!({"at":h.at,"timing":h.timing}));
+            continue;
+        }
+        if q.get("roster").is_some_and(|v| v == "1") {
+            players.push(json!({"id":public_id(pid),"name":h.name,"clan":h.clan,"at":h.at,"tanks":[],"rooms":[]}));
             continue;
         }
         let rooms = db
@@ -1422,6 +1428,17 @@ async fn serve(port: u16) {
         feeds: Mutex::default(),
         art: art::catalog(),
     });
+    let cleanup = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            if let Some(conn) = cleanup.db.lock().unwrap().disk.as_ref() {
+                if let Err(error) = progress::expire(conn, now()) {
+                    eprintln!("Event cleanup failed: {error}")
+                }
+            }
+        }
+    });
     let cleaner = app.clone();
     tokio::spawn(async move {
         loop {
@@ -1436,6 +1453,7 @@ async fn serve(port: u16) {
     let gzip = CompressionLayer::new().quality(CompressionLevel::Fastest);
     let public = Router::new()
         .route("/api/clans", get(clans))
+        .route("/api/progress", get(progress::list))
         .route("/api/hangars", get(list))
         .route("/api/presence", get(presence))
         .route("/api/history/{id}", get(history))
@@ -1448,6 +1466,10 @@ async fn serve(port: u16) {
         .route("/api/mod", get(installer::info))
         .route("/api/mod/file", get(installer::file))
         .route("/api/mod/config", post(installer::config))
+        .route(
+            "/v1/progress",
+            post(progress::upload).layer(DefaultBodyLimit::max(32768)),
+        )
         .route("/v1/hangars", post(upload))
         .route("/v1/sync", post(sync))
         .route("/api/events", get(events))

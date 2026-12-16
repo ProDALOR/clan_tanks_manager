@@ -19,7 +19,11 @@ with open('client/' + name + '.py', 'rb') as source:
 fd, path = tempfile.mkstemp()
 os.close(fd)
 try:
-    py_compile.compile('client/' + name + '.py', path, name + '.py', doraise=True)
+    with open('client/' + name + '.py', 'rb') as src, open('client/progress.js', 'rb') as parser:
+        code = src.read().replace("PROGRESSION_JS = None", "PROGRESSION_JS = " + repr(parser.read()))
+    with open(path + '.py', 'wb') as script:
+        script.write(code)
+    py_compile.compile(path + '.py', path, name + '.py', doraise=True)
     with zipfile.ZipFile('dist/clan.cards_%s.mtmod' % version, 'w', zipfile.ZIP_STORED) as out:
         out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Tanks Manager</name><description>Clan room vehicle cards</description></root>' % version)
         out.write(path, 'res/scripts/client/gui/mods/' + name + '.pyc')
@@ -28,3 +32,5 @@ try:
                 out.write('client/tooltip/' + label, 'res/gui/maps/ctm/' + label)
 finally:
     os.unlink(path)
+    if os.path.exists(path + ".py"):
+        os.unlink(path + ".py")
