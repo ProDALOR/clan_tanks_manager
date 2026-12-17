@@ -62,13 +62,13 @@ Clan Tanks Manager подходит для любого клана и домен
 
 ## Автоматические сборки
 
-[GitHub Actions](https://github.com/ProDALOR/clan_tanks_manager/actions/workflows/publish.yml) запускается при каждом push в main и вручную через Run workflow на main. После тестов и проверки контейнера публикуются образы `ghcr.io/prodalor/clan_tanks_manager:latest` и `sha-<полный SHA коммита>`. Для загрузки образа выполните
+[GitHub Actions](https://github.com/ProDALOR/clan_tanks_manager/actions/workflows/publish.yml) запускается при каждом push в main и вручную через Run workflow на main. Сервер, сайт и мод собираются один раз внутри Docker. Перед публикацией проверяются запуск контейнера, выдача мода и соответствие его версии Cargo.toml. Полный набор тестов запускается локально. Публикуются образы `ghcr.io/prodalor/clan_tanks_manager:latest` и `sha-<полный SHA коммита>`. Для загрузки образа выполните
 
 ```sh
 docker pull ghcr.io/prodalor/clan_tanks_manager:latest
 ```
 
-Первая успешная сборка новой версии также публикует контейнер с тегом версии. GitHub Actions проверяет игровой пакет и включает его в контейнер. Готовые файлы мода распространяются через кнопку «Установить мод» на сайте. Публичные GitHub Releases не создаются.
+Первая успешная сборка новой версии также публикует контейнер с тегом версии. Готовые файлы мода распространяются через кнопку «Установить мод» на сайте. Публичные GitHub Releases не создаются.
 
 Для нового релиза обновите версию в Cargo.toml и VERSION в client/mod_clan_cards.py, обновите Cargo.lock командой `cargo check` и отправьте изменения в main. Уже опубликованные версии остаются без изменений. Для публикации используется встроенный GITHUB_TOKEN. Видимость пакета GHCR настраивается отдельно от видимости репозитория.
 
@@ -265,6 +265,10 @@ $env:PY27 = 'C:\Python27\python.exe'
 New-Item -ItemType Directory -Force dist | Out-Null
 haxe client/scaleform/build.hxml
 & $env:PY27 scripts/build.py
+python scripts/package_mod.py
+haxe -cp client/scaleform -cp tests -main PanelPlacementTest --interp
+$env:CARDS_BIN = "target/release/clan-cards.exe"
+python tests/test_art.py $env:CARDS_BIN
 npm test
 python scripts/package_release.py
 ```
