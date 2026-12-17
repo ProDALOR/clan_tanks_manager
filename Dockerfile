@@ -27,6 +27,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && touch src/main.rs && cargo fetch --locked
 COPY src/ src/
+COPY config/events.json config/
 # Only the runtime binary needs static linkage. Host proc macros load dynamically.
 RUN target="$(rustc -vV | sed -n 's/^host: //p')" && \
     RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target "$target" && \
@@ -38,6 +39,7 @@ COPY --from=server /clan-cards /app/clan-cards
 COPY --from=ui /build/web/ /app/web/
 COPY --from=mod /build/dist/ /app/dist/
 WORKDIR /app
+COPY config/events.json config/
 USER 10001:10001
 ENV CLAN_BIND=0.0.0.0 CLAN_PORT=8787 CLAN_DB=/data/hangars.sqlite3 CLAN_CONFIG=/run/config/clan_cards.json
 EXPOSE 8787

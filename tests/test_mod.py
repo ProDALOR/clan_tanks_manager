@@ -92,7 +92,19 @@ sys.modules['helpers'] = Obj(dependency=None)
 sys.modules['skeletons.gui.shared'] = Obj(IItemsCache=None)
 mod._config = dict(key='a'*32, url=sys.argv[1])
 assert not mod.allowed()
+sys.modules['Keys']=Obj(KEY_F6=6,KEY_F9=9)
+keys=[]
+toggle,export=mod.toggle_clan,mod.export_hangar
+mod.toggle_clan=lambda:keys.append('players')
+mod.export_hangar=lambda:keys.append('sync')
+mod.key_down(Obj(key=6))
 mod._running = True
+for key in (6,7,9):
+    mod.key_down(Obj(key=key))
+assert keys==['players','sync']
+assert 'showBrowserOverlayView' not in mod.key_down.func_code.co_names
+mod.toggle_clan,mod.export_hangar=toggle,export
+del sys.modules['Keys']
 original_info = entity.getVehiclesInfo
 entity.getVehiclesInfo = lambda pid: [Obj(vehTypeCD=311, isEmpty=lambda: True), Obj(vehTypeCD=312)] if pid==2 else []
 entity.getSlotsIterator = lambda n,u: [Obj(player=players[1],vehicle=Obj(vehTypeCompDescr=111))]
@@ -415,14 +427,14 @@ assert u'Снимок ангара' not in header and u'Навык' in content a
 room.cards.clear()
 room.names['1'] = ('Player', None, True)
 room.read('1')
-assert len(requests)==3 and requests[-1][0].endswith('/v1/player')
+assert len(requests)==3 and requests[-1][0].endswith('/v1/tank')
 answer(2,cd=789,age=0,body='Current\ninfo',setup=card['setup'])
 assert 'rammer.png' in room.read('1')[1]
 room.names['1'] = ('Player', 790, True)
 room.read('1')
 requests[-1][1](Obj(responseCode=404))
 assert requests[-1][0].endswith('/v1/tank')
-room.lookups['1']=(790,time.time()-5)
+room.lookups['1',790]=(790,time.time()-5)
 room.read('1')
 answer(-1,cd=790,age=0,body='Retry',snapshot=True,setup=card['setup'])
 assert u'Снимок ангара' in room.read('1')[0]
@@ -446,8 +458,8 @@ active_team=room
 mod._roster_ui=ctm_roster
 room=mod._directory=mod.ClanRoom()
 room.names=active_team.names
-room.published={'1','2'}
 room.group_members()
+room.published={'1','2'}
 panel=room.panel
 frames=[]
 messages=[]
@@ -473,39 +485,46 @@ ctm_roster.app=lambda:Obj(loadView=views.append,containerManager=Obj(as_bringToF
 def show_child(name, target):
     child=ctm_roster._pending.pop(name)
     child.view=Obj(flashObject=Obj(as_setPanel=target.append),destroy=lambda:None)
-    child.fetch(child.expanded)
+    child.fetch()
     child.refresh()
     return child
 root.action('place','500,30,508,556')
 root.action('click','p:2')
 root.action('click','p:2')
 assert len(views)==1 and not requests
+room.published.discard('1')
+root.action('click','p:1')
+assert len(views)==1 and '1' not in root.children
+room.published.add('1')
 messages=[]
 panel=show_child(views[0], messages)
 assert messages[-1]['paired'] and messages[-1]['anchor']==[500,30,508,556]
 assert messages[-1]['rowOffset']==42
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
-assert json.loads(requests[0][-1])==dict(player='2',room=room.room,levels=[10])
-tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
+assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
+tanks=[dict(name='Demo',kit=str(i),cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
 tanks[0]['art']='GB12_Test'
 tanks[2]['art']='G02_Test'
 assert ctm_roster.nation_key(tanks[0])=='GB' and ctm_roster.nation_key(tanks[2])=='G'
 ranked = [dict(tanks[0],filled=6),dict(tanks[1],filled=6),dict(tanks[3],filled=4),
           dict(tanks[5],filled=0),tanks[7],dict(tanks[9],filled=6)]
 assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,1001,1003,1005,1007,1000]
-answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dict(label='Win',value=1,goal=5),
-    dict(label='Done',done=True),dict(label='Unknown')])))
+root.poll()
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',progress=dict(title='Stage',score=dict(metrics=[dict(role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='task',label='Win',value=1,goal=5),
+    dict(role='task',label='Done',done=True),dict(role='task',label='Unknown')])))})))
+answer(0,tanks=tanks,revision='rev')
+assert root.versions['2']=='v0'
 assert root.rows[-1]['bars']==[20,100,-1]
 assert 'clock.png' in root.rows[-1]['cells'][2] and root.rows[1]['cells'][2]==''
 assert sum(root.rows[-1]['widths'])==516 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
 for n in (0,1,2,3,4,5,32):
-    cells,widths,bars=root.roster_progress(dict(score=dict(tasks=[dict(label=u'Урон',value=1,goal=2)]*n)))
+    cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[dict(role='task',label=u'Урон',value=1,goal=2)]*n)))
     assert len(cells)==len(widths) and sum(widths)==216 and bars==[50]*(n if n<=4 else 3)
-assert messages[-1]['slot']==1 and all(r['key'].startswith('v:') for r in panel.rows)
+assert 'slot' not in messages[-1] and all(r['key'].startswith('v:') for r in panel.rows)
 assert '1/5' in root.rows[-1]['cells'][4]
 root.action('click','tasks:2')
 assert [r['bars'] for r in root.rows[-3:]]==[[],[20,100],[-1]]
-assert u'Купоны 0' in root.rows[-3]['cells'][4]
+assert u'Купоны 0' in root.rows[-3]['cells'][2]
 assert '1 / 5' in root.rows[-2]['cells'][2]
 root.action('click','tasks:2')
 panel.last=None
@@ -516,8 +535,6 @@ assert all('width="27" height="17"' in item['icon'] for item in messages[-1]['ch
 # The division arrives after an initial slot-only reply. No reopen needed.
 original_rules = room.roles['2']['rules']
 room.roles['2']=dict(room.roles['2'],rules={})
-at,vehicles,restricted = panel.garages['2']
-panel.garages['2'] = (at,vehicles,True)
 panel.refresh()
 assert len(messages[-1]['choices']['level'])==3
 room.roles['2']=dict(room.roles['2'],rules=dict(levels=[10]))
@@ -527,7 +544,6 @@ room.roles['2']=dict(room.roles['2'],rules=dict(levels=[9]))
 panel.refresh()
 assert messages[-1]['labels'][0]=='IX' and '1/1' in messages[-1]['title']
 room.roles['2']=dict(room.roles['2'],rules=original_rules)
-panel.garages['2'] = (at,vehicles,restricted)
 panel.refresh()
 assert messages[-1]['choices']['ready'][1]['text']==u'Готовы · 11'
 assert any('uk.png' in choice['icon'] for choice in messages[-1]['choices']['nation'])
@@ -558,76 +574,180 @@ assert len(requests)==1
 panel.action('click','v:2:1005')
 def expanded():
     rows = messages[-1]['rows']
-    assert all(sum(r['widths'])==408 and len(r['widths'])==len(r['cells']) for r in rows)
+    for r in rows:
+        if r['rects']:
+            assert len(r['rects'])==len(r['cells'])
+            assert all(x>=0 and x+w<=516 and y>=0 and y+h<=r['height'] for x,y,w,h in r['rects'])
+        else:
+            assert len(r['widths'])==len(r['cells']) and sum(r['widths'])==516
     keys = [r['key'] for r in rows]
     return rows[keys.index('v:2:1005')+1]
 assert u'Загрузка' in expanded()['cells'][0]
-answer(-1,cd=1005,age=0,body=u'Demo\nЭкипаж 4/5',snapshot=True,setup=card['setup'])
-assert expanded()['height']==38 and sum(r['height']+1 for r in messages[-1]['rows'])<=388
-assert any('width="32" height="32"' in cell for cell in expanded()['cells'])
-assert expanded()['key']=='kit:2:1005' and '4/5' in expanded()['cells'][-1]
-assert 'detail' not in messages[-1] and panel.level==10
-tips=[]
-previous_app=ctm_roster.app
-ctm_roster.app=lambda:Obj(getToolTipMgr=lambda:Obj(onCreateComplexTooltip=lambda text,_:tips.append(text),hide=lambda:tips.append(None)))
-panel.action('enter','kit:2:1005')
-panel.show_tip()
-assert u'Снимок ангара' in tips[-1].decode('utf8')
-panel.action('leave','kit:2:1005')
-assert tips[-1] is None
-ctm_roster.app=previous_app
+crew_body=u'Demo\nЭкипаж 4/5\nКомандир 100% — Ремонт 100%, Навык 89%\nНаводчик 100% — Маскировка 75%\nМеханик-водитель 100% — без навыков\nЗаряжающий 100% — Ремонт 100%\nМесто 5 свободно'
+def answer_kits(codes):
+    root.poll()
+    assert json.loads(requests[-1][-1])['kits']=={'2':codes}
+    cards={str(cd):dict(cd=cd,age=0,body=crew_body,snapshot=True,setup=card['setup']) for cd in codes}
+    answer(-1,**{'2':dict(version='v0',revision='rev',kits=cards)})
+answer_kits([1005])
+assert root.rows[-1]['bars']==[20,100,-1]
+assert expanded()['height']==142 and sum(r['height']+1 for r in messages[-1]['rows'])<=388
+assert any('width="34" height="34"' in cell for cell in expanded()['cells'])
+assert expanded()['key']=='kit:2:1005' and len(expanded()['slots'])==10
+text=u''.join(expanded()['cells'])
+for fragment in ['roles/30x30/commander.png','medium/repair.png','89%']:
+    assert fragment in text
+for fragment in [u'Экипаж','4/5',u'Командир',u'Наводчик',u'Место 5 свободно',u'Без навыков']:
+    assert fragment not in text
+assert expanded()['training']==[89,75,-1,100,-2]
+assert 'tips' not in expanded() and panel.level==10
+before=len(requests)
+panel.action('pointer','in')
+assert panel.pointer_inside
+panel.action('pointer','out')
+assert not panel.pointer_inside and len(requests)==before
 panel.action('click','v:2:1005')
 assert not any(r['key'].startswith('kit:') for r in messages[-1]['rows'])
-assert ('2',1005) in room.snapshots and not room.cards and room.names['2'][1]==701
+assert 1005 in panel.kits and room.names['2'][1]==701
+# Two simultaneous expansions share a single request.
+assert all(u'Готов' in row['cells'][-1] for row in panel.rows if int(row['key'].split(':')[-1])%2)
+collapsed_height=messages[-1]['totalHeight']
+pair=[r['key'] for r in panel.rows][3:5]
+num=len(requests)
+for key in pair:
+    panel.action('click',key)
+answer_kits([int(k.split(':')[-1]) for k in pair])
+assert len(requests)==num+1
+root.poll()
+assert len(requests)==num+1
+assert len([r for r in panel.rows if r['key'].startswith('kit:') and r['rects']])==2, (pair, panel.details,panel.offset,[(r['key'],r['height']) for r in panel.rows])
+assert sum(r['height']+1 for r in panel.rows)<=388
+assert messages[-1]['totalHeight']==collapsed_height+2*(142+1)
+panel.action('scroll','0')
+assert messages[-1]['totalHeight']==collapsed_height+286
+panel.action('click','down')
+assert panel.offset==1
+panel.action('click','up')
+assert panel.offset==0
+panel.action('click','pick:ready:ready')
+assert panel.details=={int(k.split(':')[-1]) for k in pair}
+panel.action('click','pick:ready:')
+panel.action('click',pair[0])
+assert panel.details=={int(pair[1].split(':')[-1])}
+panel.action('click',pair[1])
 bottom=messages[-1]['rows'][-1]['key']
 assert bottom.startswith('v:')
 panel.action('click',bottom)
 assert messages[-1]['rows'][-2]['key']==bottom
 assert messages[-1]['rows'][-1]['key']=='kit:'+bottom[2:]
 panel.action('click','pick:ready:issues')
-assert not panel.detail and not any(r['key'].startswith('kit:') for r in messages[-1]['rows'])
+bottom_cd=int(bottom.rsplit(':',1)[1])
+assert panel.details==({bottom_cd} if bottom_cd%2==0 else set())
 root.action('click','p:1')
 second=[]
 another=show_child(views[-1],second)
 assert len(requests)==4 and len(root.children)==2 and views[0]!=views[1]
-assert second[-1]['slot']==2 and another.status=='' and panel.status=='issues'
+assert 'slot' not in second[-1] and another.status=='' and panel.status=='issues'
 room.roles['2']=dict(room.roles['2'],cd=1000,rules=dict(levels=[10],slot=[1000,1001,1002],blocked=[1002]))
 root.refresh()
 vehicle_rows=[r['key'] for r in panel.rows if r['key'].startswith('v:')]
 assert vehicle_rows==['v:2:1000'] and panel.rows[0]['chosen']
-# One icon batch per viewport, one version check across the room.
+# No background loadout requests. Equipment and supplies appear only on demand.
+root.next_check=0
 root.poll()
-assert len(requests)==6 and '/api/loadouts?' in requests[4][0] and requests[5][0].endswith('/v1/roster')
-assert set(json.loads(requests[5][-1])['players'])=={'1','2'}
+assert len(requests)==5 and requests[4][0].endswith('/v1/roster')
+assert set(json.loads(requests[4][-1])['players'])=={'1','2'}
 root.poll()
-assert len(requests)==6
-requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(name='Rammer',icon='rammer',variant='exp3')],battleBoosters=[dict(name='Cover',icon='naturalCover')])])))
-assert any('rammer.png' in cell for row in panel.rows for cell in row['cells'])
-assert any('exp3.png' in cell for row in panel.rows for cell in row['cells'])
-assert all('userStatus/small/' in r['cells'][0] for r in panel.rows if r['key'].startswith('v:'))
-for row in panel.rows:
-    assert 'color' not in row
-    if row['key'].startswith('v:'):
-        widths=row['widths'][-8:-2]
-        assert all(sum(widths[i:i+2])==36 for i in (0,2,4))
-        if row['key']=='v:2:1000':
-            assert widths==[20,16,36,0,36,0]
-            assert all(u'—' in row['cells'][i] for i in (-6,-4))
-            assert 'camouflageBattleBooster.png' in row['cells'][-2]
-            assert any(tip[1]=='Rammer' for tip in row['tips'].values())
-            assert any(tip[1]=='Cover' for tip in row['tips'].values())
-            assert sum(row['widths'])==408
-cells,widths=panel.summary(dict(setup=dict(optDevices=[dict(icon='rammer'),dict(icon='rammer',variant='exp3')])))
-assert widths[:6]==[59,0,38,21,59,0] and sum(widths)==408
-answer(5,**{'2':dict(version='v1',revision=None,progress=dict(dates='18.12.2026',score=dict(locked=True,level=dict(value=5,goal=6))))})
+assert len(requests)==5
+assert u'Ремонт' in panel.rows[0]['cells'][-1]
+assert 'tips' not in panel.rows[0] and 'userStatus/small/' in panel.rows[0]['cells'][1]
+cells,rects,slots,training=panel.summary(dict(setup=dict(
+    optDevices=[dict(name='Rammer',icon='rammer',variant='exp3')],
+    shells=[dict(name='AP',icon='ARMOR_PIERCING',count=39)],
+    battleBoosters=[dict(name='Cover',icon='naturalCover')],
+    consumables=[dict(name='Repair',icon='repairkit')])),[])
+wins=dict(score=dict(metrics=[dict(role='task',icon='flag',label=u'Победы',value=3,goal=20)]))
+assert 'missions/icons/icon_flag.png' in panel.roster_progress(wins)[0][0]
+assert 'missions/icons/icon_flag.png' in panel.event_rows(wins)[1][1][0][0]
+
+def check_kit_spacing(slots):
+    assert slots[0][0]==2 and slots[-1][0]+slots[-1][1]==514
+    for i in range(1,len(slots)):
+        x,w=slots[i-1]
+        assert slots[i][0]-x-w==(10 if i in (3,4,len(slots)-3) else 0)
+assert len(slots)==10
+check_kit_spacing(slots)
+assert 'rammer.png' in cells[0] and 'exp3.png' in cells[1] and u'—' in cells[2]
+for pos,icon in [(3,'camouflageBattleBooster.png'),(4,'ARMOR_PIERCING.png'),(7,'repairkit.png')]:
+    assert any(icon in c and r[0]==slots[pos][0] for c,r in zip(cells,rects))
+assert '39' in cells[6] and not training
+assert rects[0]==[slots[0][0],1,slots[0][1],40]
+assert rects[1]==[slots[0][0]+3,0,18,18]
+for variant in mod.VARIANTS:
+    for count in (3,6):
+        normal=dict(icon='rammer')
+        setup=dict(optDevices=[normal,dict(normal,variant=variant),normal],
+                   shells=[dict(icon='ARMOR_PIERCING',count=1)]*count)
+        icons,boxes,positions,_=panel.summary(dict(setup=setup),[])
+        assert icons[0]==icons[1]==icons[3] and variant+'.png' in icons[2]
+        assert boxes[2]==[positions[1][0]+3,0,18,18]
+        for i,k in enumerate((0,1,3)):
+            x,w=positions[i]
+            assert boxes[k]==[x,1,w,40]
+large_body=u'Demo\nЭкипаж 8/8'+(u'\nЗаряжающий 100% — '+u', '.join([u'Ремонт 100%']*12))*8
+large_card=dict(body=large_body,setup=dict(shells=[dict(name='AP',icon='ARMOR_PIERCING',count=25)]*6))
+height,members=panel.kit_data(large_card)
+cells,rects,slots,training=panel.summary(large_card,members)
+assert len(slots)==13 and height+26<=388
+check_kit_spacing(slots)
+assert all(x>=0 and x+w<=516 and y>=0 and y+h<=height for x,y,w,h in rects)
+answer(4,**{'2':dict(version='v1',revision='rev',progress=dict(dates='18.12.2026',score=dict(locked=True,metrics=[dict(role='summary',value=5,goal=6,label='Rewards')])))})
 assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][3]
-assert len(requests)==6
+assert len(requests)==5
 root.next_check=0
 root.poll()
 assert json.loads(requests[-1][-1])['players']['2']=='v1'
 answer(-1,**{'2':dict(version='v2',revision='updated')})
-assert requests[-1][0].endswith('/v1/vehicles') and len(requests)==8
+assert requests[-1][0].endswith('/v1/vehicles') and len(requests)==7
 assert json.loads(requests[-1][-1])['player']=='2'
+# A slow garage reply cannot overwrite a more recent roster or event.
+old=len(requests)-1
+root.next_check=0
+root.poll()
+answer(-1,**{'2':dict(version='v3',revision='new',progress=dict(score=dict(metrics=[dict(role='counter',value=6,label='Balance')])))})
+answer(old,tanks=tanks,revision='updated')
+assert panel.revision=='rev' and panel.loading
+answer(-1,tanks=[dict(t,kit='new') if t['cd']==1005 else t for t in tanks],revision='new')
+assert root.progress['2']['score']['metrics'][0]['value']==6 and panel.revision=='new'
+assert 1005 not in panel.kits and all(int(k.split(':')[-1]) in panel.kits for k in pair)
+panel.store_kits([1000],None)
+assert u'Ошибка загрузки' in panel.kits[1000][1]
+panel.store_kits([1000],{})
+assert u'Комплектация не передана' in panel.kits[1000][1]
+# A single callback merges visible kits across independent garage windows.
+answer(3,tanks=tanks,revision='other')
+panel.kits.pop(1000)
+callbacks=[]
+sys.modules['BigWorld'].callback=lambda delay,f:callbacks.append(f)
+root.queued=False
+before=len(requests)
+panel.action('click','v:2:1000')
+another.action('click','v:1:1005')
+assert len(callbacks)==1 and len(requests)==before
+callbacks.pop()()
+assert len(requests)==before+1 and json.loads(requests[-1][-1])['kits']=={'1':[1005],'2':[1000]}
+def kit_result(version,rev,cd):
+    return dict(version=version,revision=rev,kits={str(cd):dict(cd=cd,age=0,body=crew_body,setup=card['setup'])})
+answer(-1,**{'1':kit_result('other-v','other',1005),'2':kit_result('v3','new',1000)})
+assert panel.kits[1000][1]['cd']==1000 and another.kits[1005][1]['cd']==1005
+assert root.progress['2']['score']['metrics'][0]['value']==6
+for window,cd in ((panel,1000),(another,1005)):
+    expires,detail=window.kits[cd]
+    window.kits[cd]=(expires-30,detail)
+root.poll()
+assert len(requests)==before+1
+sys.modules['BigWorld'].callback=lambda *a:1
+panel.action('click','v:2:1000')
 panel.action('click','reset')
 panel.kinds={0,1}
 assert len(panel.filtered(tanks[:1]+[dict(tanks[1],type='mediumTank'),dict(tanks[2],type='lightTank')]))==2
@@ -704,11 +824,11 @@ contacts.refresh()
 def check_frame(rows,wide=True):
     assert len(rows)<=(20 if wide else 15)
     assert 8+(6 if wide else 38)+sum(r['height']+1 for r in rows)+32<=466
-    assert all(sum(r['widths'])==(516 if wide else 408) and len(r['widths'])==len(r['cells']) for r in rows)
+    assert all(sum(r['widths'])==516 and len(r['widths'])==len(r['cells']) for r in rows)
 check_frame(contacts.rows)
 assert len(contacts.rows)==20
 last_player=contacts.rows[-1]['key'][2:]
-contacts.progress[last_player]=dict(score=dict(tasks=[dict(label='test',value=0,goal=60000)]*4))
+contacts.progress[last_player]=dict(score=dict(metrics=[dict(role='task',label='test',value=0,goal=60000)]*4))
 contacts.action('click','tasks:'+last_player)
 assert contacts.rows[-1]['bars']==[0,0]
 check_frame(contacts.rows)
@@ -730,28 +850,29 @@ contacts.refresh()
 contacts.next_check=0
 contacts.poll()
 assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':''})
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,tasks=[dict(value=0,goal=60000)])))})))
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,metrics=[dict(role='task',value=0,goal=60000)])))})))
 assert any('0/60000' in cell for r in contacts.rows for cell in r['cells'])
 check_frame(contacts.rows)
 directory.presence['players']={public:dict(room=dict(kind='squad',id='84'),rules=dict(levels=[10],slot=[1005],blocked=[]))}
 directory.group_members()
-child=contacts.children['5']=ctm_roster.Panel(mod,directory,contacts,'5',1)
+child=contacts.children['5']=ctm_roster.Panel(mod,directory,contacts,'5')
 child.view=Obj(flashObject=Obj(as_setPanel=frames.append),destroy=lambda:None)
-child.garages['5']=(0,tanks,False)
+child.tanks=tanks
 contacts.refresh()
 assert [r['key'] for r in child.rows]==['v:5:1005']
-child.drawing=True
-assert mod.panel_tooltip('drawing')
+child.action('pointer','in')
+assert mod.over_garage()
 passed=[]
 mod.tooltip(lambda manager,text,*args:passed.append(text))(None,room.names['2'][0])
 assert passed==[room.names['2'][0]]
-child.drawing=False
+child.action('pointer','out')
+assert not mod.over_garage()
 directory.presence['players']={'foreign':dict(room=dict(kind='squad',id='84'),rules=dict(levels=[9],slot=[1005],blocked=[1000]))}
 directory.group_members()
 contacts.refresh()
 assert len(child.rows)==1 and child.rows[0]['key'].startswith('v:5:')
 assert directory.roles['5']['rules']==dict(levels=[9])
-directory.presence={}
+directory.presence=dict(ids=[public])
 directory.group_members()
 contacts.refresh()
 assert len(child.rows)==15
@@ -763,17 +884,33 @@ reopened=show_child(views[-1],frames)
 assert len(requests)==count_before and reopened.revision=='same' and len(reopened.rows)==15
 assert frames[-1]['position']==[]
 reopened.close()
-assert contacts.active()
+assert contacts.active() and not frames[-1]['paired']
 # Delta replies preserve the omitted sections and only invalidate actual changes.
+directory.names['5']=('Delta',None,False)
+directory.next_presence=time.time()+6
+directory.members()
+assert '5' in directory.arrivals and directory.next_presence==0
+contacts.next_check=time.time()+60
 directory.presence=dict(cursor='A',ids=[public],players={},rooms=[])
 directory.request_presence()
 assert 'since=A' in requests[-1][0]
 requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='B',players={public:dict(cd=123)}))))
+assert '5' in directory.signals and contacts.next_check==0
+assert '#87B580' in next(row['cells'][1] for row in contacts.rows if row['key']=='p:5')
 assert directory.presence['ids']==[public] and directory.presence['players'][public]['cd']==123
 count_before=len(frames)
 directory.request_presence()
 requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='B'))))
 assert len(frames)==count_before
+contacts.next_check=time.time()+60
+contacts.versions['5']='before'
+directory.published.add('3')
+directory.request_presence()
+requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='C',progress=[public]))))
+assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':'before'})
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='after',revision='rev',progress=dict(score=dict(metrics=[dict(role='task',value=42,goal=60000)])))})))
+assert any('42/60000' in cell for r in contacts.rows for cell in r['cells'])
+assert contacts.next_check>time.time()+50
 assert contacts.active()
 contacts.detach()
 assert mod._directory is None and directory.panel is None
@@ -783,7 +920,7 @@ assert not root.children and not another.view and not panel.view
 ctm_roster.app=old_app
 ctm_roster._registered=False
 answer(-1,tanks=tanks)
-assert not panel.garages and closed==[True]
+assert panel.tanks is None and closed==[True]
 sys.modules['BigWorld'].fetchURL=fetch
 mod._active=mod._base=None
 print 'Client simulation OK'
@@ -840,9 +977,8 @@ try:
     planned=dict(status='PLANNED', tasks=[dict(condition_type='GAIN_WINS_PROGRESSIVE',target_value=20)])
     active=dict(status='ACTIVE', tasks=[dict(condition_type='GAIN_EXP_PROGRESSIVE', target_value=5000,
                 frequency=1, progress=dict(current_value=321)), dict(condition_type='OTHER',target_value=5)])
-    assert mod.event_tasks(dict(quest_set=[planned]))[0]==[dict(label=u'Победы',goal=20,value=0,repeat=False,done=False)]
-    assert mod.event_tasks(dict(quest_set=[active]))[0][1]['value'] is None
-    assert mod.task_count((True,10)) is None and mod.task_count((0,0)) is None
+    assert mod.quest_fields(dict(quest_set=[active],token='PRIVATE',account_id=3,other=dict(balance=1)))==dict(quest_set=[active])
+    assert mod.quest_fields(dict(missions=[dict(state='ACTIVE',token='PRIVATE',profile=dict(id=5),description='WORDS',objectives=[dict(kind='CAP',limit=10,progress=dict(new_counter=4))])]))==dict(missions=[dict(state='ACTIVE',objectives=[dict(kind='CAP',limit=10,progress=dict(new_counter=4))])])
     requests={}
     callbacks=[]
     sys.modules['BigWorld'].callback=lambda delay,f:callbacks.append(f)
@@ -858,8 +994,17 @@ try:
     report = json.load(urllib2.urlopen(mod._base+'/api/progress?clan=DEMO'))
     assert report['event']['title']==u'Этап 5' and len(report['scores'])==1
     score=report['scores'].values()[0]
-    assert score['level']==dict(value=5,goal=6) and score['coupons']==0 and not score['locked']
-    assert score['tasks'][0]==dict(label=u'Чистый опыт',goal=5000,value=321,repeat=True,done=False)
+    rewards,balance,xp,unknown=score['metrics']
+    assert rewards['role']=='summary' and rewards['value']==5 and rewards['goal']==6
+    assert balance['value']==0 and balance['goal'] is None and not score['locked']
+    assert xp==dict(id='GAIN_EXP_PROGRESSIVE',role='task',order=10,icon='experience',label=u'Опыт',goal=5000,value=321,repeat=True,done=False)
+    assert unknown['icon']=='task' and unknown['value'] is None
+    original_fetch=sys.modules['BigWorld'].fetchURL
+    sent=[]
+    sys.modules['BigWorld'].fetchURL=lambda *args:sent.append(args)
+    mod.publish_progress(event)
+    assert not sent
+    sys.modules['BigWorld'].fetchURL=original_fetch
     endpoint = mod._base + '/api/hangars?clan=DEMO'
     public = json.load(urllib2.urlopen(endpoint))['players'][0]
     assert public['clan'] == 'DEMO' and public['name'] == 'Player_2'
@@ -964,8 +1109,13 @@ try:
     space.onSpaceDestroy[0]()
     queue.pop()[1]()
     assert not mod.allowed() and not queue
+    initial=[]
+    sys.modules['BigWorld'].fetchURL=lambda url,cb,headers,timeout,method,body:initial.append(json.loads(body))
     mod.milestone('hangar')
     queue.pop()[1]()
+    assert len(initial)==1 and initial[0]['room']=='hangar'
+    mod.safe_changed()
+    assert len(initial)==1
     assert mod.allowed() and len(queue)==3 and 0.1 < queue[0][0] <= 300 and queue[1][0]==4.0 and queue[2][0]==5.0
     for callback in late:
         callback(Obj(responseCode=409,body='{}'))
@@ -979,9 +1129,9 @@ try:
     parent=fort.panel
     disposed=[]
     parent.view=Obj(destroy=lambda:disposed.append('roster'))
-    child=parent.children['1']=ctm_roster.Panel(mod,fort,parent,'1',1)
+    child=parent.children['1']=ctm_roster.Panel(mod,fort,parent,'1')
     child.view=Obj(destroy=lambda:disposed.append('player'))
-    pending=parent.children['2']=ctm_roster.Panel(mod,fort,parent,'2',2)
+    pending=parent.children['2']=ctm_roster.Panel(mod,fort,parent,'2')
     pending.window_name='ctmRoster_pending'
     ctm_roster._pending[pending.window_name]=pending
     mod.battle_start()
@@ -997,7 +1147,15 @@ try:
     queue[:]=[]
     mod.milestone('hangar')
     queue.pop()[1]()
+    assert len(messages)==3 and messages[-1]['room']=='hangar'
     assert 250<queue[0][0]<=253 and len(queue)==3
+    assert queue[1][0]==5.0 and mod._progress_wait==mod._epoch
+    checks=[]
+    saved_sync=mod.sync_progress
+    mod.sync_progress=lambda:checks.append(mod._progress_wait)
+    queue[1][1]()
+    mod.sync_progress=saved_sync
+    assert checks==[None]
     mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
     assert messages[-1]['visit']>messages[0]['visit']
     sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)

@@ -1,0 +1,26 @@
+{
+  "mapping": {
+    "groups": "quest_set",
+    "state": "status",
+    "tasks": "tasks",
+    "type": "condition_type",
+    "target": "target_value",
+    "current": "progress.current_value",
+    "status": "progress.status",
+    "repeat": "frequency"
+  },
+  "active": "ACTIVE",
+  "planned": "PLANNED",
+  "completed": ["COMPLETED", "FINISHED"],
+  "metrics": {
+    "rewards": {"source":"level","value":"value","goal":"goal","role":"summary","label":"Награды","icon":"reward","order":0},
+    "coupons": {"source":"stats","value":"coupons|coupon_balance|coupon_count|clan_coupons|coupon","role":"counter","label":"Купоны","icon":"coupon","order":1}
+  },
+  "stages": {},
+  "tasks": {
+    "GAIN_EXP_PROGRESSIVE": {"label":"Опыт","icon":"experience","order":10},
+    "GAIN_KILLS_PROGRESSIVE": {"label":"Уничтожено","icon":"kills","order":20},
+    "GAIN_WINS_PROGRESSIVE": {"label":"Победы","icon":"flag","order":30},
+    "GAIN_DAMAGE_PROGRESSIVE": {"label":"Урон","icon":"damage","order":40}
+  }
+}

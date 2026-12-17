@@ -43,6 +43,30 @@ class CtmLauncher extends LobbyView {
 
     // Reserve a fourth cell after the game's own three buttons.
     private var shifts:Array<Dynamic>=[];
+    private var check=new flash.utils.Timer(500);
+    private var anchorX:Float;
+    private var anchorY:Float;
+    private var anchorWidth:Float;
+    private var anchorHeight:Float;
+
+    // Scaleform can relayout the chat after the stage resize event.
+    // Only reflow if a native control actually moved.
+    private function checkBar(e:Event):Void {
+        if(anchor==null || anchor.parent==null || !anchor.parent.visible) return;
+        var bar=anchor.parent;
+        if(button.parent!=bar || anchor.x!=anchorX || anchor.y!=anchorY ||
+            anchor.width!=anchorWidth || anchor.height!=anchorHeight){
+            schedule(null);
+            return;
+        }
+        for(name in ["fakeChnlBtn","channelCarousel"]){
+            var tab=bar.getChildByName(name);
+            if(tab!=null && tab.visible && tab.x<button.x+button.width && tab.x>=anchor.x){
+                schedule(null);
+                return;
+            }
+        }
+    }
     private function restoreTabs():Void {
         for(saved in shifts){
             var tab:DisplayObject=saved.tab;
@@ -59,14 +83,14 @@ class CtmLauncher extends LobbyView {
         var dx=0;
         for(name in tabs){
             var item=bar.getChildByName(name);
-            if(item!=null && item.visible && edge-item.x<=130)
+            if(item!=null && item.visible && item.x>=anchor.x-1)
                 dx=Std.int(Math.max(dx,Math.ceil(edge-item.x)));
         }
         if(dx<=0) return;
         for(name in tabs){
             var tab=bar.getChildByName(name);
             if(tab==null) continue;
-            if(edge-tab.x>130) continue;
+            if(tab.x<anchor.x-1) continue;
             var originalX=tab.x;
             var originalWidth=tab.width;
             var resize=name=="channelCarousel" && originalWidth>dx+120;
@@ -99,12 +123,14 @@ class CtmLauncher extends LobbyView {
     private function attach(e:Event):Void {
         if(host!=null || stage==null) return;
         host=stage;
+        check.addEventListener(flash.events.TimerEvent.TIMER,checkBar);
         host.addEventListener(Event.RESIZE,schedule);
         addEventListener(Event.REMOVED_FROM_STAGE,dispose);
         schedule(null);
     }
 
     private function detachButton():Void {
+        check.stop();
         restoreTabs();
         if(anchor!=null) anchor.removeEventListener(Event.REMOVED_FROM_STAGE,lostAnchor);
         anchor=null;
@@ -116,6 +142,7 @@ class CtmLauncher extends LobbyView {
         removeEventListener(Event.ENTER_FRAME,positionButton);
         host.removeEventListener(Event.RESIZE,schedule);
         host.removeEventListener(Event.ADDED_TO_STAGE,findBar,true);
+        check.removeEventListener(flash.events.TimerEvent.TIMER,checkBar);
         host=null;
         detachButton();
     }
@@ -152,15 +179,12 @@ class CtmLauncher extends LobbyView {
         if(w<28 || w>100) w=46;
         if(h<20 || h>60) h=32;
         var first=contacts.getBounds(bar);
-        var pitch=rect.left-first.left;
-        if(pitch<w-3 || pitch>w+14) pitch=w+4;
-        var left=Math.max(first.left+3*pitch,rect.right+3);
         var channel=bar.getChildByName("channelButton");
-        if(channel!=null && channel.visible){
-            var bounds=channel.getBounds(bar);
-            if(bounds.width<=w+14 && bounds.right<=left+8)
-                left=Math.max(left,bounds.right+3);
-        }
+        var chat=channel!=null && channel.visible ? channel.getBounds(bar) : null;
+        var left=PanelPlacement.launcherLeft(first.left,rect.left,w,
+            chat==null ? -1 : chat.left,chat==null ? -1 : chat.right);
+        anchorX=anchor.x; anchorY=anchor.y;
+        anchorWidth=anchor.width; anchorHeight=anchor.height;
         if(skin==null){
             try {
                 var domain=anchor.loaderInfo.applicationDomain;
@@ -194,9 +218,10 @@ class CtmLauncher extends LobbyView {
         button.scrollRect=new flash.geom.Rectangle(0,0,w,h);
         icon.x=Math.round((w-38)/2);
         icon.y=Math.round((h-24)/2);
-        button.x=Math.round(left);
+        button.x=left;
         button.y=Math.round(rect.top);
         if(button.parent!=bar) bar.addChild(button);
         reserveTabs(bar,button.x+w+5);
+        if(!check.running) check.start();
     }
 }

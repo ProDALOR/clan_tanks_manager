@@ -30,3 +30,5 @@ client/**
 !client/scaleform/
 !client/scaleform/*.hx
 !client/scaleform/build.hxml
+!config/
+!config/events.json

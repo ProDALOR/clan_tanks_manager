@@ -8,6 +8,8 @@ services:
       - "127.0.0.1:${CLAN_HOST_PORT:-8787}:8787"
     environment:
       CLAN_SITE_URL: "${CLAN_SITE_URL:-}"
+      CLAN_PORTAL_URL: "${CLAN_PORTAL_URL:-}"
+      CLAN_DEFAULT_CLAN: "${CLAN_DEFAULT_CLAN:-}"
       CLAN_KEY: "${CLAN_KEY:-}"
     volumes:
       - data:/data

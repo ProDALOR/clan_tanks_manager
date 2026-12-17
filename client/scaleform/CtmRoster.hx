@@ -16,8 +16,8 @@ class CtmRoster extends AbstractWindowView {
     private var nation:Sprite;
     private var classes:Array<Sprite> = [];
     private var flag:TextField;
-    private var rowWidth:Int=408;
-    private var wide:Bool=false;
+    private static inline var rowWidth:Int=516;
+    private var directory:Bool=false;
     private static inline var HOVER_ALPHA=0.36;
     private static inline var SELECTED_ALPHA=0.21;
     private var rail=new Sprite();
@@ -26,8 +26,6 @@ class CtmRoster extends AbstractWindowView {
     private var offset=0;
     private var travel=0.0;
     private var grab=0.0;
-    private var rows:Array<Dynamic>;
-    private var hoverKey="";
     private var menu:Sprite;
     private var choices:Dynamic;
     private var menuOwner:Sprite;
@@ -46,11 +44,13 @@ class CtmRoster extends AbstractWindowView {
         super();
         pane = new Sprite();
         addChild(pane);
+        // Keep platoon tooltips behind this window from opening through it.
+        pane.addEventListener(MouseEvent.ROLL_OVER,function(_){if(!directory)send("pointer","in");});
+        pane.addEventListener(MouseEvent.ROLL_OUT,function(_){if(!directory)send("pointer","out");});
         resizePanel(400);
         buttons = [];
         list = [];
         button(6,5,97,"level");
-        button(108,5,93,"type");
         button(206,5,114,"ready");
         button(325,5,89,"reset");
         for (i in 0...20) {
@@ -64,7 +64,6 @@ class CtmRoster extends AbstractWindowView {
             row.addEventListener(MouseEvent.CLICK, clicked);
             row.addEventListener(MouseEvent.ROLL_OVER, entered);
             row.addEventListener(MouseEvent.ROLL_OUT, left);
-            row.addEventListener(MouseEvent.MOUSE_MOVE,hoverCell);
             list.push(row);
         }
         pane.addChild(rail);
@@ -108,10 +107,10 @@ class CtmRoster extends AbstractWindowView {
             } catch(_:Dynamic) { contactSkin=null; }
         }
         var matrix=new flash.geom.Matrix();
-        matrix.createGradientBox(408,20,Math.PI/2);
+        matrix.createGradientBox(rowWidth,20,Math.PI/2);
         bg.graphics.beginGradientFill(flash.display.GradientType.LINEAR,
             [0x423e32,0x2b2a25,0x36342b],[1,1,1],[0,105,255],matrix);
-        bg.graphics.drawRoundRect(0,0,408,20,3);
+        bg.graphics.drawRoundRect(0,0,rowWidth,20,3);
         bg.graphics.endFill();
         return bg;
     }
@@ -126,10 +125,61 @@ class CtmRoster extends AbstractWindowView {
         return f;
     }
 
+    // Use the lobby's exported CLIK artwork. Keep input on the wrapper so
+    // CLIK never creates a second popup outside this Scaleform window.
+    private function nativeFace(parent:Sprite,symbol:String,w:Int,h:Int):flash.display.MovieClip {
+        var face:flash.display.MovieClip=null;
+        try {
+            var domain=flash.system.ApplicationDomain.currentDomain;
+            if(!domain.hasDefinition(symbol))return null;
+            var cls:Class<Dynamic>=cast domain.getDefinition(symbol);
+            face=cast Type.createInstance(cls,[]);
+            face.mouseEnabled=face.mouseChildren=false;
+            parent.addChild(face);
+            face.width=w;
+            face.height=h;
+            face.stop();
+            return face;
+        }catch(_:Dynamic){
+            if(face!=null && face.parent==parent)parent.removeChild(face);
+            return null;
+        }
+    }
+
+    private function menuState(row:Sprite,over:Bool):Void {
+        var face=row.getChildByName("face");
+        var selected=row.getChildByName("selection")!=null;
+        if(face!=null){
+            try {
+                var clip:flash.display.MovieClip=cast face;
+                clip.gotoAndStop((selected?"selected_":"")+(over?"over":"up"));
+            } catch(_:Dynamic) {}
+        }
+        var highlight=row.getChildByName("hover");
+        if(highlight!=null)highlight.visible=over;
+    }
+
     private function button(x:Int,y:Int,w:Int,key:String):Sprite {
         var slot = new Sprite();
         slot.x=x; slot.y=y; slot.name=key; slot.buttonMode=true;
         pane.addChild(slot);
+        var dropdown=key=="level" || key=="ready" || key=="nation";
+        if(dropdown){
+            // The dropdown has transparent margins. Its painted face occupies
+            // about 70% of the symbol, matching the 21px class buttons at 30px.
+            var face=nativeFace(slot,"DropdownMenuUI",w,30);
+            if(face!=null){
+                face.name="face";
+                var text=field(slot,4,0,w-20,13);
+                text.name="caption";
+                slot.mouseChildren=false;
+                slot.addEventListener(MouseEvent.ROLL_OVER,entered);
+                slot.addEventListener(MouseEvent.ROLL_OUT,left);
+                slot.addEventListener(MouseEvent.CLICK,clicked);
+                buttons.push(slot);
+                return slot;
+            }
+        }
         try {
             var cls:Class<Dynamic> = cast flash.system.ApplicationDomain.currentDomain.getDefinition("ButtonNormal");
             var skin:Dynamic = Type.createInstance(cls,[]);
@@ -141,7 +191,7 @@ class CtmRoster extends AbstractWindowView {
             slot.graphics.endFill();
             field(slot,3,1,w-5,13);
         }
-        if(buttons.length<3 || key=="nation") {
+        if(dropdown) {
             var arrow=new Sprite();
             arrow.mouseEnabled=false;
             arrow.graphics.beginFill(0xc9bea5);
@@ -160,6 +210,11 @@ class CtmRoster extends AbstractWindowView {
         if (ctmAction != null) ctmAction(kind,key);
     }
     private function label(slot:Sprite,text:String):Void {
+        var caption:TextField=cast slot.getChildByName("caption");
+        if(caption!=null){
+            caption.text=text;
+            return;
+        }
         var child:Dynamic=slot.getChildAt(0);
         if(Std.isOfType(child,TextField)) child.text=text;
         else child.label=text;
@@ -188,6 +243,7 @@ class CtmRoster extends AbstractWindowView {
     }
 
     private function dismiss():Void {
+        if(menuOwner!=null)menuState(menuOwner,false);
         menuOwner=null;
         if(panelHeight!=bodyHeight) resizePanel(bodyHeight);
         while(menu.numChildren>0) menu.removeChildAt(0);
@@ -209,12 +265,13 @@ class CtmRoster extends AbstractWindowView {
         dismiss();
         if(options==null || options.length<2) return;
         menuOwner=slot;
+        menuState(slot,true);
         pane.setChildIndex(menu,pane.numChildren-1);
         // Fit all nations (including All and Other) in the same 400px body.
-        var step=Std.int(Math.min(26,Math.floor(360/options.length)));
+        var step=Std.int(Math.min(22,Math.floor(360/options.length)));
         var h=Std.int(Math.max(bodyHeight,40+options.length*step));
         if(h>bodyHeight) resizePanel(h);
-        menu.graphics.beginFill(0,0.28);
+        menu.graphics.beginFill(0,0.08);
         menu.graphics.drawRect(0,34,rowWidth+24,h-34);
         menu.graphics.endFill();
         var shade=new Sprite();
@@ -223,28 +280,53 @@ class CtmRoster extends AbstractWindowView {
         shade.graphics.endFill();
         shade.addEventListener(MouseEvent.CLICK,function(_){dismiss();});
         menu.addChild(shade);
-        var w=slot.name=="level"?110:(slot.name=="nation"?228:172);
+        var w=slot.name=="nation" ? 166 : Std.int(slot.getChildAt(0).width);
         var menuX=Math.max(6,Math.min(slot.x,rowWidth+6-w));
-        menu.graphics.beginFill(0x191811,1);
-        menu.graphics.drawRect(menuX,34,w,options.length*step+4);
+        var listHeight=options.length*step+4;
+        menu.graphics.beginFill(0x12110d,1);
+        menu.graphics.drawRect(menuX,32,w,listHeight);
         menu.graphics.endFill();
+        var border=nativeFace(menu,"DropdownMenuBorderUI",w,listHeight);
+        if(border!=null){
+            border.x=menuX; border.y=32;
+        }else{
+            menu.graphics.lineStyle(1,0x645d49);
+            menu.graphics.drawRect(menuX,32,w,listHeight);
+            menu.graphics.lineStyle();
+        }
         for(i in 0...options.length) {
             var item=options[i];
             var row=new Sprite();
             row.buttonMode=true;
             row.mouseChildren=false;
             row.name=item.key;
-            row.x=menuX; row.y=36+i*step;
-            row.graphics.beginFill(item.selected?0x624625:0x28251e);
-            row.graphics.drawRect(0,0,w,step);
+            row.x=menuX+2; row.y=34+i*step;
+            row.graphics.beginFill(item.selected?0x493622:0x171610);
+            row.graphics.drawRect(0,0,w-4,step);
             row.graphics.endFill();
+            var face=nativeFace(row,"DropDownListItemRendererSound",w-4,step);
+            if(face!=null)face.name="face";
+            if(item.selected){
+                var mark=new Sprite();
+                mark.name="selection";
+                mark.graphics.beginFill(0xf8a043);
+                mark.graphics.drawRect(0,2,2,step-4);
+                row.addChild(mark);
+            }
+            var hover=new Sprite();
+            hover.name="hover";
+            hover.graphics.beginFill(0xe4cc99,0.13);
+            hover.graphics.drawRect(0,0,w-4,step);
+            row.addChild(hover);
+            menuState(row,false);
             var pad=6;
             if(slot.name=="nation"){
                 field(row,4,Std.int((step-16)/2)-2,32,12).htmlText=item.icon;
-                pad=38;
+                pad=36;
             }
-            var caption=field(row,pad,1,w-pad-3,14);
+            var caption=field(row,pad,1,w-pad-6,13);
             caption.text=item.text;
+            caption.textColor=item.selected?0xffc686:0xe9e2bf;
             caption.y=(step-caption.textHeight)/2-2;
             caption.height=caption.textHeight+5;
             row.addEventListener(MouseEvent.CLICK,clicked);
@@ -263,14 +345,10 @@ class CtmRoster extends AbstractWindowView {
             return;
         }
         dismiss();
-        if(key.indexOf("p:")==0 && slot.mouseX>=rowWidth-54) key="tasks:"+key.substr(2);
+        if(key.indexOf("p:")==0 && slot.mouseX>=174) key="tasks:"+key.substr(2);
         if(key.indexOf("p:")==0) report();
         if(key!="") send("click",key);
     }
-    private function isTank(key:String):Bool {
-        return key.indexOf("v:")==0 || key.indexOf("kit:")==0;
-    }
-
     // Scaleform lacks the global isNaN used by Haxe's Std.parseInt.
     // sizePattern only passes one to three decimal digits.
     private static function pixels(digits:String):Int {
@@ -285,18 +363,25 @@ class CtmRoster extends AbstractWindowView {
         var count:Int=r.cells.length;
         for (i in 0...count) {
             var f:TextField=i+1<clip.numChildren ? cast clip.getChildAt(i+1) : field(clip,0,0,32,14);
-            var width:Int=r.widths[i];
+            var box:Array<Dynamic>=r.rects[i];
+            if(box!=null) x=box[0];
+            var width:Int=box!=null ? box[2] : r.widths[i];
+            var alignLeft=box==null && i==r.left;
             var html:String=r.cells[i];
             var image=html.indexOf("<img")==0;
             // The field is reused for other rows when scrolling.
             f.alpha=image && r.signal!=0 && i==r.left+1 ? 0.55 : 1;
+            if(box!=null && box[1]>=42 && box[0]==2){
+                var roleIndex=Std.int((box[1]-42)/20);
+                f.alpha=r.training[roleIndex]==-2 ? 0.28 : 0.76;
+            }
             f.visible=html!="";
             if(!f.visible){
                 x+=width;
                 continue;
             }
             f.width=width;
-            f.height=r.height+2;
+            f.height=box==null ? r.height+2 : box[3]+6;
             f.htmlText=html;
             // Each image has a dedicated field, including the 2px Flash gutter.
             var w:Float=f.textWidth;
@@ -307,7 +392,7 @@ class CtmRoster extends AbstractWindowView {
                     h=pixels(sizePattern.matched(2));
                 }
             }
-            var indent=i==r.left ? 2 : 0;
+            var indent=alignLeft ? 2 : 0;
             if(!image && w>width-indent-4 && f.length>1){
                 var original=f.text;
                 var format=f.getTextFormat();
@@ -320,14 +405,14 @@ class CtmRoster extends AbstractWindowView {
             }
             // Center on the painted row, not the extra 1px between rows.
             // Flash adds a 2px gutter on each side, even to inline images.
-            var center:Float=r.height*0.5;
+            var center:Float=box==null ? r.height*0.5 : box[1]+box[3]*0.5;
             if(image){
                 f.width=w+6;
                 f.height=h+6;
                 f.x=x+(width-w)*0.5-2;
                 f.y=center-h*0.5-2;
             } else {
-                var shift=i==r.left ? indent : Math.max(0,(width-w-4)*0.5);
+                var shift=alignLeft ? indent : Math.max(0,(width-w-4)*0.5);
                 f.x=x+shift;
                 f.width=width-shift;
                 // FieldFont has extra space above its visible glyphs. Do
@@ -344,23 +429,20 @@ class CtmRoster extends AbstractWindowView {
     private function entered(e:MouseEvent):Void {
         var row:Sprite=cast e.currentTarget;
         if(row.name=="") return;
-        if(list.indexOf(row)>=0) row.getChildAt(0).alpha=HOVER_ALPHA;
-        else row.transform.colorTransform=new flash.geom.ColorTransform(1,1,1,1,25,20,10);
-        hoverCell(e);
+        if(list.indexOf(row)>=0) row.getChildAt(0).alpha=row.name.indexOf("kit:")==0 ? 0 : HOVER_ALPHA;
+        else menuState(row,true);
     }
     private function left(e:MouseEvent):Void {
         var row:Sprite=cast e.currentTarget;
         if(list.indexOf(row)>=0){
             var bg=row.getChildAt(0);
             bg.alpha=bg.name=="selected" ? SELECTED_ALPHA : 0;
-        } else row.transform.colorTransform=new flash.geom.ColorTransform();
-        if(isTank(row.name)){hoverKey="";send("leave",row.name);}
+        } else if(row!=menuOwner)menuState(row,false);
     }
     private function wheel(e:MouseEvent):Void {
         e.stopPropagation();
         if(menu.numChildren>0){dismiss();return;}
         if(!paged) return;
-        hoverKey="";
         send("click",e.delta>0?"up":"down");
     }
 
@@ -372,28 +454,7 @@ class CtmRoster extends AbstractWindowView {
         return middle;
     }
 
-    private function hoverCell(e:MouseEvent):Void {
-        var row:Sprite=cast e.currentTarget;
-        if(!isTank(row.name) || rows==null)return;
-        var index=list.indexOf(row);
-        if(index<0 || index>=rows.length)return;
-        var data=rows[index];
-        var key=row.name;
-        var x=row.mouseX;
-        for(i in 0...data.widths.length){
-            x-=data.widths[i];
-            if(x<0){
-                if(untyped data.tips[""+i]!=null)key+="|"+i;
-                break;
-            }
-        }
-        if(key!=hoverKey){
-            hoverKey=key;
-            send("enter",key);
-        }
-    }
-
-    private function drawScroll(y:Int,height:Int,visible:Int):Void {
+    private function drawScroll(y:Int,height:Int,totalHeight:Int):Void {
         rail.visible=limit>0;
         if(!rail.visible)return;
         rail.x=rowWidth+8;
@@ -402,7 +463,7 @@ class CtmRoster extends AbstractWindowView {
         rail.graphics.beginFill(0x040403,0.65);
         rail.graphics.drawRect(0,0,11,height);
         rail.graphics.endFill();
-        var size=Math.max(24,Math.round(height*visible/(visible+limit)));
+        var size=Math.max(24,Math.min(height-1,Math.round(height*height/totalHeight)));
         travel=height-size;
         thumb.y=Math.round(travel*offset/limit);
         var g=thumb.graphics;
@@ -466,6 +527,16 @@ class CtmRoster extends AbstractWindowView {
         slot.x=x;
         slot.getChildAt(0).width=w;
         var middle=centerButton(slot,19);
+        var caption:TextField=cast slot.getChildByName("caption");
+        if(caption!=null){
+            caption.width=w-20;
+            caption.x=2+Math.max(0,(w-18-caption.textWidth-4)/2);
+            caption.y=middle-caption.textHeight/2-3.5;
+            if(slot==nation)flag.y=middle-11;
+            slot.mouseEnabled=slot.buttonMode=enabled;
+            slot.alpha=enabled ? 1 : 0.75;
+            return;
+        }
         slot.getChildAt(1).x=w-original;
         slot.getChildAt(1).y=middle-13;
         if(slot==nation) flag.y=middle-16/2-2;
@@ -497,7 +568,7 @@ class CtmRoster extends AbstractWindowView {
             panelHeight+CHROME,data.anchor,data.rowOffset,data.occupied);
         window.x=pos.x;
         window.y=pos.y;
-        if(wide && data.position.length==2){
+        if(directory && data.position.length==2){
             window.x=data.position[0];
             window.y=data.position[1];
             keepOnScreen();
@@ -515,48 +586,44 @@ class CtmRoster extends AbstractWindowView {
 
     public function as_setPanel(data:Dynamic):Void {
         if(window!=null) window.title=data.title;
-        rows=data.rows;
         var previous=menuOwner==null ? null : optionsFor(menuOwner.name);
         choices=data.choices;
-        wide=data.directory==true;
-        rowWidth=wide ? 516 : 408;
+        directory=data.directory==true;
         limit=data.limit;
-        if(offset!=data.offset)hoverKey="";
         offset=data.offset;
         paged=limit>0;
         marker.graphics.clear();
         for(i in 0...buttons.length){
-            buttons[i].visible=!wide;
-            if(!wide)label(buttons[i],data.labels[i]);
+            buttons[i].visible=!directory;
+            if(!directory)label(buttons[i],data.labels[i]);
         }
-        if(!wide){
+        if(!directory){
             var levels:Array<Dynamic>=choices.level;
             var nations:Array<Dynamic>=choices.nation;
             var kinds:Array<Dynamic>=choices.type;
             nation.visible=nations!=null && nations.length>1;
-            buttons[1].visible=false;
-            buttons[3].visible=data.reset;
+            buttons[2].visible=data.reset;
             var count=kinds==null ? 0 : kinds.length;
             var classWidth=count>0 ? 31*count-2 : 0;
-            var width=55+3+90+(nation.visible ? 41+3 : 0)
+            var width=82+3+116+(nation.visible ? 49+3 : 0)
                 +(count>0 ? classWidth+3 : 0)+3+57; // Reserve the reset slot even while hidden.
             var x=Math.round((rowWidth+12-width)/2);
-            filterButton(buttons[0],x,55,97,levels!=null && levels.length>2);
-            x+=58;
+            filterButton(buttons[0],x,82,97,levels!=null && levels.length>2);
+            x+=85;
             if(nation.visible){
                 for(option in nations) if(option.selected) flag.htmlText=option.icon;
-                filterButton(nation,x,41,50,nations.length>2);
+                filterButton(nation,x,49,50,nations.length>2);
                 flag.x=nations.length>2 ? 0 : 6;
-                x+=44;
+                x+=52;
             }
             classButtons(kinds,x);
             if(count>0) x+=classWidth+3;
-            filterButton(buttons[2],x,90,114,choices.ready!=null);
-            buttons[3].x=x+93;
-            buttons[3].getChildAt(0).width=57;
-            centerButton(buttons[3],19);
+            filterButton(buttons[1],x,116,114,choices.ready!=null);
+            buttons[2].x=x+119;
+            buttons[2].getChildAt(0).width=57;
+            centerButton(buttons[2],19);
         }
-        var top=wide ? 6 : 38;
+        var top=directory ? 6 : 38;
         for (i in 0...list.length) {
             var clip=list[i];
             var r:Dynamic=data.rows[i];
@@ -579,7 +646,7 @@ class CtmRoster extends AbstractWindowView {
 
             clip.graphics.drawRect(0,0,rowWidth,height+1);
             clip.graphics.endFill();
-            if(wide && clip.name.indexOf("set:")==0){
+            if(directory && clip.name.indexOf("set:")==0){
                 var g=clip.graphics;
                 g.lineStyle(1.5,0xa6a18b,0.86);
                 if(r.opened){
@@ -602,17 +669,54 @@ class CtmRoster extends AbstractWindowView {
                 clip.graphics.drawRect(rowWidth-50,17,44*r.meter/100,3);
                 clip.graphics.endFill();
             }
-            if(height==38 && r.cells.length>1){
-                clip.graphics.beginFill(0x736144,0.75);
-                clip.graphics.drawRect(176,5,1,28);
-                clip.graphics.drawRect(303,5,1,28);
-                clip.graphics.endFill();
+            if(r.slots.length>0){
+                var g=clip.graphics;
+                g.beginFill(0x0d0d09,0.6);
+                g.drawRect(0,0,rowWidth,height);
+                g.endFill();
+                for(j in 0...r.slots.length){
+                    var slot:Array<Dynamic>=r.slots[j];
+                    var sx:Int=slot[0];
+                    var sw:Int=slot[1];
+                    g.beginFill(0x534d3e,0.48);
+                    g.drawRoundRect(sx+1,2,sw-2,38,4);
+                    g.endFill();
+                    g.beginFill(0x212019,1);
+                    g.drawRoundRect(sx+2,3,sw-4,36,3);
+                    g.endFill();
+                }
+                for(j in 0...r.training.length){
+                    var progress:Int=r.training[j];
+                    var y=42+j*20;
+                    g.beginFill(0xa29470,0.09);
+                    g.drawRect(5,y,rowWidth-10,1);
+                    g.drawRect(44,y+3,1,14);
+                    g.endFill();
+                    if(progress>=0){
+                        g.beginFill(0x403e34);
+                        g.drawRect(400,y+9,64,3);
+                        g.endFill();
+                        g.beginFill(progress==100 ? 0x87b580 : 0xd7ae6a);
+                        g.drawRect(400,y+9,64*progress/100,3);
+                        g.endFill();
+                    }
+                }
+            }
+            if(clip.name.indexOf("v:")==0){
+                var g=clip.graphics;
+                g.lineStyle(1.3,r.marked ? 0xf1c879 : 0xaaa590,0.9);
+                if(r.marked){
+                    g.moveTo(5,10);g.lineTo(9,14);g.lineTo(13,10);
+                }else{
+                    g.moveTo(7,8);g.lineTo(11,12);g.lineTo(7,16);
+                }
+                g.lineStyle();
             }
             var bars:Array<Dynamic>=r.bars;
             for(j in 0...bars.length){
                 var percent:Int=bars[j];
-                var span=r.signal!=0 ? (wide ? 72 : 54) : rowWidth/bars.length;
-                var x=j*span+(r.signal!=0 ? (wide ? 177 : 141) : 7);
+                var span=r.signal!=0 ? 72 : rowWidth/bars.length;
+                var x=j*span+(r.signal!=0 ? 177 : 7);
                 var width=span-(r.signal!=0 ? 6 : 14);
                 clip.graphics.beginFill(percent<0 ? 0x333434 : 0x403e34);
                 clip.graphics.drawRect(x,17,width,2);
@@ -625,15 +729,16 @@ class CtmRoster extends AbstractWindowView {
             }
             layout(clip,r);
         }
-        bodyHeight=data.paired || paged ? 432 : top+6;
-        drawScroll(wide?6:38,bodyHeight-(wide?12:44),rows.length);
-        if(bodyHeight!=panelHeight || !placed)resizePanel(bodyHeight);
+        var oldHeight=bodyHeight;
+        bodyHeight=PanelPlacement.contentHeight(directory,data.paired,paged,top);
+        drawScroll(directory?6:38,bodyHeight-(directory?12:44),data.totalHeight);
+        if(!placed || (menuOwner==null && bodyHeight!=panelHeight))resizePanel(bodyHeight);
         // Keep the actual row under the mouse alive while previews arrive.
         if(menuOwner!=null){
             var options=optionsFor(menuOwner.name);
             if(!menuOwner.visible || !menuOwner.mouseEnabled || options==null) dismiss();
             else {
-                var changed=previous==null || previous.length!=options.length;
+                var changed=oldHeight!=bodyHeight || previous==null || previous.length!=options.length;
                 if(!changed) for(i in 0...options.length){
                     if(previous[i].key!=options[i].key || previous[i].text!=options[i].text ||
                        previous[i].selected!=options[i].selected){changed=true;break;}

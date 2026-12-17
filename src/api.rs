@@ -157,6 +157,8 @@ pub struct Tank {
 }
 #[derive(Serialize, ToSchema)]
 pub struct RosterVehicle {
+    /// Версия комплектации и экипажа машины.
+    pub kit: String,
     #[serde(flatten)]
     pub vehicle: Vehicle,
     /// Число занятых слотов оборудования и снаряжения (0–6). Пропущено при неполных данных.
@@ -165,14 +167,10 @@ pub struct RosterVehicle {
 }
 #[derive(Serialize, ToSchema)]
 pub struct Vehicles {
-    /// Значки первых 15 машин в порядке отображения.
-    pub previews: Map<u64, Icons>,
     pub revision: String,
     pub tanks: Vec<RosterVehicle>,
     pub age: u64,
     pub restricted: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub progress: Option<EventStatus>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -226,6 +224,9 @@ pub struct Players {
 pub struct Directory {
     pub revision: u64,
     pub cursor: String,
+    /// Изменившиеся игроки события с прошлого запроса. Пустой массив означает перепроверку видимых строк.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,11 +275,7 @@ pub struct Score {
     #[serde(default)]
     pub at: u64,
     pub locked: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub coupons: Option<u64>,
-    pub tasks: Vec<progress::Task>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<progress::Level>,
+    pub metrics: Vec<progress::Metric>,
 }
 #[derive(Serialize, ToSchema)]
 pub struct EventStatus {
@@ -401,12 +398,6 @@ pub struct PreviewItem {
 }
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Icons {
-    pub opt_devices: Option<Vec<PreviewItem>>,
-    pub battle_boosters: Option<Vec<PreviewItem>>,
-}
-#[derive(Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct LoadoutPreview {
     pub id: String,
     pub cd: u64,
@@ -415,7 +406,7 @@ pub struct LoadoutPreview {
     pub battle_boosters: Option<Vec<PreviewItem>>,
 }
 
-#[derive(Default, Serialize, Deserialize, ToSchema, PartialEq, Clone)]
+#[derive(Default, Serialize, Deserialize, ToSchema, PartialEq, Clone, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct Setup {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,7 +454,7 @@ pub struct Skill {
     pub level: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize, ToSchema, PartialEq, Clone)]
+#[derive(Serialize, Deserialize, ToSchema, PartialEq, Clone, Hash)]
 pub struct Slot {
     pub name: String,
     #[serde(default)]

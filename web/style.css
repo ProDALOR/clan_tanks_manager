@@ -4,7 +4,7 @@ body{margin:0;background:var(--bg);color:#f5f5f6;font:15px "Segoe UI",Arial,sans
 button,input,select,a{font:inherit;color:inherit;background:none;border:0;text-decoration:none}
 button,select,a{cursor:pointer}button{padding:0}button:hover,a:hover{color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.wrap{width:min(1216px,92%);margin:auto}header{background:#16171a;border-bottom:1px solid #28292e}
+.wrap{width:min(1200px,calc(100% - 40px));margin:0 auto}
 button,i,.section,label,#pages,.identity,.tank,.crew,.status,#source{display:flex;align-items:center}
 
 #help{margin-left:auto;font-size:14px;gap:9px;color:#ddd}#help:hover{color:var(--accent)}
@@ -31,7 +31,7 @@ label:has(select):after{content:'';position:absolute;right:15px;top:calc(50% - 5
 #reset{color:var(--accent);padding:10px 6px;font-size:14px}
 #board{display:grid;grid-template-columns: minmax(255px,26%) minmax(0,1fr);gap:22px;align-items:start}
 aside,#preview,.tile,dialog,#hover{background:#191b20;border:1px solid #30333b;border-radius:13px;overflow:hidden}
-aside{position:sticky;top:10px}.caption{font-size:19px;font-weight:650;letter-spacing:-.3px;gap:10px}aside .caption{padding:16px 18px}
+aside{position:sticky;top:79px}.caption{font-size:19px;font-weight:650;letter-spacing:-.3px;gap:10px}aside .caption{padding:16px 18px}
 #roster{max-height:calc(100vh - 100px);overflow:auto;scrollbar-width:thin}
 .member{padding:4px 8px;width:100%;text-align:left;gap:10px;border-top:1px solid #2a2d32;min-height:77px}
 .member.chosen{box-shadow:3px 0 var(--accent) inset;background:linear-gradient(90deg,#f2532224,#f2532206)}
@@ -168,38 +168,12 @@ button.teamRow{min-height:56px}
 .inRoom #rooms button small{display:none}
 }
 
-.entry{width:min(1120px,92%);margin:auto}
-.clanSearch,.clanResult,.changeClan{display:flex;align-items:center}
-
-.clanResults a:not(.clanResult){color:var(--accent);font-size:14px}
-
-.clanGate{position:relative;isolation:isolate;margin:clamp(36px,10vh,120px) auto 0;border:1px solid var(--border);border-left:4px solid var(--brand);border-radius:8px;overflow:hidden;background:linear-gradient(90deg,#1c1e23 36%,#181b2088 80%),url('/hero.png') center/cover}
-.gateArt{position:absolute;inset:0 0 0 43%;display:grid;place-items:center;z-index:-1;background:radial-gradient(ellipse at 60% 65%,#af7e383d,transparent 65%)}
-.gateArt img{width:100%;max-height:100%;object-fit:contain;filter:drop-shadow(0 16px 10px #000b)}
-.gateCopy{width:52%;padding:clamp(24px,5vw,68px)}
-.gateMode{color:var(--accent);text-transform:uppercase;letter-spacing:2px;font-weight:700;font-size:12px}
-.gateCopy h1{max-width:100%;font-size:clamp(29px,3.4vw,48px);letter-spacing:-1.6px;margin:12px 0}
-.gateCopy p,.gateCopy small,.clanResult span{color:#b4bac5;line-height:1.55}
-.gateCopy p{margin:0 0 22px}.gateCopy small{display:block;margin-top:26px}
-.clanSearch{border:1px solid #565962;border-radius:9px;padding-left:16px;background:#14161b}
-.clanSearch:focus-within{border-color:var(--accent)}
-.clanSearch input{border:0;outline:0;background:transparent;height:38px;font-size:16px}
-.clanResults{display:grid;gap:8px;margin-top:12px;min-height:56px}
-.clanResult{gap:10px;padding:7px;border:1px solid #ffffff1a;border-radius:9px;background:#ffffff0a}
-.clanResult strong{overflow-wrap:anywhere;min-width:0}.clanResult span{margin-left:auto;font-size:13px;white-space:nowrap}
-.clanResult i,.changeClan i{color:var(--accent)}.clanResult:hover,.clanResult:focus-visible{background:#f2532216;border-color:#f2532288}
-.changeClan{gap:7px;font-size:20px;font-weight:700}.changeClan i:last-child{transform:rotate(90deg)}
 .affiliation{display:block;font-weight:500;line-height:1.35;font-size:11px;font-style:normal;color:#ff9b79;margin-top:2px}
-@media(max-width:760px){.clanGate{margin-top:20px;padding-top:150px}.gateArt{inset:0 0 auto;height:170px}.gateArt img{height:170px}.gateCopy{width:100%;padding:20px}.changeClan{font-size:15px;gap:3px}.changeClan svg{width:16px}.gateCopy p{font-size:14px}}
 
 /* Commander workspace */
 :root{--bg:#111317;--border:#292e38;--panel:#191d24;--accent:#ff855b;--brand:#f25322;--dim:#a3acbb}
 body{min-height:100vh;background:var(--bg);color:#f1f3f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;font-variant-numeric:tabular-nums}
-header{background:#15181def;border-bottom-color:#2b3038}
-.wrap,.entry{width:min(1200px,93%)}
 
-.changeClan{border-left:1px solid #ffffff24;padding:1px 0 1px 22px;font-size:16px;gap:10px}
-.changeClan i:first-child{display:none}.changeClan i:last-child svg{width:15px;color:var(--dim)}
 .modeLink{display:flex;align-items:center;color:#ced3db;font-weight:600;gap:8px;font-size:14px}
 .modeLink:hover{color:var(--accent)}
 #help{margin:0;color:#aab2bd}#help svg{width:21px;height:21px}
@@ -274,14 +248,7 @@ aside .caption{border-left:3px solid var(--brand);background:#20242d;padding:7px
 .teamHead{column-gap:18px}
 .inRoom .teamHead{margin:12px 0}
 
-.gateCopy h1{font-size:clamp(30px,2.7vw,38px);font-weight:800;letter-spacing:-.7px}
-.clanGate{margin-top:20px;background:linear-gradient(90deg,#191d24 30%,#171a20ce 57%,#15181d66),url(hero.png) left center/160%;box-shadow:none}
-.gateMode{display:flex;align-items:center;gap:10px}
-.gateMode:before{content:'';background:var(--brand);width:25px;height:2px}
-.gateCopy{width:53%;padding:clamp(14px,1.8vw,25px)}.gateArt{inset:0 0 0 46%}
-.clanSearch:focus-within{box-shadow:0 0 0 3px #ff855b12}
 @media(min-width:761px) and (max-width:1050px){
-  .changeClan{padding-left:15px}
   .spec div{padding:0 6%}.spec strong{font-size:14px}.spec i{display:none}
   .list .tile{grid-template-columns:42px 62px minmax(0,1fr) 0 106px;padding:0 7px}.crewCount{display:none}.list .status{font-size:11px;padding:5px}
   .info h1{font-size:31px}.info{padding:20px}
@@ -291,7 +258,6 @@ aside .caption{border-left:3px solid var(--brand);background:#20242d;padding:7px
 
   .modeLink{font-size:12px;gap:5px}
 
-  .changeClan{padding:0;border:0;font-size:14px}
   #source{font-size:11px}
   #rooms,.inRoom #rooms{padding:5px 0;gap:3px 14px}
   #rooms button,.inRoom #rooms button{padding:7px 10px;font-size:12px;gap:5px}
@@ -303,12 +269,11 @@ aside .caption{border-left:3px solid var(--brand);background:#20242d;padding:7px
   .list .tile :is(.tier,img,small){grid-row:1/3}.list .tile img{height:46px}.list .tile .tier{font-size:11px}
 .list .tile strong{align-self:end}
   .list .tile .status{grid-column:3;grid-row:2;justify-self:start;background:none;border:none;padding:0;font-size:11px}
-  .crewCount{display:none}.gateCopy{width:100%}.gateCopy h1{font-size:30px}
-  .clanGate{margin-top:22px;background-size:cover}.gateArt{inset:0 0 auto}
+  .crewCount{display:none}
 }
 @media(prefers-reduced-motion:no-preference){
- .scene img,.setupPopup,.clanResult{animation:appear .18s ease-out}
- .tile img,.roomCover img,.roomCard,.member,.tile,.clanResult,button{transition:transform .18s ease,border-color .18s,background-color .18s,color .18s}
+ .scene img,.setupPopup{animation:appear .18s ease-out}
+ .tile img,.roomCover img,.roomCard,.member,.tile,button{transition:transform .18s ease,border-color .18s,background-color .18s,color .18s}
  .tile:hover img,.roomCard:hover .roomCover img{transform:scale(1.045)}
  @keyframes appear{from{opacity:.2;transform:translateY(3px)}to{opacity:1}}
  .setupPopup.fixed{animation:none}
@@ -449,37 +414,34 @@ main.wrap{padding-bottom:32px}
 /* Shared portal layout */
 #root{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 #root>main{flex:1;margin:0 auto}
-.portalHeader{background:#14171df2;border-bottom:1px solid var(--border)}
-.portalBar,.portalBrand{display:flex;align-items:center}
+.portalHeader{position:sticky;top:0;z-index:9;background:rgba(20,23,29,.95);border-bottom:1px solid #2a2f3a;backdrop-filter:blur(8px);line-height:1.5;font-variant-numeric:normal}
+.header__container{max-width:1240px;margin:0 auto;padding:0 20px;height:68px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+/* Keep the portal action column so the navigation stays in place. */
+.header__container::after{content:"";flex:0 0 113px}
+.logo{display:flex;align-items:center;gap:12px;color:#f1f3f5;font-weight:800;font-size:20px;letter-spacing:.5px;text-transform:uppercase}
+.logo__badge{background:linear-gradient(135deg,#f25322,#c8370c);color:#fff;padding:4px 10px;border-radius:4px;font-size:16px;font-weight:900;box-shadow:0 2px 10px rgba(242,83,34,.35)}
+.nav{display:flex;align-items:center;gap:8px;flex:1}
+.nav__link{color:#9aa2b1;font-size:15px;font-weight:600;text-decoration:none;padding:8px 14px;border-radius:6px;transition:color .2s,background-color .2s;white-space:nowrap}
+a.nav__link:hover{color:#f1f3f5;background:rgba(186,230,253,.08);text-shadow:0 0 8px rgba(186,230,253,.45)}
+.nav__link[aria-current]{color:#f1f3f5;background:rgba(242,83,34,.14);box-shadow:inset 0 -2px 0 #f25322}
+@media(min-width:821px){.nav{min-width:388.47px}}
+@media(max-width:820px){.header__container{height:auto;padding:12px 16px;flex-wrap:wrap}.nav{order:3;width:100%;overflow-x:auto;padding-top:8px;border-top:1px solid #2a2f3a;scrollbar-width:none}.wrap{width:calc(100% - 32px)}}
+@media(min-width:520px) and (max-width:590px){.header__container::after{display:none}}
+#preview,#garageTitle{scroll-margin-top:78px}
+@media(max-width:519px){#preview,#garageTitle{scroll-margin-top:158px}}
+.portalBar{display:flex;align-items:center;border-bottom:1px solid var(--border)}
 .portalBar{min-height:48px;gap:10px;white-space:nowrap}
-.portalBrand{gap:12px;font-size:20px;font-weight:800;letter-spacing:.1px}
-.portalBrand b{background:linear-gradient(115deg,#fa5622,#c44016);box-shadow:0 2px 12px #f2532238;color:white;border-radius:4px;padding:5px 10px;font-size:16px;line-height:22px;font-weight:900}
-.portalBrand:hover{color:white}
-.portalHome{color:#9aa2b1;font-size:15px;line-height:22px;font-weight:600;border-radius:5px;padding:8px 13px}
-.portalHome:hover{color:white;background:#20242d}
 .portalBar .title{flex:1;min-width:0;gap:10px;padding:0}
-.portalBar .changeClan span{overflow:hidden;text-overflow:ellipsis}
 .portalBar #source{min-width:0;white-space:normal;text-align:right;justify-content:flex-end}
 .portalBar #refresh{flex-shrink:0}
-.portalBar .changeClan{border:0;padding:0;color:#ff9b79;gap:5px}
 .portalBar .modeLink{margin-left:auto;background:#20242d;border:1px solid #303541;border-radius:5px;line-height:18px;padding:8px 12px;font-size:13px}
 .portalBar .modeLink:hover,#refresh:hover{border-color:var(--brand);color:white}
 .roomCover{border-left:3px solid var(--brand)}
-.clanSearch:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px #f253221c}
-.clanSearch input:focus-visible{outline:none}
-@media(max-width:1270px){
-  .portalBar{gap:12px}
-  .portalBrand{font-size:17px}
-  .portalHome{font-size:14px;padding:8px 10px}
-}
 @media(max-width:760px){
   .portalBar{flex-wrap:wrap;gap:6px;padding:6px 0;min-height:44px}
-  .portalBrand{font-size:14px;gap:8px}
-  .portalBrand b{font-size:14px;line-height:19px;padding:5px 8px}
   .portalBar .modeLink{padding:6px 9px;font-size:12px}
   .portalBar .title{order:3;flex:0 0 100%;border-top:1px solid var(--border);padding-top:5px;gap:5px}
   .portalBar #source{white-space:normal;text-align:right}
-  .portalBar .changeClan{max-width:45%;overflow:hidden}
 }
 @media(max-width:490px){
   .portalBar:not(:has(.modeLink)) #help{margin-left:auto}
@@ -508,7 +470,6 @@ main.wrap{padding-bottom:32px}
 .installer [role=status]:not(:empty){margin-top:15px;line-height:1.5;color:var(--green)}
 .installer [role=alert]{color:#ff998b}
 @media(max-width:760px){
-  .portalHome{padding:5px;font-size:12px}
   .portalBar:has(.installButton) #help{margin-left:0}
   .installButton{font-size:12px;padding:6px 9px;min-height:32px}
 }
@@ -600,7 +561,6 @@ main.wrap{padding-bottom:32px}
 
 }
 @media(max-width:760px){
- .wrap{width:96%}
  #rooms button,.inRoom #rooms button{padding:6px;min-height:34px}
  .filters{gap:5px;margin:6px 0}
  .filters select,.filters input{height:34px;font-size:12px}
@@ -683,6 +643,7 @@ main.wrap{padding-bottom:32px}
 .taskBar{min-width:0;font-size:11px;color:#b8c2d0}
 .taskBar>div{display:flex;gap:4px;justify-content:space-between;align-items:center;margin-bottom:3px}
 .taskBar span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.taskIcon{margin-right:4px;color:var(--dim)}
 .taskBar b{white-space:nowrap;color:#f2f4f6;font-weight:600;font-variant-numeric:tabular-nums}
 .taskBar progress,.unknownBar{display:block;width:100%;height:4px;border:0;border-radius:3px;overflow:hidden;appearance:none;background:#373e49;--fill:#ffa068}
 .taskBar progress::-webkit-progress-bar{background:transparent}
@@ -843,7 +804,7 @@ main.wrap{padding-bottom:32px}
 .filters .toggleAll:disabled{opacity:.5;cursor:default}
 
 /* Navigation and compact vehicle inspection */
-.portalHeader .portalBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 0;min-height:44px}
+.portalBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:4px 0;min-height:44px}
 .portalBar #rooms{order:1;border:0;padding:0;gap:3px;margin:0 auto 0 0;min-height:32px;flex-wrap:nowrap}
 .portalBar #rooms button{padding:5px 8px;white-space:nowrap}
 .portalBar .title{order:0;flex:0 1 auto;padding:0;border:0;gap:4px}
@@ -872,15 +833,14 @@ main.wrap{padding-bottom:32px}
 .evTools{padding:6px 8px}
 .evTools .mobileSort{display:none}
 @media(max-width:980px){
- .portalHeader .portalBar{gap:4px}
+ .portalBar{gap:4px}
  .portalBar .modeLink,.portalBar button.installButton{font-size:0;gap:0;padding:5px}
  .portalBar .modeLink i,.portalBar button.installButton i{display:flex}
  .portalBar #rooms button{font-size:12px;padding:5px}
 }
 @media(max-width:760px){
- .portalHeader .portalBar{min-height:38px;gap:3px}
- .portalBar .title .changeClan{max-width:113px;gap:3px}
- .portalHeader .portalBar #rooms{order:4;flex:1 0 100%;min-height:29px;display:flex}
+ .portalBar{min-height:38px;gap:3px}
+ .portalBar #rooms{order:4;flex:1 0 100%;min-height:29px;display:flex}
  .portalBar #rooms button{flex:1;justify-content:center;font-size:13px;padding:4px 3px}
  .portalBar .title #refresh,.portalBar #help{margin:0;width:26px}
  .portalBar .title{gap:2px}

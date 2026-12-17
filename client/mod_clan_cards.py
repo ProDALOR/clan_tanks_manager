@@ -3,11 +3,6 @@ import json
 import re
 import time
 
-if __name__.startswith('gui.mods.'):
-    from gui.mods.ctm_models import event_tasks, task_count
-else:
-    from ctm_models import event_tasks, task_count
-
 CONFIG = 'mods/configs/clan_cards.json'
 _hooks = []
 _active = None
@@ -37,12 +32,14 @@ _last_selection = None
 _last_sent = 0
 _running = False
 _epoch = 0
+_after_battle = False
+_progress_wait = None
 _space = None
 _start_timer = _batch_timer = None
 _events = []
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.53'
+VERSION = '0.6.64'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -254,7 +251,7 @@ def setup_rows(setup):
 _perk_icons = None
 
 
-def perk_icons():
+def perk_icons(size=28):
     # Resolve localized skill names in room snapshots.
     global _perk_icons
     if _perk_icons is None:
@@ -273,33 +270,50 @@ def perk_icons():
                     code = clean(skill.icon or key).split('/')[-1].split('.')[0]
                     if not re.match(r'^[A-Za-z0-9_-]{1,70}\Z', code):
                         continue
-                    for size in ('medium', 'big', '22x22'):
-                        folder = 'icons/tankmen/skills/' + size
+                    for resolution in ('medium', 'big', '22x22'):
+                        folder = 'icons/tankmen/skills/' + resolution
                         if ResMgr.isFile('gui/maps/%s/%s.png' % (folder, code.encode('ascii'))):
-                            icons[clean(skill.userString)] = game_image(folder, code, 28, 28)
+                            icons[clean(skill.userString)] = (folder,code)
                             break
                 except Exception:
                     continue
         except (ImportError, AttributeError, TypeError):
             pass
-        _perk_icons = icons
-    return _perk_icons
+        _perk_icons = {0:icons}
+    if size not in _perk_icons:
+        _perk_icons[size] = {name:game_image(folder,code,size,size)
+                            for name,(folder,code) in _perk_icons[0].iteritems()}
+    return _perk_icons[size]
 
 
-def crew_rows(rows):
+def crew_members(rows):
+    # Both the native tooltip and the roster consume the same card body.
     for line in rows[:8]:
+        if re.match(ur'^Место \d+ свободно$', line):
+            yield line, None, []
+            continue
         match = re.match(ur'^(.{1,40}) (\d{1,3})% — (.+)$', line)
         if not match:
             continue
         role, level, skills = match.groups()
+        perks = []
+        for skill in skills.split(u', ')[:12]:
+            name, sep, progress = skill.rpartition(u' ')
+            if sep and re.match(ur'^\d{1,3}%$', progress):
+                perks.append((name,progress))
+        yield role, level, perks
+
+
+def crew_rows(rows):
+    for role, level, perks in crew_members(rows):
+        if level is None:
+            yield font(role, WAITING, 13)
+            continue
         code = ROLES.get(role.lower())
         label = tile(code, 116, 28) if code else font(role, BRIGHT, 14)
         parts = []
         width = 116
-        for skill in skills.split(u', ')[:12]:
-            name, sep, progress = skill.rpartition(u' ')
-            if not sep or not re.match(ur'^\d{1,3}%$', progress):
-                continue
+        for name, progress in perks:
             icon = perk_icons().get(name)
             item = icon or font(name, MUTED, 13)
             if progress != '100%':
@@ -510,6 +524,10 @@ def upload_body(data, encoded=None):
         meta = dict(data)
         tanks = meta.pop('tanks')
         raw = compact_json(meta)[:-1] + ',"tanks":[' + ','.join(encoded[t['cd']] for t in tanks) + ']}'
+    return pack_upload(raw)
+
+
+def pack_upload(raw):
     if _compress_upload and len(raw) >= 2048:
         try:
             import zlib
@@ -1023,10 +1041,12 @@ class Room(object):
                         names[pid] = name, event_cd, ready
             previous_names = self.names
             self.room, self.names, self.roles = room, names, roles
-            for pid in set(self.cards) | set(self.waiting) | set(self.lookups):
+            for key in list(self.lookups):
+                if key[0] not in names:
+                    del self.lookups[key]
+            for pid in set(self.cards) | set(self.waiting):
                 if pid not in names:
                     self.cards.pop(pid, None)
-                    self.lookups.pop(pid, None)
                     self.waiting.pop(pid, None)
                 elif pid in self.cards and names[pid][1] and names[pid][1] != self.cards[pid][1].get('cd'):
                     del self.cards[pid]
@@ -1141,11 +1161,11 @@ class Room(object):
                 self.warned = True
             self.retry_after = time.time() + 3
 
-    def lookup_card(self, pid, preview=None):
-        if not _base or not self.room or pid not in self.names or (self is not _active and self is not _directory) or not allowed():
+    def lookup_card(self, pid):
+        if not _base or not self.room or pid not in self.names or self is not _active or not allowed():
             return
         import BigWorld
-        room, cd = self.room, preview or self.names[pid][1] or 0
+        room, cd = self.room, self.names[pid][1] or 0
         if not cd and (self.kind not in ('squad', 'comp7') or pid in self.vehicle_events):
             return
         now = time.time()
@@ -1155,19 +1175,21 @@ class Room(object):
         cached = self.snapshots.get((pid, cd))
         if cached and now-cached[0] < 25:
             return
-        last = self.lookups.get(pid)
-        if last and last[0] == cd and now-last[1] < 4:
+        key = (pid,cd)
+        last = self.lookups.get(key)
+        if last and now-last[1] < 4:
             return
         if sum(1 for _, start in self.lookups.values() if now-start < .25) >= 4:
             return
-        token = self.lookups[pid] = (cd, now)
-        if not preview:
-            self.waiting[pid] = token
+        if len(self.lookups)>=64:
+            self.lookups = {k:v for k,v in self.lookups.iteritems() if now-v[1]<4}
+        token = self.lookups[key] = (cd, now)
+        self.waiting[pid] = token
 
         def current():
-            return ((self is _active or self is _directory) and self.room == room and allowed() and
-                    self.lookups.get(pid) is token and pid in self.names and
-                    (preview or (self.names[pid][1] or 0) == cd) and (cd or pid not in self.vehicle_events))
+            return (self is _active and self.room == room and allowed() and
+                    self.lookups.get(key) is token and pid in self.names and
+                    (self.names[pid][1] or 0) == cd and (cd or pid not in self.vehicle_events))
 
         def received(response):
             if not current():
@@ -1176,7 +1198,7 @@ class Room(object):
                 code = response.responseCode
                 card = json.loads(response.body) if code == 200 and len(response.body) <= 131072 else None
                 if valid_card(card) and card.get('cd') and (not cd or card['cd'] == cd) and usable_card(card):
-                    if (card.get('snapshot') or preview) and cd:
+                    if card.get('snapshot') and cd:
                         if len(self.snapshots) >= 32:
                             del self.snapshots[min(self.snapshots, key=lambda k:self.snapshots[k][0])]
                         self.snapshots[pid, cd] = (now, card)
@@ -1185,7 +1207,7 @@ class Room(object):
                         previous, old = self.cards.get(pid, (0, {}))
                         if stamp >= previous or not usable_card(old):
                             self.cards[pid] = (stamp, card)
-                elif not preview:
+                else:
                     self.waiting[pid] = (cd, 0)
                 self.refresh_tooltips()
             except Exception:
@@ -1195,7 +1217,7 @@ class Room(object):
             data = dict(room=room, player=pid)
             if cd:
                 data['cd'] = cd
-            url = _base + ('/v1/tank' if cd else '/v1/player')
+            url = _base + '/v1/tank'
             headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
             BigWorld.fetchURL(str(url), received, headers, 2.0, 'POST', json.dumps(data))
         except Exception:
@@ -1231,10 +1253,8 @@ class Room(object):
         return (name, cd, ready, message, None, False, False)
 
     def refresh_tooltips(self):
-        if self is not _active and self is not _directory:
+        if self is not _active:
             return
-        if self is _directory and self.panel:
-            self.panel.refresh()
         if self.hover:
             manager, pid, mode, old = self.hover
             if pid not in self.names:
@@ -1365,14 +1385,15 @@ def tooltip_hidden(original):
     return hide
 
 
-def panel_tooltip(field):
-    return bool(_directory and _directory.panel and any(getattr(p,field) for p in _directory.panel.children.itervalues()))
+def over_garage():
+    return bool(_directory and _directory.panel and
+                any(p.pointer_inside for p in _directory.panel.children.itervalues()))
 
 
 def tooltip(original):
     def show(manager, tooltipID, *args, **kwargs):
         room = _active
-        if room and tooltipID and not panel_tooltip('drawing'):
+        if room and tooltipID and not over_garage():
             try:
                 text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
                 room.hover = None
@@ -1546,7 +1567,7 @@ class HorizontalHover(object):
             if not window or window.isHidden() or not view.viewModel.getIsHorizontal():
                 self.stop()
                 return
-            if panel_tooltip('hover'):
+            if over_garage():
                 self.clear()
             elif room and room.kind in ('squad', 'comp7'):
                 self.update(view, room, window)
@@ -1734,11 +1755,14 @@ def squad_tooltip(original):
     return create
 
 
-class ClanRoom(Room):
+class ClanRoom(object):
     """Read-only contacts. Never joins or publishes a synthetic team."""
     def __init__(self):
         import sys
-        Room.__init__(self,None,'clan')
+        self.player = account_id()
+        self.timer = None
+        self.names, self.roles = {},{}
+        self.warned = False
         self.room = 'hangar'
         self.clan = u''
         self.presence = {}
@@ -1747,6 +1771,7 @@ class ClanRoom(Room):
         self.signals = set()
         self.busy = set()
         self.next_presence = self.next_members = self.updated = 0
+        self.arrivals = {}
         self.pending = False
         self.listeners = []
         self.local_state = None
@@ -1813,6 +1838,12 @@ class ClanRoom(Room):
             self.panel.last = None
         if names!=self.names:
             import hashlib
+            # The game can announce a login before the peer reaches the hangar.
+            if self.names:
+                for pid, row in names.iteritems():
+                    if row[2] and pid not in self.signals and (pid not in self.names or not self.names[pid][2]):
+                        self.arrivals[pid] = time.time() + 12
+                        self.next_presence = 0
             self.public = {hashlib.sha256(pid).hexdigest()[:16]:pid for pid in names}
             self.names = names
             self.group_members()
@@ -1848,6 +1879,8 @@ class ClanRoom(Room):
         signals = {self.public[k] for k in self.presence.get('players',{}) if k in self.public}
         signals.add(self.player)
         if signals!=self.signals:
+            if signals - self.signals:
+                self.panel.next_check = 0
             self.signals = signals
             self.panel.last = None
         if published!=self.published:
@@ -1900,6 +1933,7 @@ class ClanRoom(Room):
                 data = json.loads(response.body)
                 if not isinstance(data,dict):
                     return
+                changed_scores = data.pop('progress',None)
                 merged = dict(self.presence,**data)
                 if not isinstance(merged.get('rooms'),list) or not isinstance(merged.get('players'),dict):
                     return
@@ -1910,6 +1944,12 @@ class ClanRoom(Room):
                     self.presence = merged
                     self.group_members()
                     self.panel.refresh()
+                if isinstance(changed_scores,list):
+                    if changed_scores:
+                        self.panel.changed_scores.update(self.public[k] for k in changed_scores if k in self.public)
+                    else:
+                        self.panel.next_check = 0
+                    self.panel.poll()
             except Exception:
                 pass
         try:
@@ -1945,7 +1985,9 @@ class ClanRoom(Room):
                 self.group_members()
                 self.panel.refresh()
             if self.clan and not self.pending and now>=self.next_presence:
-                self.next_presence = now+6
+                self.arrivals = {pid:end for pid,end in self.arrivals.iteritems()
+                                 if end>now and pid not in self.signals and pid in self.names and self.names[pid][2]}
+                self.next_presence = now + (2 if self.arrivals else 6)
                 self.request_presence()
             self.panel.poll()
         except Exception:
@@ -1972,24 +2014,9 @@ def key_down(event):
     if not allowed():
         return
     import Keys
-    import BigWorld
-    if getattr(BigWorld.player(), 'arena', None) is not None:
-        return
-    if event.key == getattr(Keys, 'KEY_F6', None):
+    if event.key == Keys.KEY_F6:
         toggle_clan()
-    if event.key == Keys.KEY_F7 and _base:
-        try:
-            from gui.shared.event_dispatcher import showBrowserOverlayView
-            from gui.clans.clan_cache import g_clanCache
-            from urllib import quote
-            clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
-            query = 'clan=' + quote(clan.encode('utf8'))
-            if _active and _active.room and _publishing:
-                query += '&room=' + quote(_active.room['kind'] + ':' + _active.room['id'])
-            showBrowserOverlayView(_base + '/?' + query)
-        except Exception:
-            pass
-    if event.key == Keys.KEY_F9:
+    elif event.key == Keys.KEY_F9:
         try:
             export_hangar()
         except Exception:
@@ -2002,7 +2029,8 @@ def listen(event, handler):
 
 
 def battle_start(*args, **kwargs):
-    global _room_signal, _visit
+    global _room_signal, _visit, _after_battle
+    _after_battle = True
     signal, _room_signal = _room_signal, None
     try:
         if signal and time.time() - signal[2] < 25:
@@ -2016,7 +2044,8 @@ def battle_start(*args, **kwargs):
 
 
 def disconnected(*args, **kwargs):
-    global _room_signal, _visit
+    global _room_signal, _visit, _after_battle
+    _after_battle = False
     _room_signal, _visit = None, 0
     pause()
 
@@ -2074,7 +2103,7 @@ def model_ready(*args, **kwargs):
 
 def activate(epoch):
     import BigWorld
-    global _running, _start_timer, _selection_timer
+    global _running, _start_timer, _selection_timer, _after_battle, _progress_wait
     if epoch != _epoch:
         return
     _start_timer = None
@@ -2089,8 +2118,17 @@ def activate(epoch):
     if not _config:
         return
     if _publishing:
+        # A concurrent garage upload must not read the previous battle's counters.
+        def read_event():
+            global _progress_wait
+            if epoch == _epoch:
+                _progress_wait = None
+                sync_progress()
+        if _after_battle:
+            _progress_wait = epoch
         schedule_export(remaining_delay())
-        BigWorld.callback(4.0,lambda:sync_progress() if epoch==_epoch else None)
+        BigWorld.callback(5.0 if _after_battle else 4.0, read_event)
+    _after_battle = False
     if _publishing or _config.get('enabled') is True:
         _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
     if _config.get('enabled') is True:
@@ -2103,6 +2141,8 @@ def activate(epoch):
             existing_squad()
         except Exception:
             pass
+    if _publishing and not _active:
+        safe_changed()
 
 
 def server_base(url):
@@ -2118,6 +2158,33 @@ _progress_sent = None
 _progress_request = None
 
 
+# Only send counters and enum codes from quest lists. Never forward the account response.
+def quest_fields(data, depth=0):
+    if depth>7:
+        return None
+    if isinstance(data, list):
+        return [quest_fields(item,depth+1) for item in data[:32] if isinstance(item,dict)]
+    if not isinstance(data, dict):
+        return None
+    result = {}
+    for key,value in data.iteritems():
+        if not isinstance(key,basestring) or not re.match(r'^[a-zA-Z0-9_]{1,64}\Z',key):
+            continue
+        if not depth and not re.search('quest|task|mission|objective|group',key,re.I):
+            continue
+        if re.search('account|player|token|secret|auth|cookie|session|password|email|profile|reward|description|condition_text|nickname|(^|_)id$',key,re.I):
+            continue
+        if isinstance(value,(list,dict)):
+            item=quest_fields(value,depth+1)
+            if item:
+                result[key]=item
+        elif depth and type(value) in (int,long,float,bool) and 0<=value<=10**9:
+            result[key]=value
+        elif depth and isinstance(value,basestring) and re.search('type|kind|code|status|state',key,re.I) and re.match(r'^[A-Z][A-Z0-9_]{0,95}\Z',value):
+            result[key]=value
+    return result
+
+
 def request_progress(event, source):
     import BigWorld
     global _progress_request
@@ -2131,8 +2198,7 @@ def request_progress(event, source):
         if token is not _progress_request or epoch != _epoch or not allowed() or not _publishing or account_id() != player:
             return
         pending.clear()
-        if event['tasks'] or not _progress_sent:
-            publish_progress(event)
+        publish_progress(event)
 
     def receive(key, data, status, *unused):
         if token is not _progress_request or key not in pending or epoch != _epoch:
@@ -2141,15 +2207,15 @@ def request_progress(event, source):
         try:
             if status == 200 and isinstance(data, dict):
                 if key == 'quests':
-                    parsed = event_tasks(data)
-                    if parsed:
-                        event['tasks'], state = parsed
-                        if state in ('ACTIVE', 'PLANNED'):
-                            event['locked'] = state == 'PLANNED'
+                    fields = quest_fields(data)
+                    if fields:
+                        event[key] = fields
                 else:
-                    coupons = data.get('coupons')
-                    if type(coupons) in (int, long) and 0 <= coupons <= 10**9:
-                        event['coupons'] = coupons
+                    balances = {k:v for k,v in data.iteritems() if isinstance(k,basestring)
+                                and re.match(r'^(?:coupons?|coupon_balance|coupon_count|clan_coupons|event_(?:points|tickets|medals|tokens|wins|battles))$',k,re.I)
+                                and type(v) in (int,long) and 0<=v<=10**9}
+                    if balances:
+                        event[key] = balances
         except Exception:
             pass
         if not pending:
@@ -2186,11 +2252,11 @@ def clan_event(quests, settings, helpers, now):
         value = helpers.getClanSeasonProgressLevel()
         if isinstance(value,(int,long)) and 0<=value<=len(rewards):
             level = dict(value=value,goal=len(rewards))
-    return dict(season=season, title=title, dates=dates, locked=bool(start and now<start), level=level, tasks=[])
+    return dict(season=season, title=title, dates=dates, locked=bool(start and now<start), level=level, stage=clean(helpers.CLAN_SEASON_PROGRESS_PREFIX)+u':' + clean(number or start))
 
 
 def sync_progress(attempt=0):
-    if not _publishing or not allowed() or not _base:
+    if _progress_wait == _epoch or not _publishing or not allowed() or not _base:
         return
     try:
         import BigWorld
@@ -2227,36 +2293,39 @@ def publish_progress(data):
     import BigWorld
     from gui.clans.clan_cache import g_clanCache
     global _progress_sent
-    if not isinstance(data, dict) or set(data).difference(('coupons',)) != set(('season','title','dates','locked','level','tasks')):
-        return
-    if not isinstance(data['tasks'], list) or len(data['tasks'])>32 or (not data['tasks'] and not data['level'] and not data['dates'] and 'coupons' not in data):
-        return
-    for task in data['tasks']:
-        if not isinstance(task, dict) or set(task) != set(('label','repeat','done','value','goal')):
-            return
-    if data['level'] is not None and (not isinstance(data['level'], dict) or set(data['level']) != set(('value','goal'))):
+    if not (data.get('quests') or data.get('stats') or data.get('level') or data.get('dates')):
         return
     clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
     if not clan:
         return
-    body = compact_json(dict(player=account_id(), clan=clan, name=clean(BigWorld.player().name), event=data))
-    if len(body) > 32768 or (_progress_sent and _progress_sent[0] == body and time.time()-_progress_sent[1]<300):
+    try:
+        body = json.dumps(dict(player=account_id(), clan=clan, name=clean(BigWorld.player().name), event=data),
+                          ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf8')
+    except (TypeError, ValueError, UnicodeError):
+        return
+    if len(body) > 32768 or (_progress_sent and _progress_sent[0] == body):
         return
     epoch = _epoch
     attempts = [0]
+    payload, compressed = pack_upload(body)
     def send():
         if epoch==_epoch and _publishing and allowed() and not (_progress_sent and _progress_sent[1]>=started):
             attempts[0]+=1
-            BigWorld.fetchURL(str(_base+'/v1/progress'),received,headers,8.0,'POST',body)
+            BigWorld.fetchURL(str(_base+'/v1/progress'),received,headers,8.0,'POST',body if headers[-1][1]=='application/json' else payload)
     started = time.time()
     def received(response):
         global _progress_sent
         code = getattr(response, 'responseCode', None)
         if epoch == _epoch and code == 200:
             _progress_sent = (body,time.time())
+        elif epoch==_epoch and code==415 and headers[-1][1]!='application/json':
+            headers[-1] = ('Content-Type', 'application/json')
+            send()
         elif epoch==_epoch and attempts[0]<3 and (not code or code<0 or code>=500 or code in (408,429)):
             BigWorld.callback(2.0*attempts[0],send)
     headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
+    if compressed:
+        headers[-1] = ('Content-Type', 'application/x-ctm-zlib-base64')
     send()
 
 

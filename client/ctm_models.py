@@ -1,46 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Pure event parsing and garage filtering. No game state or HTTP."""
+"""Pure garage filtering. No game state or HTTP."""
 import re
-
-def task_count(pair):
-    if not isinstance(pair, (tuple, list)) or len(pair) < 2:
-        return None
-    value, goal = pair[:2]
-    for n in (value, goal):
-        if type(n) not in (int, long, float) or not 0 <= n <= 10**9 or int(n) != n:
-            return None
-    if goal:
-        return int(value), int(goal)
-
-
-def event_tasks(data):
-    sets = [q for q in data.get('quest_set') or [] if isinstance(q, dict)]
-    if not sets:
-        return None
-    current = next((q for q in sets if q.get('status') == 'ACTIVE'), sets[0])
-    tasks = []
-    for item in (current.get('tasks') or [])[:32]:
-        if not isinstance(item, dict):
-            continue
-        kind = item.get('condition_type') or ''
-        label = {'GAIN_EXP_PROGRESSIVE': u'Чистый опыт', 'GAIN_KILLS_PROGRESSIVE': u'Уничтожено',
-                 'GAIN_WINS_PROGRESSIVE': u'Победы', 'GAIN_DAMAGE_PROGRESSIVE': u'Урон'}.get(kind)
-        if not label:
-            label = u'Задача %d' % (len(tasks) + 1)
-        progress = item.get('progress') or {}
-        done = progress.get('status') in ('COMPLETED', 'FINISHED')
-        target = item.get('target_value')
-        value = progress.get('current_value')
-        # Planned tasks have no personal progress yet. The page starts them at zero.
-        if value is None and current.get('status') == 'PLANNED' and not done:
-            value = 0
-        pair = task_count((value, target))
-        value, goal = pair or (None, None)
-        freq = item.get('frequency')
-        repeat = type(freq) in (int, long, float) and freq > 0
-        tasks.append(dict(label=label, repeat=repeat, value=value, goal=goal, done=done))
-    return tasks, current.get('status')
-
 
 TYPES = [('heavyTank', u'ТТ'), ('mediumTank', u'СТ'), ('lightTank', u'ЛТ'), ('AT-SPG', u'ПТ'), ('SPG', u'САУ')]
 NATIONS = {

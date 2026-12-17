@@ -1,5 +1,5 @@
 import {get,useDirectory} from './directory'
-import Progress,{TeamEvents} from './progress'
+import Progress,{TeamEvents,TaskIcon} from './progress'
 import {InstallButton} from './installer'
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -12,8 +12,7 @@ const roomKey=r=>r.kind+':'+r.id
 const roomTitle=r=>modes[r.kind]+' · '+r.id
 const queryParams=()=>new URLSearchParams(location.search)
 function currentView(){
-  const room=queryParams().get('room')
-  return !room||room.startsWith('clan:')?'players':room
+  return queryParams().get('room')||'players'
 }
 const age=at=>{
   if(!at)return 'Нет связи'
@@ -25,18 +24,35 @@ const blank={query:'',tier:'',type:'',nation:'',state:''}
 function Icon({name}){
   return <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]}/></svg></i>
 }
-const portal=new URL('./',location.href).pathname!=='/'
+const root=document.getElementById('root')
+const settings=root.dataset
+function portalLink(value){
+  try{
+    const url=new URL(value||'../',location.href)
+    if(['https:','http:'].includes(url.protocol)){
+      if(!url.pathname.endsWith('/'))url.pathname+='/'
+      return url.href
+    }
+  }catch{}
+  return new URL('../',location.href).href
+}
+const portal=portalLink(settings.portal)
 function PortalHeader({children,help}){
-  return <header className="portalHeader"><div className="wrap portalBar">
-    <a className="portalBrand" href={location.pathname} aria-label="Clan Tanks Manager · Выбор клана">
-      <b>CTM</b>
-    </a>
-    {portal&&<a className="portalHome" href="/">На портал</a>}
+  return <>
+    <header className="portalHeader"><div className="header__container">
+      <div className="logo"><span className="logo__badge">445M</span><span>VSPISHKA TEAM clans</span></div>
+      <nav className="nav" aria-label="Портал">
+        <a className="nav__link" href={portal}>Главная</a>
+        <span className="nav__link" aria-current="page">CTM</span>
+      </nav>
+    </div></header>
+    <div className="wrap portalBar">
     {children}
     {!demo&&<InstallButton/>}
     {CTM_DEMO&&<a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>}
     {help&&<button id="help" title="Справка" aria-label="Справка" onClick={help}><Icon name="help"/></button>}
-  </div></header>
+    </div>
+  </>
 }
 function ModeIcon({kind}){
   return <Icon name={({squad:'users',train:'tank',special:'flag',fort:'shield',comp7:'rank'})[kind]||'rooms'}/>
@@ -301,8 +317,8 @@ function EventMark({score}){
 function TaskBars({score}){
   if(!score?.bars?.length)return null
   return <div className={'taskSummary'+(score.locked||score.stale?' paused':'')}>
-    <div className="taskBars">{score.bars.map(({title,name,pct,counter},i)=><div key={i} className={'taskBar'+(pct===100?' complete':'')} title={title+' · '+counter}>
-      <div><span>{name}</span><b>{pct===100?'✓':counter}</b></div>
+    <div className="taskBars">{score.bars.map(({title,name,pct,counter,icon},i)=><div key={i} className={'taskBar'+(pct===100?' complete':'')} title={title+' · '+counter}>
+      <div><span><TaskIcon icon={icon}/>{name}</span><b>{pct===100?'✓':counter}</b></div>
       {pct===100?null:pct==null?<i className="unknownBar"/>:<progress max="100" value={pct} aria-label={title} aria-valuetext={counter}/>}
     </div>)}</div>
   </div>
@@ -522,10 +538,10 @@ function Modal({clan,data,close}){
   return <dialog id="panel" ref={ref} onCancel={close} onClick={e=>{if(e.target===ref.current)close()}}><div className="inner"><button id="close" aria-label="Закрыть" onClick={close}><Icon name="close"/></button>
     {p?<><div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name}{p.clan&&p.clan!==clan&&' ['+p.clan+']'}</p></div><div id="body"><Details p={p} t={t}/></div></>:<>
     <h2>Как пользоваться CTM</h2>
-    <p>Выберите клан и игрока. В команде стрелка открывает подходящие машины, нажатие на выбранную машину закрепляет карточку.</p>
+    <p>Выберите игрока. В команде стрелка открывает подходящие машины, нажатие на выбранную машину закрепляет карточку.</p>
     <p>Готовность подтверждает игрок. Фильтр исправности относится к технике. Выше идут готовые машины с большим числом занятых слотов.</p>
     <p>БОН — боновое оборудование, ТР и ТР+ — трофейное, Т1–Т3 — экспериментальное.</p>
-    <p>В игре F6 открывает состав, нажатие на ник — отдельное окно игрока. F7 открывает сайт, F9 обновляет ангар и задачи.</p>
+    <p>В игре F6 открывает состав, нажатие на ник — отдельное окно игрока. F9 обновляет ангар и задачи.</p>
     <small>Clan Tanks Manager · Неофициальный проект для игроков «Мира танков»</small></>}
   </div></dialog>
 }
@@ -587,60 +603,6 @@ function RoomList({rooms,enter}){
       <span className="roomNames">{r.people.slice(0,4).map(p=>p.name).join(' · ')}{r.people.length>4&&' +'+(r.people.length-4)}</span>
     </button>)}
   </section></>
-}
-function ClanPicker(){
-  const [text,edit]=useState('')
-  const [clans,setClans]=useState(null)
-  const [failed,fail]=useState(false)
-  const room=queryParams().get('room')
-  useEffect(()=>{
-    if(demo){
-      const counts=new Map()
-      for(const p of sample())counts.set(p.clan,(counts.get(p.clan)||0)+1)
-      setClans([...counts].map(([tag,count])=>({tag,count})))
-      return
-    }
-    const controller=new AbortController()
-    let timer
-    async function load(){
-      try{
-        const list=await get('./api/clans',controller.signal)
-        if(!controller.signal.aborted){setClans(list);fail(false)}
-      }catch{if(!controller.signal.aborted)fail(true)}
-      if(!controller.signal.aborted)timer=setTimeout(load,10000)
-    }
-    load()
-    return ()=>{controller.abort();clearTimeout(timer)}
-  },[])
-  const term=text.trim().replace(/^\[|\]$/g,'').trim().toUpperCase()
-  const all=clans||[]
-  const tags=all.filter(c=>c.tag)
-  const results=term?tags.filter(c=>c.tag.toUpperCase().includes(term)).sort((a,b)=>a.tag.toUpperCase().indexOf(term)-b.tag.toUpperCase().indexOf(term)).slice(0,6):demo?tags.slice(0,1):tags.length===1?tags:[]
-  function link(tag){
-    const q=new URLSearchParams({clan:tag})
-    if(room)q.set('room',room)
-    return location.pathname+'?'+q
-  }
-  return <><PortalHeader/><main className="entry">
-    <section className="clanGate">
-      <div className="gateArt"><Picture big v={{art:'R45_IS-7'}}/></div>
-      <div className="gateCopy">
-        {demo&&<div className="gateMode">Предпросмотр</div>}
-        <h1>Выберите клан</h1>
-        <p>Введите тег, чтобы увидеть игроков и команды клана.</p>
-        <form onSubmit={e=>{e.preventDefault();if(results[0])location.assign(link(results[0].tag))}}>
-          <label className="clanSearch"><Icon name="search"/><input type="search" autoFocus autoComplete="off" maxLength={34} id="clan" aria-label="Тег клана" placeholder="Тег клана" value={text} onChange={e=>edit(e.target.value)}/></label>
-        </form>
-        <div className="clanResults" aria-live="polite">
-          {results.map(c=><a className="clanResult" key={c.tag} href={link(c.tag)}><Icon name="shield"/><strong>[{c.tag}]</strong><span>Игроки · {c.count}</span><Icon name="right"/></a>)}
-          {failed?<p>Нет связи с сервером. Повторяем запрос…</p>:!clans?<p>Загрузка…</p>:!all.length?<p>Ожидаем первую публикацию ангара.</p>:term&&!results.length?<p>Клан не найден. Проверьте тег или дождитесь публикации ангара.</p>:null}
-          {clans&&!results.length&&/^[A-Z0-9_-]+$/.test(term)&&<a className="clanResult" href={link(term)}><Icon name="shield"/><strong>[{term}]</strong><span>Ждать данные</span><Icon name="right"/></a>}
-          {!term&&all.some(c=>!c.tag)&&<a href={link('')}>Игроки без клана</a>}
-        </div>
-        <small>В смешанных взводах виден весь состав.</small>
-      </div>
-    </section>
-  </main></>
 }
 function App({clan}){
   const [view,setView]=useState(currentView)
@@ -716,7 +678,7 @@ function App({clan}){
   const pointing=visible.find(x=>x.p.id===hover?.id)
   return <>
   <PortalHeader help={()=>setModal({})}>
-    <div className="title"><a className="changeClan" href={location.pathname} title="Сменить клан"><Icon name="shield"/><span>{clan?'['+clan+']':'Без клана'}</span><Icon name="right"/></a>
+    <div className="title">
     <span id="source" role="status" title={connection} aria-label={connection}><b className={'light '+(offline?'repair':'ready')}/></span>
     <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={()=>{refresh();refreshProgress(n=>n+1)}}><Icon name="reset"/></button></div>
     <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Игроки <small>{clanRows.length}</small></button>
@@ -759,5 +721,5 @@ function App({clan}){
   {modal&&<Modal clan={clan} data={modal} close={()=>setModal(null)}/>}
   </>
 }
-const chosenClan=queryParams().get('clan')
-createRoot(document.getElementById('root')).render(<>{chosenClan===null||chosenClan==='*'?<ClanPicker/>:<App clan={chosenClan}/>}</>)
+const clan=demo?'STORM':queryParams().get('clan')??(settings.clan||'445M3')
+createRoot(root).render(<App clan={clan}/>)

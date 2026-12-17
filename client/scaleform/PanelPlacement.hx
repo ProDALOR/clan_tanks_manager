@@ -1,5 +1,22 @@
 // Coordinates are in the lobby's logical pixels, before interface scaling.
 class PanelPlacement {
+    public static inline function contentHeight(directory:Bool,paired:Bool,paged:Bool,bottom:Int):Int {
+        // A whole kit can move to the next page. Keep the viewport and
+        // scrollbar anchored even when the remaining space cannot fit it.
+        return paged || (directory && paired) ? 432 : bottom+6;
+    }
+
+    public static inline function launcherLeft(first:Float,referral:Float,w:Float,
+                                               chatLeft:Float,chatRight:Float):Int {
+        var pitch=referral-first;
+        if(pitch<w-3 || pitch>w+14) pitch=w+4;
+        var gap=Math.max(5,pitch-w);
+        var left=Math.max(first+3*pitch,referral+w+gap);
+        if(chatLeft>=referral+w-2 && chatLeft<left+w+gap)
+            left=Math.max(left,chatRight+gap);
+        return Math.ceil(left+gap);
+    }
+
     public static function choose(sw:Int,sh:Int,w:Int,h:Int,anchor:Array<Dynamic>,
                                   rowOffset:Int,others:Array<Dynamic>):{x:Int,y:Int} {
         var maxX=Std.int(Math.max(0,sw-w));

@@ -25,7 +25,7 @@ use std::{
 };
 use tokio::sync::watch;
 use tower_http::compression::{CompressionLayer, CompressionLevel};
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 
 fn now() -> u64 {
     SystemTime::now()
@@ -54,6 +54,8 @@ struct Hangar {
     tanks: Vec<api::Tank>,
     #[serde(skip)]
     content_revision: u64,
+    #[serde(skip)]
+    progress_changed: u64,
     timing: api::Timing,
 }
 #[derive(
@@ -246,6 +248,8 @@ impl FinishedRoom {
 
 #[derive(Default)]
 struct Store {
+    rules: progress::Rules,
+    rules_revision: String,
     finished: Map<RoomKey, FinishedRoom>,
     disk: Option<rusqlite::Connection>,
     hangars: Map<String, Hangar>,
@@ -272,39 +276,56 @@ fn expire_disk(conn: &rusqlite::Connection, cutoff: u64) -> rusqlite::Result<()>
 }
 impl Store {
     fn init_schema(conn: &mut rusqlite::Connection) -> rusqlite::Result<()> {
-        const SCHEMA: i64 = 1;
+        const SCHEMA: i64 = 2;
         conn.execute_batch("PRAGMA secure_delete=ON")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let tables: i64 = tx.query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        const CTM: i64 = 0x43544D; // SQLite application_id
+        let owner: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        let populated: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
             [],
             |row| row.get(0),
         )?;
-        let columns = |table: &str| -> rusqlite::Result<Vec<String>> {
-            tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
-                .query_map([table], |row| row.get(0))?
-                .collect()
-        };
-        let hangars = columns("hangars")?;
-        if version > SCHEMA || (tables > 0 && hangars != ["player", "at", "data"]) {
+        if owner != 0 && owner != CTM {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        let log = columns("sync_log")?;
-        let events = columns("event_progress")?;
-        let outdated = log != ["player", "revision", "at", "vehicles", "skipped", "timing"]
-            || (!events.is_empty()
-                && events
-                    != [
-                        "clan", "event", "player", "title", "season", "dates", "at", "data",
-                    ]);
-        if !hangars.is_empty() && outdated {
-            eprintln!("Resetting incompatible CTM tables");
-            tx.execute_batch("DROP TABLE IF EXISTS event_progress; DROP TABLE IF EXISTS sync_log; DROP TABLE hangars;")?;
+        if populated {
+            let columns = |table: &str| -> rusqlite::Result<String> {
+                tx.query_row("SELECT COALESCE(group_concat(name,',' ORDER BY cid),'') FROM pragma_table_info(?1)", [table], |r|r.get(0))
+            };
+            let hangars = columns("hangars")?;
+            let log = columns("sync_log")?;
+            // Unmarked CTM databases must have both recognizable core tables.
+            if owner == 0
+                && (hangars != "player,at,data" || !log.starts_with("player,revision,at,"))
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            if version != SCHEMA
+                || hangars != "player,at,data"
+                || log != "player,revision,at,vehicles,skipped,timing"
+                || columns("event_progress")? != "clan,event,player,title,season,dates,at,data"
+                || columns("event_snapshots")? != "clan,event,player,payload"
+                || columns("event_config")? != "id,rules"
+            {
+                eprintln!(
+                    "Resetting incompatible CTM database (schema {version}, expected {SCHEMA})"
+                );
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS remove_snapshot;
+                     DROP TABLE IF EXISTS event_snapshots;
+                     DROP TABLE IF EXISTS event_progress;
+                     DROP TABLE IF EXISTS event_config;
+                     DROP TABLE IF EXISTS sync_log;
+                     DROP TABLE IF EXISTS hangars;",
+                )?;
+            }
         }
         tx.execute_batch("CREATE TABLE IF NOT EXISTS hangars(player TEXT PRIMARY KEY, at INTEGER NOT NULL, data BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_log(player TEXT, revision INTEGER, at INTEGER, vehicles INTEGER, skipped INTEGER, timing TEXT, PRIMARY KEY(player,revision));")?;
         progress::init(&tx)?;
+        tx.pragma_update(None, "application_id", CTM)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()
     }
@@ -323,6 +344,7 @@ impl Store {
             while let Some(row) = rows.next()? {
                 let mut h: Hangar = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
                 h.content_revision = h.revision;
+                h.progress_changed = now();
                 if let Some(rev) = row.get::<_, Option<u64>>(2)?.filter(|r| *r > h.revision) {
                     h.revision = rev;
                     h.at = row.get(3)?;
@@ -768,10 +790,29 @@ async fn presence(
     State(app): State<Shared>,
     Query(q): Query<api::ClanQuery>,
 ) -> Json<api::PresenceResult> {
-    let full = app.db.lock().unwrap().presence(q.clan.as_deref());
+    let db = app.db.lock().unwrap();
+    let full = db.presence(q.clan.as_deref());
     let Some(since) = q.since else {
         return Json(api::PresenceResult::Full(full));
     };
+    // A compact cursor tracks score changes independently of garage revisions.
+    // No SQLite reads or progress payloads on the normal presence path.
+    let previous = since.split('.').nth(3).and_then(|v| v.parse::<u64>().ok());
+    let mut stamp = 0;
+    let mut changed = Vec::new();
+    if let Some(clan) = &q.clan {
+        for (pid, h) in &db.hangars {
+            if &h.clan == clan {
+                stamp = stamp.max(h.progress_changed);
+                if previous.is_some_and(|v| h.progress_changed > v) {
+                    changed.push(public_id(pid));
+                }
+            }
+        }
+    }
+    drop(db);
+    // A reset (restart, expiry) requires revalidating all visible rows.
+    let progress = previous.filter(|&v| v != stamp).map(|_| changed);
     // Stateless validators. A missed poll or a server restart needs no replay.
     let players: Map<_, _> = full
         .players
@@ -804,7 +845,8 @@ async fn presence(
     let mut known = since.split('.');
     Json(api::PresenceResult::Compact(api::Directory {
         revision: full.revision,
-        cursor: tags.join("."),
+        cursor: format!("{}.{stamp}", tags.join(".")),
+        progress,
         ids: (known.next() != Some(tags[0].as_str())).then_some(full.ids),
         rooms: (known.next() != Some(tags[1].as_str())).then_some(rooms),
         players: (known.next() != Some(tags[2].as_str())).then_some(players),
@@ -1119,9 +1161,8 @@ fn log_check(
 }
 
 /// Загрузить ангар или изменения
-/// До 24 МиБ. Удаление доступно только с серверным ключом. Для изменений передайте base и removed. При конфликте базы отправьте полный снимок. tanks=null удаляет ангар.
+/// JSON или zlib в Base64 с типом application/x-ctm-zlib-base64. До 24 МиБ. Удаление доступно только с серверным ключом. Для изменений передайте base и removed. При конфликте базы отправьте полный снимок. tanks=null удаляет ангар.
 #[utoipa::path(post,path="/v1/hangars",tag="Мод",operation_id="upload_hangar",
-params(("Content-Encoding"=Option<String>,Header,description="identity или deflate (zlib). Для application/x-ctm-zlib-base64 передайте zlib в Base64 без Content-Encoding")),
 security(("modToken"=[])),request_body(content=Upload,content_type="application/json"),
 responses((status=200,description="Успешный ответ",body=api::Uploaded),
 (status=400,description="Проверьте параметры и формат данных",body=api::Error),
@@ -1139,16 +1180,6 @@ async fn upload(
     headers: HeaderMap,
     bytes: axum::body::Bytes,
 ) -> Reply<api::Uploaded> {
-    let ascii = headers.get(header::CONTENT_TYPE).is_some_and(|v| {
-        v.as_bytes()
-            .eq_ignore_ascii_case(b"application/x-ctm-zlib-base64")
-    });
-    let compressed = match headers.get(header::CONTENT_ENCODING) {
-        None => false,
-        Some(v) if v.as_bytes().eq_ignore_ascii_case(b"identity") => false,
-        Some(v) if v.as_bytes().eq_ignore_ascii_case(b"deflate") => true,
-        _ => return Err(Code::UNSUPPORTED_MEDIA_TYPE),
-    };
     static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let permit = WORKERS
         .acquire()
@@ -1156,49 +1187,62 @@ async fn upload(
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if !compressed && !ascii {
-            return store_upload(&app, &bytes, access);
-        }
-        // BigWorld clients can truncate binary request bodies at a NUL byte.
-        let decoded;
-        let bytes = if ascii {
-            use base64::Engine;
-            decoded = base64::engine::general_purpose::STANDARD
-                .decode(&bytes)
-                .map_err(|_| Code::BAD_REQUEST)?;
-            decoded.as_slice()
-        } else {
-            bytes.as_ref()
-        };
-        let mut raw = Vec::new();
-        let mut chunk = [0u8; 32768];
-        let mut decoder = flate2::Decompress::new(true);
-        loop {
-            let start = decoder.total_in() as usize;
-            let status = decoder
-                .decompress(&bytes[start..], &mut chunk, flate2::FlushDecompress::None)
-                .map_err(|_| Code::BAD_REQUEST)?;
-            let end = decoder.total_in() as usize;
-            let size = decoder.total_out() as usize;
-            if size > UPLOAD_LIMIT {
-                return Err(Code::PAYLOAD_TOO_LARGE);
-            }
-            let added = size - raw.len();
-            raw.extend_from_slice(&chunk[..added]);
-            if status == flate2::Status::StreamEnd {
-                if end != bytes.len() {
-                    return Err(Code::BAD_REQUEST);
-                }
-                break;
-            }
-            if start == end && added == 0 {
-                return Err(Code::BAD_REQUEST);
-            }
-        }
+        let raw = decode_upload(&headers, &bytes, UPLOAD_LIMIT)?;
         store_upload(&app, &raw, access)
     })
     .await
     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+}
+
+fn decode_upload<'a>(
+    headers: &HeaderMap,
+    bytes: &'a [u8],
+    limit: usize,
+) -> Result<std::borrow::Cow<'a, [u8]>, Code> {
+    let ascii = headers.get(header::CONTENT_TYPE).is_some_and(|v| {
+        v.as_bytes()
+            .eq_ignore_ascii_case(b"application/x-ctm-zlib-base64")
+    });
+    if headers
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|h| !h.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return Err(Code::UNSUPPORTED_MEDIA_TYPE);
+    }
+    if !ascii {
+        return Ok(std::borrow::Cow::Borrowed(bytes));
+    }
+    // BigWorld truncates binary request bodies at a NUL byte.
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(bytes)
+        .map_err(|_| Code::BAD_REQUEST)?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 32768];
+    let mut decoder = flate2::Decompress::new(true);
+    loop {
+        let start = decoder.total_in() as usize;
+        let status = decoder
+            .decompress(&bytes[start..], &mut chunk, flate2::FlushDecompress::None)
+            .map_err(|_| Code::BAD_REQUEST)?;
+        let end = decoder.total_in() as usize;
+        let size = decoder.total_out() as usize;
+        if size > limit {
+            return Err(Code::PAYLOAD_TOO_LARGE);
+        }
+        let added = size - raw.len();
+        raw.extend_from_slice(&chunk[..added]);
+        if status == flate2::Status::StreamEnd {
+            if end != bytes.len() {
+                return Err(Code::BAD_REQUEST);
+            }
+            break;
+        }
+        if start == end && added == 0 {
+            return Err(Code::BAD_REQUEST);
+        }
+    }
+    Ok(std::borrow::Cow::Owned(raw))
 }
 
 fn store_upload(app: &Shared, bytes: &[u8], access: Access) -> Reply<api::Uploaded> {
@@ -1319,10 +1363,15 @@ fn store_upload(app: &Shared, bytes: &[u8], access: Access) -> Reply<api::Upload
         version,
         revision,
         name,
-        clan,
         at: now(),
         tanks,
         content_revision: revision,
+        progress_changed: db
+            .hangars
+            .get(&player)
+            .filter(|old| old.clan == clan)
+            .map_or(0, |h| h.progress_changed),
+        clan,
         timing,
     };
     if let Some(conn) = &db.disk {
@@ -1369,16 +1418,11 @@ struct Change {
     seq: u64,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
-struct PlayerRequest {
-    room: RoomInput,
-    player: String,
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
 struct TankRequest {
     room: RoomInput,
     player: String,
-    cd: u64,
+    /// Без кода машины возвращается текущий выбор в команде.
+    cd: Option<u64>,
 }
 
 impl Live {
@@ -1395,43 +1439,38 @@ impl Live {
     }
 }
 fn lookup_card(
-    app: &Shared,
-    room: RoomInput,
-    player: String,
+    db: &Store,
+    key: &Option<RoomKey>,
+    player: &str,
     requested: Option<u64>,
-) -> Reply<Option<api::PlayerCard>> {
-    if !numeric(&player) || requested == Some(0) {
-        return Err(Code::BAD_REQUEST);
-    }
-    let key = room.into_key()?;
-    let db = app.db.lock().unwrap();
-    let at = now();
-    if let Some(slot) = db.slots.get(&player)
+    at: u64,
+) -> Option<api::PlayerCard> {
+    if let Some(slot) = db.slots.get(player)
         && key.is_some()
-        && slot.room == key
+        && slot.room == *key
         && at.saturating_sub(slot.at) < 25000
         && slot.cd != 0
         && requested.is_none_or(|cd| cd == slot.cd)
         && (slot.setup.is_some() || slot.body.contains('\n'))
     {
-        return Ok(Json(Some(slot.card(at))));
+        return Some(slot.card(at));
     }
     if let Some(cd) = requested
-        && let Some(h) = db.hangars.get(&player)
+        && let Some(h) = db.hangars.get(player)
         && at.saturating_sub(h.at) < 86400000
         && let Some(tank) = h.tanks.iter().find(|t| t.summary.vehicle.cd == cd)
     {
         let gear = setup(tank.loadout().cloned()).unwrap_or_default();
-        return Ok(Json(Some(api::PlayerCard {
+        return Some(api::PlayerCard {
             cd,
             body: tank.body.clone(),
             setup: gear,
             snapshot: Some(true),
             age: at.saturating_sub(h.at),
             ..Default::default()
-        })));
+        });
     }
-    Ok(Json(None))
+    None
 }
 
 fn filled_slots(tank: &api::Tank) -> Option<u8> {
@@ -1454,26 +1493,38 @@ struct RosterQuery {
     room: RoomInput,
     /// Идентификатор игрока и последняя известная версия, пустая строка при открытии.
     players: Map<String, String>,
+    /// До 16 видимых комплектаций суммарно по запрошенным игрокам.
+    #[serde(default)]
+    kits: Map<String, Vec<u64>>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
 struct RosterUpdate {
     version: String,
     revision: String,
+    /// При совпадении version сохраните прежний прогресс, иначе замените (включая null).
     progress: Option<api::EventStatus>,
+    /// Карточки по коду машины. Отсутствие запрошенного кода означает, что комплектация недоступна.
+    kits: Map<u64, api::PlayerCard>,
 }
 
-/// Изменения ангаров и прогресса участников. Для списка клана передайте room со значением hangar.
+/// Изменения ангаров и прогресса, а также запрошенные комплектации. Для списка клана передайте room со значением hangar.
 #[utoipa::path(post,path="/v1/roster",tag="Мод",operation_id="mod_roster",
 security(("modToken"=[])),request_body=RosterQuery,
-responses((status=200,description="Только изменившиеся участники",body=std::collections::BTreeMap<String,RosterUpdate>),
-(status=400,description="До 64 игроков",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
+responses((status=200,description="Изменившиеся участники и игроки с запрошенными комплектациями",body=std::collections::BTreeMap<String,RosterUpdate>),
+(status=400,description="До 64 игроков и 16 комплектаций",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
 async fn mod_roster(
     State(app): State<Shared>,
     _access: Access,
     Json(q): Json<RosterQuery>,
 ) -> Reply<Map<String, RosterUpdate>> {
-    if q.players.len() > 64 || q.players.iter().any(|(id, v)| !numeric(id) || v.len() > 64) {
+    if q.kits.values().map(Vec::len).sum::<usize>() > 16
+        || q.kits
+            .iter()
+            .any(|(pid, codes)| !q.players.contains_key(pid) || codes.contains(&0))
+        || q.players.len() > 64
+        || q.players.iter().any(|(id, v)| !numeric(id) || v.len() > 64)
+    {
         return Err(Code::BAD_REQUEST);
     }
     let room = q.room.into_key()?;
@@ -1488,20 +1539,27 @@ async fn mod_roster(
             .filter(|s| room.is_some() && s.room == room && at.saturating_sub(s.at) < 25000)
             .and_then(|s| s.rules.as_ref());
         let revision = h.map(|h| garage_revision(h, rules)).unwrap_or_default();
-        let progress = h.and_then(|h| {
-            db.disk
-                .as_ref()
-                .and_then(|conn| progress::latest(conn, &h.clan, &id))
-        });
-        let version = format!(
-            "{}:{}",
-            revision,
-            progress.as_ref().map_or(0, |p| p.score.at)
-        );
-        if known != version {
+        let version = format!("{}:{}", revision, h.map_or(0, |h| h.progress_changed));
+        let changed = known != version;
+        let mut kits = Map::new();
+        if let Some(codes) = q.kits.get(&id) {
+            for &cd in codes {
+                if let Some(card) = lookup_card(&db, &room, &id, Some(cd), at) {
+                    kits.insert(cd, card);
+                }
+            }
+        }
+        if changed || q.kits.contains_key(&id) {
+            // A kit-only response preserves the progress already held by the client.
+            let progress = h.filter(|_| changed).and_then(|h| {
+                db.disk
+                    .as_ref()
+                    .and_then(|conn| progress::latest(conn, &h.clan, &id))
+            });
             out.insert(
                 id,
                 RosterUpdate {
+                    kits,
                     version,
                     revision,
                     progress,
@@ -1516,11 +1574,9 @@ async fn mod_roster(
 struct VehiclesRequest {
     room: RoomInput,
     player: String,
-    #[serde(default)]
-    levels: Vec<u8>,
 }
 
-/// Краткий список машин игрока для панели Scaleform. Значение hangar возвращает весь ангар без ограничений комнаты. Учитывает его ограничения в этой команде. progress содержит задачи последнего события клана игрока при наличии данных.
+/// Краткий список машин игрока для панели Scaleform. Значение hangar возвращает весь ангар без ограничений комнаты. Учитывает его ограничения в этой команде. Прогресс и раскрытые комплектации возвращает /v1/roster.
 #[utoipa::path(post,path="/v1/vehicles",tag="Мод",operation_id="mod_vehicles",
 security(("modToken"=[])),request_body=VehiclesRequest,
 responses((status=200,description="Список машин без комплектаций или null, если игрок не передал ангар",body=Option<api::Vehicles>),
@@ -1544,9 +1600,6 @@ async fn mod_vehicles(
         .get(&q.player)
         .filter(|s| room.is_some() && s.room == room && at.saturating_sub(s.at) < 25000)
         .and_then(|s| s.rules.as_ref());
-    if q.levels.len() > 16 {
-        return Err(Code::BAD_REQUEST);
-    }
     let mut tanks = Vec::new();
     for tank in &h.tanks {
         let v = &tank.summary.vehicle;
@@ -1557,69 +1610,24 @@ async fn mod_vehicles(
         {
             continue;
         }
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (tank.body.as_str(), tank.loadout()).hash(&mut hash);
         tanks.push(api::RosterVehicle {
+            kit: format!("{:x}", hash.finish()),
             vehicle: v.clone(),
             filled: filled_slots(tank),
         });
     }
-    let mut first: Vec<_> = tanks
-        .iter()
-        .filter(|t| q.levels.is_empty() || q.levels.contains(&t.vehicle.level))
-        .collect();
-    first.sort_by_cached_key(|t| {
-        (
-            t.vehicle.state != "ready",
-            std::cmp::Reverse(t.filled),
-            std::cmp::Reverse(t.vehicle.level),
-            t.vehicle.name.to_lowercase(),
-            t.vehicle.cd,
-        )
-    });
-    let ids: HashSet<_> = first.iter().take(15).map(|t| t.vehicle.cd).collect();
-    let previews = h
-        .tanks
-        .iter()
-        .filter(|t| ids.contains(&t.summary.vehicle.cd))
-        .map(|t| {
-            let loadout = t.loadout();
-            (
-                t.summary.vehicle.cd,
-                api::Icons {
-                    opt_devices: preview_items(loadout.and_then(|g| g.opt_devices.as_deref())),
-                    battle_boosters: preview_items(
-                        loadout.and_then(|g| g.battle_boosters.as_deref()),
-                    ),
-                },
-            )
-        })
-        .collect();
     Ok(Json(Some(api::Vehicles {
-        previews,
         revision: garage_revision(h, rules),
         tanks,
         age: at.saturating_sub(h.at),
         restricted: rules.is_some(),
-        progress: db
-            .disk
-            .as_ref()
-            .and_then(|conn| progress::latest(conn, &h.clan, &q.player)),
     })))
 }
 
-/// Текущая карточка одного участника в указанной команде.
-#[utoipa::path(post,path="/v1/player",tag="Мод",operation_id="mod_player",
-security(("modToken"=[])),request_body=PlayerRequest,
-responses((status=200,description="Текущая машина или null, если выбор неизвестен",body=Option<api::PlayerCard>),
-(status=400,description="Некорректный игрок или команда",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
-async fn mod_player(
-    State(app): State<Shared>,
-    _access: Access,
-    Json(q): Json<PlayerRequest>,
-) -> Reply<Option<api::PlayerCard>> {
-    lookup_card(&app, q.room, q.player, None)
-}
-
-/// Комплектация конкретной машины. Снимок ангара помечен snapshot=true.
+/// Текущий выбор игрока или конкретная машина при переданном cd.
 #[utoipa::path(post,path="/v1/tank",tag="Мод",operation_id="mod_tank",
 security(("modToken"=[])),request_body=TankRequest,
 responses((status=200,description="Комплектация или null, возраст age в мс",body=Option<api::PlayerCard>),
@@ -1629,7 +1637,17 @@ async fn mod_tank(
     _access: Access,
     Json(q): Json<TankRequest>,
 ) -> Reply<Option<api::PlayerCard>> {
-    lookup_card(&app, q.room, q.player, Some(q.cd))
+    if !numeric(&q.player) || q.cd == Some(0) {
+        return Err(Code::BAD_REQUEST);
+    }
+    let room = q.room.into_key()?;
+    Ok(Json(lookup_card(
+        &app.db.lock().unwrap(),
+        &room,
+        &q.player,
+        q.cd,
+        now(),
+    )))
 }
 
 /// При активной команде выбор из ангара игнорируется до выхода, начала боя или истечения 25 секунд без сигнала команды. room — объект с kind и строковым id или значение hangar. До 64 КиБ. seq возрастает. card=null означает выход. Для начала боя передайте battle, visit и seq. Ответ содержит карточки по номерам аккаунтов и при необходимости _needHangar или closed.
@@ -1932,14 +1950,23 @@ async fn serve(port: u16) {
         feeds: Mutex::default(),
         art: art::catalog(),
     });
+    progress::watch_rules(&app);
     let cleanup = app.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
-            if let Some(conn) = cleanup.db.lock().unwrap().disk.as_ref()
-                && let Err(error) = progress::expire(conn, now())
-            {
-                eprintln!("Event cleanup failed: {error}")
+            let mut db = cleanup.db.lock().unwrap();
+            let at = now();
+            if let Some(conn) = db.disk.as_ref() {
+                match progress::expire(conn, at) {
+                    Ok(0) => (),
+                    Ok(_) => {
+                        for h in db.hangars.values_mut() {
+                            h.progress_changed = at;
+                        }
+                    }
+                    Err(error) => eprintln!("Event cleanup failed: {error}"),
+                }
             }
         }
     });
@@ -1979,7 +2006,6 @@ async fn serve(port: u16) {
         .merge(
             OpenApiRouter::default()
                 .routes(routes!(sync))
-                .routes(routes!(mod_player))
                 .routes(routes!(mod_vehicles))
                 .routes(routes!(mod_roster))
                 .routes(routes!(mod_tank))
@@ -1991,16 +2017,47 @@ async fn serve(port: u16) {
                 .layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .split_for_parts();
+    let index = std::fs::read_to_string("web/index.html")
+        .map(|html| {
+            let attr = |name| {
+                std::env::var(name)
+                    .unwrap_or_default()
+                    .trim()
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            };
+            html.replacen(
+                r#"<div id="root">"#,
+                &format!(
+                    r#"<div id="root" data-portal="{}" data-clan="{}">"#,
+                    attr("CLAN_PORTAL_URL"),
+                    attr("CLAN_DEFAULT_CLAN")
+                ),
+                1,
+            )
+        })
+        .ok();
+    let page = axum::routing::get(move || {
+        let html = index.clone();
+        async move {
+            html.map(axum::response::Html)
+                .ok_or(axum::http::StatusCode::NOT_FOUND)
+        }
+    });
     let mut routes = routes
         .layer(axum::middleware::from_fn(api::errors))
         .merge(api::docs(spec).layer(gzip.clone()))
         .merge(
             Router::new()
+                .route("/", page.clone())
+                .route("/index.html", page.clone())
                 .fallback_service(ServeDir::new("web"))
                 .layer(gzip),
         );
     if std::env::var("CLAN_DEMO").as_deref() == Ok("1") {
-        routes = routes.route_service("/demo", ServeFile::new("web/index.html"));
+        routes = routes.route("/demo", page);
     }
     let web = routes.with_state(app);
     let bind = std::env::var("CLAN_BIND")
@@ -2039,17 +2096,45 @@ mod tests {
                 .unwrap(),
             42
         );
-        db.execute_batch("INSERT INTO hangars VALUES('2',0,x'02'); PRAGMA user_version=0;")
+        let count = |db: &rusqlite::Connection, table: &str| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, usize>(0)
+            })
+            .unwrap()
+        };
+        for version in [0, 1, 9] {
+            db.execute_batch(
+                "INSERT INTO hangars VALUES('2',0,x'02');
+                INSERT INTO sync_log VALUES('2',1,0,1,0,NULL);
+                INSERT INTO event_config VALUES(1,'old');
+                INSERT INTO event_progress VALUES('C','E','P','title','S','',9999999999999,'{}');
+                INSERT INTO event_snapshots VALUES('C','E','P','{}')",
+            )
             .unwrap();
+            Store::init_schema(&mut db).unwrap();
+            assert_eq!(count(&db, "hangars"), 1);
+            db.pragma_update(None, "user_version", version).unwrap();
+            Store::init_schema(&mut db).unwrap();
+            for table in [
+                "hangars",
+                "sync_log",
+                "event_progress",
+                "event_snapshots",
+                "event_config",
+            ] {
+                assert_eq!(count(&db, table), 0);
+            }
+            assert_eq!(count(&db, "other"), 1);
+        }
+        db.execute_batch("INSERT INTO hangars VALUES('2',0,x'02'); ALTER TABLE event_config ADD COLUMN extra TEXT").unwrap();
         Store::init_schema(&mut db).unwrap();
-        db.execute_batch("PRAGMA user_version=9").unwrap();
-        assert!(Store::init_schema(&mut db).is_err());
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM hangars", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
+        assert_eq!(count(&db, "hangars"), 0);
+        let mut foreign = rusqlite::Connection::open_in_memory().unwrap();
+        foreign
+            .execute_batch("CREATE TABLE other(id INTEGER); INSERT INTO other VALUES(1)")
+            .unwrap();
+        assert!(Store::init_schema(&mut foreign).is_err());
+        assert_eq!(count(&foreign, "other"), 1);
     }
     #[test]
     fn expiration() {
