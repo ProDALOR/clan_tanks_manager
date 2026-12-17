@@ -122,6 +122,64 @@ mod._active=None
 entity.getVehiclesInfo=original_info
 
 
+# Minimising/reopening a stronghold is not a leave. The garage can show another tank.
+class FortWindow(object):
+    prbEntity=entity
+    def _populate(self): pass
+    def _dispose(self): self.prbEntity=None
+dispatcher=Obj(current=entity)
+dispatcher.getEntity=lambda:dispatcher.current
+for name in ('prb_control','prb_control.entities','prb_control.entities.base','prb_control.entities.base.squad',
+             'prb_control.entities.stronghold','prb_control.entities.stronghold.unit'):
+    sys.modules['gui.'+name]=Obj(__path__=[])
+sys.modules['gui.prb_control.dispatcher']=Obj(g_prbLoader=Obj(getDispatcher=lambda:dispatcher))
+sys.modules['gui.prb_control.entities.base.squad.entity']=Obj(SquadEntity=type('Squad',(),{}))
+sys.modules['gui.prb_control.entities.stronghold.unit.entity']=Obj(StrongholdEntity=Obj)
+previous=mod._space,mod.post_sync,mod.inventory
+mod._space=object()
+updates=[]
+mod.post_sync=lambda key,pid,card,cb:updates.append((key,card))
+mod.inventory=lambda:{tank.intCD:tank}
+mod.bind(FortWindow,'fort')
+players[1].slotIdx=5
+players[2].slotIdx=0
+window=FortWindow()
+window._populate()
+active=mod._active
+assert active.roles['1']['slot']==5 and active.roles['2']['slot']==0
+del players[1].slotIdx,players[2].slotIdx
+entity.getSlotsIterator=lambda n,u:[Obj(player=players[2]),Obj(player=None),Obj(player=players[1])]
+original_rosters=entity.getRosters
+entity.getRosters=lambda:{1:[players[2],players[1]]}
+for kind in ('fort','squad','comp7','train','special'):
+    positions={}
+    mod.roster(view,kind,positions)
+    assert positions['2']['slot']==0
+    assert positions['1']['slot']==(1 if kind in ('train','special') else 2)
+entity.getRosters=original_rosters
+del entity.getSlotsIterator
+window._dispose()
+mod.watch_squads()
+assert mod._active is active and len(updates)==1
+sys.modules['CurrentVehicle'].g_currentVehicle.item=Obj(intCD=9999)
+mod.selection_changed()
+active.retry_after=0
+active.tick()
+assert len(updates)==2 and updates[-1][1]['cd']==tank.intCD
+window=FortWindow()
+window._populate()
+assert mod._active is active and active.view is window and len(updates)==2
+window._dispose()
+dispatcher.current=object()
+mod.watch_squads()
+assert mod._active is None and updates[-1]==({'kind':'fort','id':'8'},None)
+sys.modules['CurrentVehicle'].g_currentVehicle.item=tank
+mod._space,mod.post_sync,mod.inventory=previous
+mod._room_timer=None
+for key in list(sys.modules):
+    if key.startswith('gui.prb_control'): del sys.modules[key]
+
+
 def join(i, mode):
     sys.modules['account_helpers'] = Obj(getAccountDatabaseID=lambda: i)
     mod._active = m = mod.Room(view, mode)
@@ -363,8 +421,10 @@ assert 'rammer.png' in room.read('1')[1]
 room.names['1'] = ('Player', 790, True)
 room.read('1')
 requests[-1][1](Obj(responseCode=404))
-assert requests[-1][0].endswith('/api/tank/6b86b273ff34fce1/790') and requests[-1][2]==[]
-answer(-1,cd=790,body='Public\ninfo',details={'loadout':card['setup']})
+assert requests[-1][0].endswith('/v1/tank')
+room.lookups['1']=(790,time.time()-5)
+room.read('1')
+answer(-1,cd=790,age=0,body='Retry',snapshot=True,setup=card['setup'])
 assert u'Снимок ангара' in room.read('1')[0]
 room.names['1'] = ('Player', 791, True)
 room.read('1')
@@ -382,20 +442,14 @@ room.room={'kind':'special','id':'52'}
 room.names={'1':('Player',700,True),'2':('Player_2',701,False)}
 room.roles={'1':dict(commander=True,group='main'),'2':dict(group='reserve')}
 room.rules=dict(levels=[10],slot=[],blocked=[])
-# Sorties must render the commander's icon before any network response.
-fort=mod.Room(view,'fort')
-fort.room={'kind':'fort','id':'53'}
-fort.names,fort.roles,fort.rules=room.names,room.roles,room.rules
-mod._active=fort
-fort.panel=ctm_roster.Panel(mod,fort)
+active_team=room
+mod._roster_ui=ctm_roster
+room=mod._directory=mod.ClanRoom()
+room.names=active_team.names
+room.published={'1','2'}
+room.group_members()
+panel=room.panel
 frames=[]
-fort.panel.view=Obj(flashObject=Obj(as_setPanel=frames.append))
-fort.panel.refresh()
-assert u'Укреп' in frames[0]['title']
-assert 'width="14" height="14"' in frames[0]['rows'][0]['cells'][0]
-assert [r['key'] for r in frames[0]['rows']]==['p:1','','p:2']
-mod._active=room
-room.panel=panel=ctm_roster.Panel(mod,room)
 messages=[]
 closed=[]
 panel.view=Obj(flashObject=Obj(as_setPanel=messages.append),destroy=lambda:closed.append(True))
@@ -404,14 +458,9 @@ sys.modules['BigWorld'].fetchURL=lambda *args:requests.append(args)
 panel.refresh()
 panel.refresh()
 assert len(messages)==1 and not requests
-assert [r['key'] for r in messages[-1]['rows']]==['p:1','','p:2']
+assert [r['key'] for r in messages[-1]['rows']]==['set:special:52','p:1','p:2']
+assert u'1 + 1 резерв' in panel.rows[0]['cells'][1]
 root=panel
-root.action('click','group:3')
-assert [row['key'] for row in root.rows]==['p:2']
-root.action('click','group:1')
-assert [row['key'] for row in root.rows]==['p:1']
-root.action('click','group:0')
-assert len(root.rows)==3 and not requests
 ctm_roster._registered=True
 old_app=ctm_roster.app
 for package in ('gui.Scaleform','gui.Scaleform.framework','gui.Scaleform.framework.managers','frameworks'):
@@ -427,13 +476,16 @@ def show_child(name, target):
     child.fetch(child.expanded)
     child.refresh()
     return child
+root.action('place','500,30,508,556')
 root.action('click','p:2')
 root.action('click','p:2')
 assert len(views)==1 and not requests
 messages=[]
 panel=show_child(views[0], messages)
+assert messages[-1]['paired'] and messages[-1]['anchor']==[500,30,508,556]
+assert messages[-1]['rowOffset']==42
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
-assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
+assert json.loads(requests[0][-1])==dict(player='2',room=room.room,levels=[10])
 tanks=[dict(name='Demo',cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
 tanks[0]['art']='GB12_Test'
 tanks[2]['art']='G02_Test'
@@ -444,30 +496,37 @@ assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,100
 answer(0,tanks=tanks,progress=dict(title='Stage',score=dict(coupons=0,tasks=[dict(label='Win',value=1,goal=5),
     dict(label='Done',done=True),dict(label='Unknown')])))
 assert root.rows[-1]['bars']==[20,100,-1]
-assert root.rows[-1]['signal']==0xff7565 and root.rows[0]['signal']==0x65d9a5
-assert sum(root.rows[-1]['widths'])==408 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
+assert 'clock.png' in root.rows[-1]['cells'][2] and root.rows[1]['cells'][2]==''
+assert sum(root.rows[-1]['widths'])==516 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
 for n in (0,1,2,3,4,5,32):
     cells,widths,bars=root.roster_progress(dict(score=dict(tasks=[dict(label=u'Урон',value=1,goal=2)]*n)))
     assert len(cells)==len(widths) and sum(widths)==216 and bars==[50]*(n if n<=4 else 3)
-assert messages[-1]['slot']==1 and [r['bars'] for r in messages[-1]['rows'][:3]]==[[],[20,100],[-1]]
-assert u'Купоны 0' in messages[-1]['rows'][0]['cells'][4]
+assert messages[-1]['slot']==1 and all(r['key'].startswith('v:') for r in panel.rows)
+assert '1/5' in root.rows[-1]['cells'][4]
+root.action('click','tasks:2')
+assert [r['bars'] for r in root.rows[-3:]]==[[],[20,100],[-1]]
+assert u'Купоны 0' in root.rows[-3]['cells'][4]
+assert '1 / 5' in root.rows[-2]['cells'][2]
+root.action('click','tasks:2')
+panel.last=None
+panel.refresh()
 assert messages[-1]['choices']['level'][1]['key']=='pick:level:10'
 assert messages[-1]['labels'][0]=='X'
 assert all('width="27" height="17"' in item['icon'] for item in messages[-1]['choices']['type'])
 # The division arrives after an initial slot-only reply. No reopen needed.
-original_kind,original_rules = room.kind,room.rules
-room.kind,room.rules = 'fort',None
+original_rules = room.roles['2']['rules']
+room.roles['2']=dict(room.roles['2'],rules={})
 at,vehicles,restricted = panel.garages['2']
 panel.garages['2'] = (at,vehicles,True)
 panel.refresh()
 assert len(messages[-1]['choices']['level'])==3
-room.rules = dict(levels=[10],slot=[],blocked=[])
+room.roles['2']=dict(room.roles['2'],rules=dict(levels=[10]))
 panel.refresh()
 assert messages[-1]['labels'][0]=='X' and '23/23' in messages[-1]['title']
-room.rules = dict(levels=[9],slot=[],blocked=[])
+room.roles['2']=dict(room.roles['2'],rules=dict(levels=[9]))
 panel.refresh()
 assert messages[-1]['labels'][0]=='IX' and '1/1' in messages[-1]['title']
-room.kind,room.rules = original_kind,original_rules
+room.roles['2']=dict(room.roles['2'],rules=original_rules)
 panel.garages['2'] = (at,vehicles,restricted)
 panel.refresh()
 assert messages[-1]['choices']['ready'][1]['text']==u'Готовы · 11'
@@ -481,15 +540,14 @@ assert [row['key'] for row in panel.rows if row['key']]==['v:2:1000']
 panel.action('click','reset')
 assert not panel.nation and not messages[-1]['reset']
 assert len(messages[-1]['choices']['level'])==2 and len(messages[-1]['choices']['type'])==5
-assert not messages[-1]['rows'][1]['key'] and '1 / 5' in messages[-1]['rows'][1]['cells'][2]
-assert len(messages[-1]['rows'])==13 and u'23/23' in messages[-1]['title']
+assert len(panel.rows)==15 and u'23/23' in messages[-1]['title']
 panel.action('click','pick:ready:ready')
-assert u'11/23' in messages[-1]['title'] and messages[-1]['info']==u'1–10 / 11'
-assert len(messages[-1]['rows'])==13
+assert u'11/23' in messages[-1]['title'] and not messages[-1]['limit']
+assert len(panel.rows)==11
 panel.action('click','reset')
-panel.action('click','next')
+panel.action('scroll','8')
 assert panel.offset>0
-panel.action('click','prev')
+panel.action('scroll','0')
 panel.action('click','pick:level:10')
 assert panel.level==10
 panel.action('click','pick:type:0')
@@ -505,7 +563,7 @@ def expanded():
     return rows[keys.index('v:2:1005')+1]
 assert u'Загрузка' in expanded()['cells'][0]
 answer(-1,cd=1005,age=0,body=u'Demo\nЭкипаж 4/5',snapshot=True,setup=card['setup'])
-assert expanded()['height']==38 and sum(r['height']+1 for r in messages[-1]['rows'])<=315
+assert expanded()['height']==38 and sum(r['height']+1 for r in messages[-1]['rows'])<=388
 assert any('width="32" height="32"' in cell for cell in expanded()['cells'])
 assert expanded()['key']=='kit:2:1005' and '4/5' in expanded()['cells'][-1]
 assert 'detail' not in messages[-1] and panel.level==10
@@ -533,26 +591,36 @@ second=[]
 another=show_child(views[-1],second)
 assert len(requests)==4 and len(root.children)==2 and views[0]!=views[1]
 assert second[-1]['slot']==2 and another.status=='' and panel.status=='issues'
-room.rules=dict(levels=[10],slot=[1000,1001,1002],blocked=[1002])
+room.roles['2']=dict(room.roles['2'],cd=1000,rules=dict(levels=[10],slot=[1000,1001,1002],blocked=[1002]))
 root.refresh()
 vehicle_rows=[r['key'] for r in panel.rows if r['key'].startswith('v:')]
-assert 'v:2:1000' in vehicle_rows
-if room.player!='2':
-    assert 'v:2:1002' in vehicle_rows
-else:
-    assert vehicle_rows==['v:2:1000']
+assert vehicle_rows==['v:2:1000'] and panel.rows[0]['chosen']
 # One icon batch per viewport, one version check across the room.
 root.poll()
 assert len(requests)==6 and '/api/loadouts?' in requests[4][0] and requests[5][0].endswith('/v1/roster')
 assert set(json.loads(requests[5][-1])['players'])=={'1','2'}
 root.poll()
 assert len(requests)==6
-requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(icon='rammer',variant='exp3')])])))
+requests[4][1](Obj(responseCode=200,body=json.dumps([dict(id=panel.public_id,cd=1000,optDevices=[dict(name='Rammer',icon='rammer',variant='exp3')],battleBoosters=[dict(name='Cover',icon='naturalCover')])])))
 assert any('rammer.png' in cell for row in panel.rows for cell in row['cells'])
 assert any('exp3.png' in cell for row in panel.rows for cell in row['cells'])
-assert all(row['widths'][-7:-1]==[22,17]*3 for row in panel.rows if row['key'].startswith('v:'))
+assert all('userStatus/small/' in r['cells'][0] for r in panel.rows if r['key'].startswith('v:'))
+for row in panel.rows:
+    assert 'color' not in row
+    if row['key'].startswith('v:'):
+        widths=row['widths'][-8:-2]
+        assert all(sum(widths[i:i+2])==36 for i in (0,2,4))
+        if row['key']=='v:2:1000':
+            assert widths==[20,16,36,0,36,0]
+            assert all(u'—' in row['cells'][i] for i in (-6,-4))
+            assert 'camouflageBattleBooster.png' in row['cells'][-2]
+            assert any(tip[1]=='Rammer' for tip in row['tips'].values())
+            assert any(tip[1]=='Cover' for tip in row['tips'].values())
+            assert sum(row['widths'])==408
+cells,widths=panel.summary(dict(setup=dict(optDevices=[dict(icon='rammer'),dict(icon='rammer',variant='exp3')])))
+assert widths[:6]==[59,0,38,21,59,0] and sum(widths)==408
 answer(5,**{'2':dict(version='v1',revision=None,progress=dict(dates='18.12.2026',score=dict(locked=True,level=dict(value=5,goal=6))))})
-assert '18.12' in panel.rows[0]['cells'][0] and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][3]
+assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][3]
 assert len(requests)==6
 root.next_check=0
 root.poll()
@@ -563,8 +631,154 @@ assert json.loads(requests[-1][-1])['player']=='2'
 panel.action('click','reset')
 panel.kinds={0,1}
 assert len(panel.filtered(tanks[:1]+[dict(tanks[1],type='mediumTank'),dict(tanks[2],type='lightTank')]))==2
-room.close_panel()
-assert room.panel is None
+root.close()
+assert not root.children and not another.view and not panel.view
+room=active_team
+mod._roster_ui=ctm_roster
+def member(pid,name,online):
+    return Obj(getID=lambda:pid,getName=lambda:name,isOnline=lambda:online)
+sys.modules.setdefault('gui.clans',Obj(__path__=[]))
+sys.modules['gui.clans.clan_cache']=Obj(g_clanCache=Obj(clanAbbrev='[DEMO]',clanMembers=[
+    member(1,'Alpha',True),member(2,'Alpha2',True),member(3,'Beta',True),member(4,'Gamma',False),member(5,'Delta',True)]))
+directory=mod._directory=mod.ClanRoom()
+directory.members()
+contacts=directory.panel
+contacts.view=Obj(flashObject=Obj(as_setPanel=frames.append),destroy=lambda:None)
+public=next(k for k,v in directory.public.items() if v=='5')
+directory.presence=dict(rooms=[dict(kind='squad',id='84',members=[public,'foreign'])],ids=[public])
+directory.group_members()
+contacts.refresh()
+assert frames[-1]['directory'] and contacts.active()
+assert frames[-1]['title']==u'Игроки  ·  DEMO' and not frames[-1]['paired']
+assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','p:2','set:squad:84','p:5','set:online','set:offline']
+assert [r['opened'] for r in contacts.rows if r['key'].startswith('set:')]==[True,True,False,False]
+saved_roles=room.roles
+room.roles={'1':dict(group='main',slot=4,commander=True),'2':dict(group='main',slot=0)}
+directory.group_members()
+contacts.refresh()
+assert [r['key'] for r in contacts.rows][1:3]==['p:2','p:1']
+room.roles=saved_roles
+directory.group_members()
+contacts.refresh()
+directory.roles['3']=dict(team=('fort','12'))
+assert [key for key,_ in contacts.directory_entries(sorted(directory.names))][:3]==['set:special:52','p:1','p:2']
+directory.group_members()
+contacts.action('click','set:online')
+assert contacts.rows[0]['opened'] and not contacts.rows[-1]['opened']
+assert 'small/online.png' in contacts.rows[4]['cells'][0]
+assert all('tankSand.png' not in cell for row in contacts.rows for cell in row['cells'])
+assert contacts.rows[4]['widths'][:3]==[22,134,18] and contacts.rows[4]['left']==1
+assert mod.BRIGHT in contacts.rows[4]['cells'][1] and mod.BRIGHT in contacts.rows[6]['cells'][1]
+assert '#87B580' in contacts.rows[2]['cells'][1]
+directory.presence['rooms'][0]['roster']={public:dict(group='reserve')}
+directory.group_members()
+contacts.refresh()
+assert 'library/clock.png' in contacts.rows[4]['cells'][2]
+assert 'width="12" height="12"' in contacts.rows[4]['cells'][2]
+directory.presence['rooms'][0]['roster'][public]['group']='main'
+directory.group_members()
+contacts.refresh()
+assert contacts.rows[4]['cells'][2]==u''
+directory.busy.add('5')
+directory.presence['players']={public:{}}
+directory.group_members()
+contacts.refresh()
+assert 'small/busy.png' in contacts.rows[4]['cells'][0] and '#87B580' in contacts.rows[4]['cells'][1]
+directory.presence['players']={}
+directory.group_members()
+contacts.refresh()
+assert mod.BRIGHT in contacts.rows[4]['cells'][1]
+assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','p:2','set:squad:84','p:5','set:online','p:3','set:offline'],[r['key'] for r in contacts.rows]
+contacts.action('click','set:squad:84')
+assert 'p:5' not in [r['key'] for r in contacts.rows]
+contacts.action('click','set:offline')
+assert contacts.rows[-1]['key']=='p:4' and 'small/offline.png' in contacts.rows[-1]['cells'][0]
+contacts.action('click','set:offline')
+assert 'p:4' not in [r['key'] for r in contacts.rows]
+contacts.action('click','set:squad:84')
+# Check separate dimensions for the wide directory and the garage.
+original_names = directory.names
+directory.names = dict(original_names)
+directory.names.update({str(i):('Player_%03d'%i,None,True) for i in range(10,110)})
+contacts.refresh()
+def check_frame(rows,wide=True):
+    assert len(rows)<=(20 if wide else 15)
+    assert 8+(6 if wide else 38)+sum(r['height']+1 for r in rows)+32<=466
+    assert all(sum(r['widths'])==(516 if wide else 408) and len(r['widths'])==len(r['cells']) for r in rows)
+check_frame(contacts.rows)
+assert len(contacts.rows)==20
+last_player=contacts.rows[-1]['key'][2:]
+contacts.progress[last_player]=dict(score=dict(tasks=[dict(label='test',value=0,goal=60000)]*4))
+contacts.action('click','tasks:'+last_player)
+assert contacts.rows[-1]['bars']==[0,0]
+check_frame(contacts.rows)
+contacts.action('click','tasks:'+last_player)
+contacts.action('scroll','20')
+check_frame(contacts.rows)
+check_frame(panel.rows,False)
+all_nations=[dict(tanks[0],nation=k) for k in ctm_roster.NATIONS if k]
+contacts.filtered(all_nations)
+for opts in contacts.filters.values():
+    assert 40+len(opts)*min(26,360//len(opts))+8<=408
+directory.published.add('109')
+contacts.offset=0
+contacts.last=None
+contacts.refresh()
+assert [r['key'] for r in contacts.rows][6]=='p:109'
+directory.names=original_names
+contacts.refresh()
+contacts.next_check=0
+contacts.poll()
+assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':''})
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,tasks=[dict(value=0,goal=60000)])))})))
+assert any('0/60000' in cell for r in contacts.rows for cell in r['cells'])
+check_frame(contacts.rows)
+directory.presence['players']={public:dict(room=dict(kind='squad',id='84'),rules=dict(levels=[10],slot=[1005],blocked=[]))}
+directory.group_members()
+child=contacts.children['5']=ctm_roster.Panel(mod,directory,contacts,'5',1)
+child.view=Obj(flashObject=Obj(as_setPanel=frames.append),destroy=lambda:None)
+child.garages['5']=(0,tanks,False)
+contacts.refresh()
+assert [r['key'] for r in child.rows]==['v:5:1005']
+child.drawing=True
+assert mod.panel_tooltip('drawing')
+passed=[]
+mod.tooltip(lambda manager,text,*args:passed.append(text))(None,room.names['2'][0])
+assert passed==[room.names['2'][0]]
+child.drawing=False
+directory.presence['players']={'foreign':dict(room=dict(kind='squad',id='84'),rules=dict(levels=[9],slot=[1005],blocked=[1000]))}
+directory.group_members()
+contacts.refresh()
+assert len(child.rows)==1 and child.rows[0]['key'].startswith('v:5:')
+assert directory.roles['5']['rules']==dict(levels=[9])
+directory.presence={}
+directory.group_members()
+contacts.refresh()
+assert len(child.rows)==15
+child.revision='same'
+child.close()
+count_before=len(requests)
+contacts.open_player('5')
+reopened=show_child(views[-1],frames)
+assert len(requests)==count_before and reopened.revision=='same' and len(reopened.rows)==15
+assert frames[-1]['position']==[]
+reopened.close()
+assert contacts.active()
+# Delta replies preserve the omitted sections and only invalidate actual changes.
+directory.presence=dict(cursor='A',ids=[public],players={},rooms=[])
+directory.request_presence()
+assert 'since=A' in requests[-1][0]
+requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='B',players={public:dict(cd=123)}))))
+assert directory.presence['ids']==[public] and directory.presence['players'][public]['cd']==123
+count_before=len(frames)
+directory.request_presence()
+requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='B'))))
+assert len(frames)==count_before
+assert contacts.active()
+contacts.detach()
+assert mod._directory is None and directory.panel is None
+mod._roster_ui=None
+assert not hasattr(room,'panel')
 assert not root.children and not another.view and not panel.view
 ctm_roster.app=old_app
 ctm_roster._registered=False
@@ -655,7 +869,8 @@ try:
     tank.isReadyToPrebattle = lambda: True
     mod.export_hangar(False)
     detail = json.load(urllib2.urlopen(endpoint+'&name=Player_2'))['players'][0]['tanks'][0]
-    assert detail['state'] == 'ready' and 'progress' not in detail
+    assert len(updates)==2, 'automatic exports must stay silent'
+    assert detail['state'] == 'ready' and 'progress' not in detail and 'elite' not in detail
     assert u'Командир' in detail['body']
     assert u'элитная' not in detail['body'] and u'открыто' not in detail['body']
     assert u'Элита' not in mod.quick_text(dict(body=u'Танк\nэлитная  •  открыто 4/4\nЭкипаж 4/4'))
@@ -759,9 +974,9 @@ try:
     sys.modules['BigWorld'].fetchURL=lambda url,cb,headers,timeout,method,body:messages.append(json.loads(body))
     mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
     # Battle entry disposes the roster, player windows and outstanding loads.
-    mod._active=fort
-    fort.room=None  # The room leave was already sent by the lobby.
-    parent=fort.panel=ctm_roster.Panel(mod,fort)
+    mod._roster_ui=ctm_roster
+    fort=mod._directory=mod.ClanRoom()
+    parent=fort.panel
     disposed=[]
     parent.view=Obj(destroy=lambda:disposed.append('roster'))
     child=parent.children['1']=ctm_roster.Panel(mod,fort,parent,'1',1)
@@ -771,7 +986,8 @@ try:
     ctm_roster._pending[pending.window_name]=pending
     mod.battle_start()
     assert disposed==['player','roster'] and not ctm_roster._pending
-    assert mod._active is None and fort.panel is None and not parent.children
+    assert mod._active is None and mod._directory is None and fort.panel is None and not parent.children
+    mod._roster_ui=None
     mod.pause()
     mod.battle_start()
     assert len(messages)==2 and messages[-1]['battle'] and messages[-1]['card'] is None

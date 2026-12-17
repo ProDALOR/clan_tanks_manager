@@ -5,7 +5,7 @@ button,input,select,a{font:inherit;color:inherit;background:none;border:0;text-d
 button,select,a{cursor:pointer}button{padding:0}button:hover,a:hover{color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .wrap{width:min(1216px,92%);margin:auto}header{background:#16171a;border-bottom:1px solid #28292e}
-button,i,#stats,.stat,.section,.eyebrow,label,.bottom,#pages,.identity,.tank,.crew,.status,#source{display:flex;align-items:center}
+button,i,.section,label,#pages,.identity,.tank,.crew,.status,#source{display:flex;align-items:center}
 
 #help{margin-left:auto;font-size:14px;gap:9px;color:#ddd}#help:hover{color:var(--accent)}
 i{display:inline-flex;flex-shrink:0}i svg{width:19px;height:19px}
@@ -14,14 +14,14 @@ i{display:inline-flex;flex-shrink:0}i svg{width:19px;height:19px}
 body{background:radial-gradient(ellipse at 70% 22%,#25232455,transparent 55%),#101114}
 i{display:inline-flex}i svg{width:18px;height:18px}
 .title,#rooms,.filters,.caption,.member,.player,.meta,.spec,.tier,#source{display:flex;align-items:center}
-.title{padding:24px 0 16px;gap:14px}.picker{position:relative}.crest{width:38px;display:block}
+.title{padding:24px 0 16px;gap:14px}
 select,input{appearance:none;min-width:0;width:100%;padding:0 32px 0 14px;height:34px;font-size:14px;border:1px solid #37393f;border-radius:8px;background:#1d1f24}
-.picker select{background:none;border:0;height:48px;color:white;font-size:29px;font-weight:750;letter-spacing:-.7px}
+
 option{background:#1b1d22;color:white;font-size:15px}
 label:has(select):after{content:'';position:absolute;right:15px;top:calc(50% - 5px);width:6px;height:6px;transform:rotate(45deg);border:solid #a8abb1;border-width:0 2px 2px 0;pointer-events:none}
 #source{margin-left:auto;color:var(--dim);font-size:13px;gap:7px}#source i{color:var(--accent)}
 #refresh,#close{border:1px solid #373a40;background:#222429;width:36px;height:36px;border-radius:8px;justify-content:center}
-.spin svg{animation:rotate .7s linear infinite}@keyframes rotate{to{transform:rotate(360deg)}}
+
 #rooms{gap:26px;overflow:auto;border-bottom:1px solid var(--border)}
 #rooms button{gap:9px;white-space:nowrap;color:#c6c8ce;padding:12px 0 15px;border-bottom:2px solid transparent;font-weight:600}
 #rooms button.on,#rooms button:hover{color:var(--accent);border-color:currentColor}#rooms small,.caption span{font-size:12px;background:#2c2d32;padding:2px 7px;border-radius:5px;color:#c7c9d0}
@@ -64,14 +64,13 @@ dialog{color:white;width:min(600px,95vw);padding:0;max-height:88vh;overflow:auto
 .inner{padding:14px}#close{float:right}p{color:#d0d2d7;line-height:1.5}
 @media(max-width:980px){#garage{grid-template-columns:repeat(3,1fr)}.filters .search{flex:1.65}#board{gap:14px}.info{padding:20px;min-height:264px}.spec div{padding:0 7%}.spec strong{font-size:14px}.scene img{right:-2%}}
 @media(max-width:760px){
-#help{font-size:12px}.title{padding:10px 0;gap:7px}.picker select{font-size:20px;padding-left:9px}.crest{width:28px}#source{font-size:11px}.picker{max-width:52%}#rooms{gap:20px;font-size:14px}
+#help{font-size:12px}.title{padding:10px 0;gap:7px}#source{font-size:11px}#rooms{gap:20px;font-size:14px}
 .filters{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:14px 0}.filters .search{grid-column:span 2}#reset{grid-column:3;grid-row:1;justify-content:center}select,input{font-size:13px;height:38px}select{padding-left:8px;padding-right:22px}label:has(select):after{right:9px}
 #board{display:block}aside{position:static;margin-bottom:12px}aside .caption{padding:8px 12px;font-size:16px}#roster{display:flex;overflow-x:auto}.member{flex:0 0 172px;gap:6px;padding:7px 10px;min-height:59px;font-size:13px}.who small{font-size:11px}.thumb{height:39px}
 .scene{bottom:106px}.info{padding:16px;min-height:235px}h1{font-size:27px}.scene img{width:61%;top:0;right:-2%}.spec{grid-template-columns:1fr 1fr;gap:10px 0;padding:12px 0}.spec div{padding:0 15px}.spec strong{font-size:14px}.meta{font-size:12px}.player{font-size:13px}#more{font-size:12px;padding:9px}.status{margin:13px 0}
 #garage{grid-template-columns:repeat(2,1fr);gap:8px}.tile{height:124px}.tile strong{font-size:12px}.inner{padding:18px}
 }
 
-.picker i svg{width:32px;height:36px;color:var(--accent)}
 .actions{margin-top:auto;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .follow{color:#ff9b79;font-size:13px;font-weight:600;background:#17191ed9;padding:8px;border-radius:6px}
 .catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:18px;margin:24px 0;align-items:start}
@@ -82,7 +81,7 @@ dialog{color:white;width:min(600px,95vw);padding:0;max-height:88vh;overflow:auto
 .spec{grid-template-columns:1fr 1fr 1.65fr 1fr}.spec div{padding:0 12px}.spec strong{overflow-wrap:anywhere}
 dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#ced0d5;font-size:13px}dialog summary{color:var(--accent);cursor:pointer;padding:14px 0}
 #rooms{scrollbar-width:thin;scrollbar-color:#49464a transparent}
-@media(max-width:760px){.spec{grid-template-columns:1fr 1fr}.spec strong{font-size:12px}.picker i svg{width:22px}.picker select{font-size:17px}.roomCard{padding:13px}}
+@media(max-width:760px){.spec{grid-template-columns:1fr 1fr}.spec strong{font-size:12px}.roomCard{padding:13px}}
 
 .teamHead,.teamRow,.teamRow>span,.confirm,.slot,.slots,.slotWrap,.ammo,.ammo>span{display:flex;align-items:center}
 .teamHead{gap:7px;margin:9px 0;flex-wrap:wrap}
@@ -143,12 +142,9 @@ button.teamRow:hover,button.teamRow:focus-visible{background:linear-gradient(90d
 .inRoom>*{grid-column:1/-1;min-width:0}
 .inRoom .title{grid-column:1;grid-row:1;padding:6px 16px 6px 0}
 
-.inRoom .picker select{height:36px;font-size:20px}
-.inRoom .picker i svg{width:24px}
 .inRoom #rooms button{font-size:14px;padding:7px 0}
 .inRoom .teamHead{margin:8px 0}
 .inRoom .teamHead h1{font-size:22px}
-
 
 button.teamRow{min-height:56px}
 .selection img{height:54px;width:86px}
@@ -164,7 +160,6 @@ button.teamRow{min-height:56px}
 
 @media(max-width:760px){
 
-.inRoom .picker select{height:36px}
 .inRoom .title{padding:5px 0}
 
 .inRoom .teamHead{margin:8px 0;gap:6px}
@@ -366,7 +361,7 @@ main.wrap{padding-bottom:32px}
 .counts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin-bottom:10px}
 .count{justify-content:space-between;border-radius:7px;background:#1b1f26;border:1px solid #353942;padding:7px 12px;font-size:13px;color:#c6cdd6}
 .count b{font-size:16px}
-.count.yes b{color:#79e3ab}.count.no b{color:#ffba72}.count.bad b{color:#ff8878}
+.count.yes b{color:#79e3ab}.count.no b{color:#ffba72}
 .count[aria-pressed=true]{border-color:#dc623a;background:#f253221f;color:#ff9b79}
 .team .lastSignal{gap:9px}.lastSignal small,.pulse{color:var(--dim);font-size:11px}
 .lastSignal small{white-space:nowrap}
@@ -392,13 +387,9 @@ main.wrap{padding-bottom:32px}
  .counts{grid-auto-flow:row;grid-template-columns:repeat(3,1fr)}
  .count{font-size:11px;padding:4px;gap:3px}.count b{font-size:13px}
 
-
-
  .teamRow .affiliation{display:inline;margin-left:4px;font-size:11px}
 
-
 }
-
 
 @media(max-width:760px){
  .inlineKit .labels small{font-size:11px;overflow-wrap:anywhere;hyphens:auto}
@@ -443,7 +434,7 @@ main.wrap{padding-bottom:32px}
 .nation{gap:5px}.nation img{width:24px;height:16px;object-fit:contain}
 .noSelection{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;padding:14px 18px;border-radius:8px;background:#1a1e25;color:#b5c0ca;font-size:14px}
 .noSelection .player{margin:0}
-.crewWarning{margin:-5px 0 11px;color:#ff9b79}
+
 #preview .meta{flex-wrap:wrap;max-width:49%}
 #preview .info .actions{max-width:55%}
 @media(max-width:760px){
@@ -503,7 +494,7 @@ main.wrap{padding-bottom:32px}
 .installButton:hover,.installActions button:hover{background:#d64d23;color:white}
 .installButton{margin-left:auto}
 .installButton svg{width:16px;height:16px}
-.downloadLink{font:inherit}
+
 .installer{white-space:normal;text-align:left;width:min(510px,94vw);background:#191d24;border:1px solid #343943;border-radius:10px}
 .installer .dismiss{float:right;font-size:24px;color:var(--dim);padding:0 6px}
 .installer strong,.installer a{font-size:12px;letter-spacing:1px;color:var(--accent)}
@@ -545,7 +536,7 @@ main.wrap{padding-bottom:32px}
 .evHead>div:first-child{flex:1;min-width:190px}
 .evHead h2,.evEmpty h2{margin:0;font-size:clamp(20px,2vw,26px);font-weight:650;overflow-wrap:anywhere}
 .evSeason{display:flex;flex-wrap:wrap;gap:5px 16px;color:#ff9974;font-weight:600;font-size:13px;margin-bottom:6px;overflow-wrap:anywhere}
-.evSeason span,.evTotals,.evGuide,.evStamp,.evUnknown,.evState{color:var(--dim);font-weight:400}
+.evSeason span,.evTotals,.evGuide,.evUnknown,.evState{color:var(--dim);font-weight:400}
 .evTotals{text-align:right;font-size:12px}.evTotals strong{display:block;color:white;font-size:23px}
 .evTotals small{font-size:16px;color:var(--dim)}
 .evTools{padding:7px 10px;gap:6px}
@@ -594,22 +585,18 @@ main.wrap{padding-bottom:32px}
 .grid .tile strong{bottom:5px;font-size:12px;line-height:16px}
 .grid .tile strong{left:6px;right:5px}
 
-
 #preview .actions{padding:0;margin:3px 0 0;min-height:0}
 #preview .player,#preview .meta{gap:5px;font-size:13px;flex-wrap:wrap;max-width:55%}
 #preview .player{overflow-wrap:anywhere}
 #preview .spec strong,.inlineKit .labels small{margin-top:2px}
 #preview .spec div{padding:0 9px}
 #preview .meter{margin-top:3px}
-#preview .crewWarning,#preview .invalid{font-size:12px}
+#preview .invalid{font-size:12px}
 .inlineKit .labels .slotWrap{min-width:0;gap:2px}
 .inlineKit .labels small{max-width:100%;overflow-wrap:anywhere}
 .inlineKit .slot img,.inlineKit .ammo img{object-fit:contain;max-height:32px}
 @media(min-width:761px){
  .list .tile{height:42px}.list .tile img{height:39px}
-
-
-
 
 }
 @media(max-width:760px){
@@ -638,7 +625,6 @@ main.wrap{padding-bottom:32px}
 
 @media(max-width:760px){
  .team .teamHead{margin:6px 0;gap:5px}
-
 
  .team .teamRow .identity{font-size:13px;gap:5px}
  .team .teamRow .selection small:not(.invalid,.vehicleFault){display:inline;margin-left:5px}

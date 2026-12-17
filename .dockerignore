@@ -24,7 +24,7 @@ client/**
 !client/mod_clan_cards.py
 !client/tooltip/
 !client/tooltip/*.png
-!client/progress.js
+!client/ctm_models.py
 
 !client/ctm_roster.py
 !client/scaleform/

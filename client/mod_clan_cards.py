@@ -2,11 +2,16 @@
 import json
 import re
 import time
-import traceback
+
+if __name__.startswith('gui.mods.'):
+    from gui.mods.ctm_models import event_tasks, task_count
+else:
+    from ctm_models import event_tasks, task_count
 
 CONFIG = 'mods/configs/clan_cards.json'
 _hooks = []
 _active = None
+_directory = None
 _config = None
 _exporting = False
 _timer = None
@@ -20,10 +25,8 @@ def notice(message):
     try:
         from gui import SystemMessages
         SystemMessages.pushMessage(message.encode('utf8'))
-    except ImportError:
-        pass
     except Exception:
-        traceback.print_exc()
+        pass
 
 
 _started = 0
@@ -37,10 +40,9 @@ _epoch = 0
 _space = None
 _start_timer = _batch_timer = None
 _events = []
-_metrics = {}
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.43'
+VERSION = '0.6.53'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -54,34 +56,16 @@ def allowed():
     return player is not None and getattr(player, 'arena', None) is None
 
 
-def measured(fn):
-    def run(*args, **kwargs):
-        start = time.clock()
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            ms = (time.clock() - start) * 1000
-            now = time.time()
-            since, count, total, peak = _metrics.get(fn.__name__, (now, 0, 0, 0))
-            count, total, peak = count + 1, total + ms, max(peak, ms)
-            if now - since >= 60 or fn.__name__ in ('activate', 'send_hangar'):
-                print '[Clan Tanks Manager] %s n=%d avg=%.2f ms max=%.2f ms' % (fn.__name__, count, total/count, peak)
-                _metrics.pop(fn.__name__, None)
-            else:
-                _metrics[fn.__name__] = since, count, total, peak
-    return run
-
-
 def next_sequence():
     global _sequence
     _sequence = max(_sequence + 1, long(time.time() * 1000000))
     return _sequence
 
 
-def progress(value, result=None):
+def finish_export(manual, result):
     global _exporting
-    if result:
-        _exporting = False
+    _exporting = False
+    if manual:
         elapsed = max(0, time.time() - _started)
         notice(u'%s • %s • %.1f с • пропущено %d' %
                (time.strftime('%H:%M:%S'), result, elapsed, _skipped))
@@ -226,6 +210,16 @@ def stat_value(value):
     return font(value, WAITING, 13)
 
 
+def directive_image(code, size):
+    if not isinstance(code, basestring) or not code:
+        return u''
+    code = re.sub(r'^(commander|gunner|driver|radioman|loader)_', '', code)
+    code = {'naturalCover':'camouflage', 'additionalInvisibilityDevice':'additInvisibilityDevice'}.get(code, code)
+    if not code.endswith('BattleBooster'):
+        code += 'BattleBooster'
+    return game_image('icons/quests/bonuses/big', code, size, size)
+
+
 def setup_rows(setup):
     for key, title in GROUPS:
         items = setup.get(key)
@@ -237,7 +231,8 @@ def setup_rows(setup):
             if not isinstance(item, dict) or (shell and item.get('count') == 0):
                 continue
             code = item.get('icon')
-            icon = game_image('icons/shell/big' if shell else 'icons/artefact', code, 42, 42)
+            icon = (directive_image(code, 42) if key == 'battleBoosters' else
+                    game_image('icons/shell/big' if shell else 'icons/artefact', code, 42, 42))
             variant = item.get('variant') if key == 'optDevices' else None
             if not icon:
                 name = clean(item.get('name') or u'—')
@@ -260,7 +255,7 @@ _perk_icons = None
 
 
 def perk_icons():
-    # Resolve localized names from existing room snapshots, including older mods.
+    # Resolve localized skill names in room snapshots.
     global _perk_icons
     if _perk_icons is None:
         icons = {}
@@ -288,7 +283,6 @@ def perk_icons():
         except (ImportError, AttributeError, TypeError):
             pass
         _perk_icons = icons
-        hover_log('skill icons cached: %d' % len(icons))
     return _perk_icons
 
 
@@ -364,7 +358,6 @@ def quick_text(card, model=None, age=None):
     return u'\n'.join(lines)
 
 
-@measured
 def post_sync(room, player, card, callback, battle=False):
     import BigWorld
     global _room_signal, _visit
@@ -379,7 +372,6 @@ def post_sync(room, player, card, callback, battle=False):
         card['checkHangar'] = True
     def received(response):
         if battle:
-            print '[Clan Tanks Manager] Battle close HTTP', getattr(response, 'responseCode', '?')
             return
         if epoch != _epoch or not allowed():
             return
@@ -391,14 +383,13 @@ def post_sync(room, player, card, callback, battle=False):
                     _export_due.pop(account_helpers.getAccountDatabaseID(), None)
                     schedule_export(1.0)
         except Exception:
-            traceback.print_exc()
+            pass
         callback(response)
     headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
     body = json.dumps(dict(room=room, player=player, card=card, seq=next_sequence(), visit=_visit, battle=battle), ensure_ascii=False, separators=(',', ':')).encode('utf8')
     BigWorld.fetchURL(str(_config['url']), received, headers, 4.0, 'POST', body)
 
 
-@measured
 def selection_changed(*args, **kwargs):
     if not allowed():
         return
@@ -437,14 +428,14 @@ def selection_heartbeat():
         try:
             selection_changed()
         except Exception:
-            traceback.print_exc()
+            pass
 
 
 def safe_changed(*args, **kwargs):
     try:
         selection_changed()
     except Exception:
-        traceback.print_exc()
+        pass
 
 
 
@@ -482,6 +473,7 @@ def snapshot(vehicle, selected, setup=None, encoded=None):
     if selected is not None:
         card['setup'] = setup if setup is not None else compact_setup(vehicle)
     if selected is None:
+        # Still required on the wire by deployed /v1/hangars servers.
         card.update(schema=2, name=clean(vehicle.userName), level=int(vehicle.level), elite=bool(vehicle.isElite),
                     state=readiness(vehicle), crew=crew,
                     type=clean(getattr(vehicle, 'type', ''))[:30],
@@ -530,11 +522,10 @@ def upload_body(data, encoded=None):
     return raw, False
 
 
-@measured
-def send_hangar(owner, cards, full=False, encoded=None):
+def send_hangar(owner, cards, full=False, encoded=None, manual=False):
     if not allowed():
         return
-    epoch, sent = _epoch, time.clock()
+    epoch = _epoch
     started = _started
     # Hold the timer across a space reload while this request is in flight.
     _export_due[owner] = time.time() + 21.0
@@ -561,15 +552,14 @@ def send_hangar(owner, cards, full=False, encoded=None):
             _export_due[owner] = max(_export_due.get(owner, 0), started + 300.0)
         if epoch != _epoch or not allowed():
             return
-        print '[Clan Tanks Manager] Hangar HTTP', code, '%.1f ms' % ((time.clock()-sent)*1000)
         # A proxy can reject a binary body. Keep the same API and disable compression for this session.
         if compressed and code in (400, 415):
             _compress_upload = False
-            send_hangar(owner, cards, full, encoded)
+            send_hangar(owner, cards, full, encoded, manual)
             return
         if code == 409 and 'base' in data:
             _last_upload = None
-            send_hangar(owner, cards, True, encoded)
+            send_hangar(owner, cards, True, encoded, manual)
             return
         if code == 200:
             _last_upload = None
@@ -580,14 +570,13 @@ def send_hangar(owner, cards, full=False, encoded=None):
             except Exception:
                 pass
             sync_progress()
-            progress(100, u'Clan Tanks Manager • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
+            finish_export(manual, u'Clan Tanks Manager • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
         else:
             if _publishing and (not isinstance(code, (int, long)) or code <= 0 or code >= 500 or code in (408, 429)):
-                progress(0, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повтор через 30 с' % code)
+                finish_export(manual, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повтор через 30 с' % code)
                 schedule_export(30.0)
             else:
-                progress(0, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повторить — F9' % code)
-    print '[Clan Tanks Manager] Upload', len(data['tanks']), 'tanks,', len(body), 'bytes', 'zlib64' if compressed else 'json'
+                finish_export(manual, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повторить — F9' % code)
     BigWorld.fetchURL(_base + '/v1/hangars', received, headers, 20.0, 'POST', body)
 
 
@@ -619,7 +608,7 @@ def auto_export():
         if export_hangar(False):
             delay = 300.0
     except Exception:
-        traceback.print_exc()
+        pass
     if _timer is None:
         schedule_export(delay)
 
@@ -649,7 +638,6 @@ def export_hangar(local=True):
     encoded = {} if _publishing else None
     cards = []
 
-    @measured
     def batch():
         global _skipped, _batch_timer
         if epoch != _epoch:
@@ -660,7 +648,7 @@ def export_hangar(local=True):
             return
         try:
             if owner != account_helpers.getAccountDatabaseID() or getattr(BigWorld.player(), 'arena', None) is not None:
-                progress(0, u'Clan Tanks Manager • Сбор прерван')
+                finish_export(local, u'Clan Tanks Manager • Сбор прерван')
                 if _publishing:
                     schedule_export(15.0)
                 return
@@ -677,21 +665,20 @@ def export_hangar(local=True):
             if local:
                 with open('mods/configs/clan_cards_hangar.json', 'wb') as output:
                     output.write(json.dumps(cards, ensure_ascii=False, indent=2).encode('utf8'))
-                print '[Clan Tanks Manager] Exported:', len(cards)
             if _publishing:
                 valid = [card for card in cards if 'state' in card]
                 if valid:
-                    send_hangar(owner, valid, encoded=encoded)
+                    send_hangar(owner, valid, encoded=encoded, manual=local)
                     return
-                progress(0, u'Clan Tanks Manager • Нет данных для отправки')
+                finish_export(local, u'Clan Tanks Manager • Нет данных для отправки')
                 return
-            progress(100, u'Clan Tanks Manager • Сохранено машин — %d' % total)
+            finish_export(local, u'Clan Tanks Manager • Сохранено машин — %d' % total)
         except Exception:
-            progress(0, u'Clan Tanks Manager • Ошибка обновления')
-            traceback.print_exc()
+            finish_export(local, u'Clan Tanks Manager • Ошибка обновления')
     _started, _skipped = time.time(), 0
     _exporting = True
-    notice(u'%s • Clan Tanks Manager • Начало сбора • машин %d' % (time.strftime('%H:%M:%S'), total))
+    if local:
+        notice(u'%s • Clan Tanks Manager • Начало сбора • машин %d' % (time.strftime('%H:%M:%S'), total))
     batch()
     return True
 
@@ -734,23 +721,26 @@ def squad_vehicle(slot, player):
             pass
 
 
-@measured
 def roster(view, kind, roles=None):
     entity = view.prbEntity
     result = {}
     if kind in ('fort', 'comp7', 'squad'):
         number, unit = entity.getUnit()
         squad = kind in ('comp7', 'squad')
-        slots = {}
-        if squad:
+        slots, positions = {}, {}
+        players = entity.getPlayers()
+        if squad or (roles is not None and any(getattr(p,'slotIdx',None) is None and
+                                               player_flag(p,'isInSlot') is not False for p in players.itervalues())):
             try:
-                for slot in entity.getSlotsIterator(number, unit):
+                for index, slot in enumerate(entity.getSlotsIterator(number, unit)):
                     if slot.player:
-                        slots[str(slot.player.dbID)] = slot
+                        key = str(slot.player.dbID)
+                        slots[key] = slot
+                        positions[key] = index
             except (AttributeError, TypeError, KeyError):
                 pass
         number = number or entity.getID()
-        for pid, p in entity.getPlayers().iteritems():
+        for pid, p in players.iteritems():
             if p.isInvite():
                 continue
             cd = squad_vehicle(slots.get(str(pid)), p) if squad else None
@@ -763,11 +753,16 @@ def roster(view, kind, roles=None):
             result[str(pid)] = (clean(p.name), cd, ready_flag(p))
             if roles is not None:
                 assigned = player_flag(p, 'isInSlot')
-                roles[str(pid)] = dict(commander=player_flag(p, 'isCommander'),
+                slot = getattr(p, 'slotIdx', None)
+                if assigned is False:
+                    slot = None
+                elif not isinstance(slot, (int, long)) or not 0 <= slot < 64:
+                    slot = positions.get(str(pid))
+                roles[str(pid)] = dict(commander=player_flag(p, 'isCommander'), slot=slot,
                                        group=None if assigned is None else 'main' if assigned else 'reserve')
     else:
         number = entity.getID()
-        for key, group in entity.getRosters().iteritems():
+        for key, group in sorted(entity.getRosters().iteritems()):
             for p in group:
                 vehicle = p.getVehicle() if p.isVehicleSpecified() else None
                 cd = vehicle.intCD if vehicle else None
@@ -784,7 +779,7 @@ def roster(view, kind, roles=None):
                         pass
                     if vehicle and player_flag(vehicle, 'isObserver'):
                         role = 'observer'
-                    roles[str(p.dbID)] = dict(commander=player_flag(p, 'isCommander'), group=role)
+                    roles[str(p.dbID)] = dict(commander=player_flag(p, 'isCommander'), group=role, slot=len(result)-1)
     if not number:
         return None, {}
     return dict(kind=kind, id=str(number)), result
@@ -881,7 +876,7 @@ def visible_members(names):
     return rows
 
 
-class SquadView(object):
+class UnitView(object):
     def __init__(self, entity):
         self.prbEntity = entity
 
@@ -896,16 +891,25 @@ def watch_squads():
     from gui.prb_control.entities.base.squad.entity import SquadEntity
     _room_timer = BigWorld.callback(4.0, watch_squads)
     dispatcher = g_prbLoader.getDispatcher()
-    entity = dispatcher.getEntity() if dispatcher else None
+    if not dispatcher:
+        return
+    entity = dispatcher.getEntity()
     if _active:
-        if not isinstance(_active.view, SquadView) or _active.view.prbEntity is entity:
+        if not isinstance(_active.view, UnitView) or _active.view.prbEntity is entity:
             return
         old, _active = _active, None
         old.close()
-    if isinstance(entity, SquadEntity) and not getattr(BigWorld.player(), 'arena', None):
+    if getattr(BigWorld.player(), 'arena', None):
+        return
+    if isinstance(entity, SquadEntity):
         kind = 'comp7' if 'comp7' in type(entity).__module__ else 'squad'
-        _active = Room(SquadView(entity), kind)
-        _active.tick()
+    else:
+        from gui.prb_control.entities.stronghold.unit.entity import StrongholdEntity
+        if not isinstance(entity, StrongholdEntity):
+            return
+        kind = 'fort'
+    _active = Room(UnitView(entity), kind)
+    _active.tick()
 
 
 def lookup(text, names):
@@ -946,8 +950,6 @@ class Room(object):
         self.waiting = {}
         self.lookups = {}
         self.snapshots = {}
-        self.web_only = False
-        self.panel = None
         self.roles = {}
         self.hover = None
         self.retry_after = 0
@@ -962,21 +964,14 @@ class Room(object):
     def request(self, card, callback):
         post_sync(self.room, self.player, card, callback)
 
-    def close_panel(self):
-        if self.panel:
-            self.panel.close()
-            self.panel = None
-
     def close(self):
         import BigWorld
-        self.close_panel()
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
         self.hover = None
         if self.room:
             self.request(None, lambda response: None)
 
-    @measured
     def tick(self):
         import BigWorld
         self.timer = None
@@ -988,6 +983,11 @@ class Room(object):
             if getattr(BigWorld.player(), 'arena', None) is not None:
                 self.cards.clear()
                 return
+            if self.kind == 'fort' and isinstance(self.view, UnitView):
+                from gui.prb_control.dispatcher import g_prbLoader
+                dispatcher = g_prbLoader.getDispatcher()
+                if not dispatcher or dispatcher.getEntity() is not self.view.prbEntity or not self.view.prbEntity:
+                    return
             roles = {}
             room, names = roster(self.view, self.kind, roles)
             if not room or self.player not in names:
@@ -996,9 +996,8 @@ class Room(object):
                 if self.roster_missing is None:
                     self.roster_missing = time.time()
                 elif time.time() - self.roster_missing >= 2:
-                    self.close_panel()
                     self.cards.clear()
-                    self.names.clear()
+                    self.names = {}
                     self.lookups.clear()
                     self.snapshots.clear()
                     self.waiting.clear()
@@ -1008,7 +1007,6 @@ class Room(object):
             self.roster_missing = None
             if room != self.room:
                 self.rules = self.rules_key = None
-                self.close_panel()
                 self.cards.clear()
                 self.vehicle_events.clear()
                 self.lookups.clear()
@@ -1025,17 +1023,6 @@ class Room(object):
                         names[pid] = name, event_cd, ready
             previous_names = self.names
             self.room, self.names, self.roles = room, names, roles
-            if self.panel:
-                try:
-                    self.panel.poll()
-                except Exception:
-                    traceback.print_exc()
-            if _roster_ui and not self.panel:
-                import sys
-                self.panel = _roster_ui.Panel(sys.modules[__name__], self)
-                if self.kind != 'squad':
-                    panel = self.panel
-                    BigWorld.callback(.25, lambda: panel.toggle() if self.panel is panel and not panel.touched else None)
             for pid in set(self.cards) | set(self.waiting) | set(self.lookups):
                 if pid not in names:
                     self.cards.pop(pid, None)
@@ -1049,7 +1036,11 @@ class Room(object):
             empty = not cd and (not squad or self.player in self.vehicle_events)
             candidate = vehicle.intCD if squad and not cd and not empty and vehicle else None
             if cd and (not vehicle or vehicle.intCD != cd):
-                vehicle = inventory().get(cd)
+                try:
+                    vehicle = inventory().get(cd)
+                except Exception:
+                    # A rebuilding inventory must not interrupt the team heartbeat.
+                    vehicle = None
             sent = time.time()
             current_setup = compact_setup(vehicle) if cd and vehicle and vehicle.intCD == cd else None
             # Division settings can arrive after the initial roster, even
@@ -1113,7 +1104,6 @@ class Room(object):
             self.refresh_tooltips()
         except Exception:
             if not self.warned:
-                traceback.print_exc()
                 self.warned = True
 
     def receive(self, room, sent, response):
@@ -1148,16 +1138,15 @@ class Room(object):
             self.warned = False
         except Exception:
             if not self.warned:
-                print '[Clan Tanks Manager] Sync failed:', getattr(response, 'responseCode', '?')
                 self.warned = True
             self.retry_after = time.time() + 3
 
     def lookup_card(self, pid, preview=None):
-        if not _base or not self.room or pid not in self.names or self is not _active or not allowed():
+        if not _base or not self.room or pid not in self.names or (self is not _active and self is not _directory) or not allowed():
             return
         import BigWorld
         room, cd = self.room, preview or self.names[pid][1] or 0
-        if not cd and (self.web_only or self.kind not in ('squad', 'comp7') or pid in self.vehicle_events):
+        if not cd and (self.kind not in ('squad', 'comp7') or pid in self.vehicle_events):
             return
         now = time.time()
         stamp, live = self.cards.get(pid, (0, {}))
@@ -1176,68 +1165,41 @@ class Room(object):
             self.waiting[pid] = token
 
         def current():
-            return (self is _active and self.room == room and allowed() and
+            return ((self is _active or self is _directory) and self.room == room and allowed() and
                     self.lookups.get(pid) is token and pid in self.names and
                     (preview or (self.names[pid][1] or 0) == cd) and (cd or pid not in self.vehicle_events))
 
-        def fetch_snapshot():
-            # The deployed website also exposes an exact single-vehicle read.
-            # Never send the mod credential to a public web route.
-            if not cd:
-                return
-            import hashlib
-            public = hashlib.sha256(str(pid)).hexdigest()[:16]
-            url = '%s/api/tank/%s/%d' % (_base, public, cd)
-            BigWorld.fetchURL(str(url), lambda r: received(r, True), [], 2.0, 'GET')
-
-        def received(response, web=False):
+        def received(response):
             if not current():
                 return
             try:
                 code = response.responseCode
-                if not web and code in (404, 405):
-                    self.web_only = True
-                    fetch_snapshot()
-                    return
                 card = json.loads(response.body) if code == 200 and len(response.body) <= 131072 else None
-                if web and isinstance(card, dict):
-                    card = dict(cd=card.get('cd'), body=card.get('body'), age=0, snapshot=True,
-                                setup=(card.get('details') or {}).get('loadout'))
                 if valid_card(card) and card.get('cd') and (not cd or card['cd'] == cd) and usable_card(card):
                     if (card.get('snapshot') or preview) and cd:
-                        # Keep only what the tooltip renders, including on web fallback.
-                        gear = card.get('setup') or {}
-                        card['setup'] = {key: [{k: item[k] for k in ('icon','name','variant','count') if k in item}
-                            for item in gear[key][:6] if isinstance(item, dict)]
-                            for key, _ in GROUPS if isinstance(gear.get(key), list)}
                         if len(self.snapshots) >= 32:
                             del self.snapshots[min(self.snapshots, key=lambda k:self.snapshots[k][0])]
                         self.snapshots[pid, cd] = (now, card)
-                        hover_log('tank snapshot received' if web else 'compact snapshot received')
                     elif not card.get('snapshot'):
                         stamp = now - max(0, card['age']) / 1000.
                         previous, old = self.cards.get(pid, (0, {}))
                         if stamp >= previous or not usable_card(old):
                             self.cards[pid] = (stamp, card)
-                            hover_log('live player card received')
                 elif not preview:
                     self.waiting[pid] = (cd, 0)
                 self.refresh_tooltips()
-            except Exception as error:
-                hover_log('lookup response: ' + type(error).__name__)
+            except Exception:
+                pass
 
         try:
-            if self.web_only:
-                fetch_snapshot()
-            else:
-                data = dict(room=room, player=pid)
-                if cd:
-                    data['cd'] = cd
-                url = _base + ('/v1/tank' if cd else '/v1/player')
-                headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
-                BigWorld.fetchURL(str(url), received, headers, 2.0, 'POST', json.dumps(data))
-        except Exception as error:
-            hover_log('lookup: ' + type(error).__name__)
+            data = dict(room=room, player=pid)
+            if cd:
+                data['cd'] = cd
+            url = _base + ('/v1/tank' if cd else '/v1/player')
+            headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
+            BigWorld.fetchURL(str(url), received, headers, 2.0, 'POST', json.dumps(data))
+        except Exception:
+            pass
 
     def state(self, pid):
         name, cd, ready = self.names[pid]
@@ -1269,22 +1231,23 @@ class Room(object):
         return (name, cd, ready, message, None, False, False)
 
     def refresh_tooltips(self):
-        if self is not _active:
+        if self is not _active and self is not _directory:
             return
-        if self.panel:
+        if self is _directory and self.panel:
             self.panel.refresh()
         if self.hover:
             manager, pid, mode, old = self.hover
             if pid not in self.names:
                 self.hover = None
             else:
+                self.lookup_card(pid)
                 current = self.state(pid)
                 if old != current:
                     self.hover = (manager, pid, mode, current)
                     try:
                         redraw(manager, complex_text(self.read(pid)), mode)
-                    except Exception as error:
-                        hover_log('refresh: ' + type(error).__name__)
+                    except Exception:
+                        pass
         renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
         if not renderer or not hasattr(self.view, renderer):
             return
@@ -1298,8 +1261,8 @@ class Room(object):
                 self.view._showRosters(entity, entity.getRosters())
             else:
                 self.view._updateMembersData()
-        except Exception as error:
-            hover_log(self.kind + ' refresh failed: ' + type(error).__name__)
+        except Exception:
+            pass
 
     def read(self, pid, full_name=None, persistent=False):
         if pid not in self.names:
@@ -1343,7 +1306,7 @@ def unit_vehicle_changed(original):
                     active.vehicle_events[str(dbID)] = (cd, time.time())
                 active.wake()
         except Exception:
-            traceback.print_exc()
+            pass
         return result
     return on_change
 
@@ -1356,12 +1319,18 @@ def bind(cls, kind):
             if _space is None:
                 return result
             try:
+                if (_active and kind == 'fort' and _active.kind == kind and
+                        getattr(_active.view, 'prbEntity', None) is view.prbEntity):
+                    _active.view = view
+                    _active.tooltip_state = ()
+                    _active.wake()
+                    return result
                 if _active:
                     _active.close()
                 _active = Room(view, kind)
                 _active.tick()
             except Exception:
-                traceback.print_exc()
+                pass
             return result
         return populate
 
@@ -1369,11 +1338,17 @@ def bind(cls, kind):
         def dispose(view, *args, **kwargs):
             global _active
             if _active and _active.view is view:
-                room, _active = _active, None
                 try:
-                    room.close()
+                    # Minimising a stronghold destroys the window, not the unit.
+                    # Keep no Flash references. The dispatcher detects actual departure.
+                    if kind == 'fort':
+                        _active.view = UnitView(getattr(view, 'prbEntity', None))
+                        _active.hover = None
+                    else:
+                        room, _active = _active, None
+                        room.close()
                 except Exception:
-                    traceback.print_exc()
+                    pass
             return original(view, *args, **kwargs)
         return dispose
     hook(cls, '_populate', enter)
@@ -1390,10 +1365,14 @@ def tooltip_hidden(original):
     return hide
 
 
+def panel_tooltip(field):
+    return bool(_directory and _directory.panel and any(getattr(p,field) for p in _directory.panel.children.itervalues()))
+
+
 def tooltip(original):
     def show(manager, tooltipID, *args, **kwargs):
         room = _active
-        if room and tooltipID and not (room.panel and any(p.drawing for p in room.panel.children.itervalues())):
+        if room and tooltipID and not panel_tooltip('drawing'):
             try:
                 text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
                 room.hover = None
@@ -1407,7 +1386,7 @@ def tooltip(original):
                             if manager is not None:
                                 room.hover = (manager, pid, args[0] if args else kwargs.get('stateType','INFO'), room.state(pid))
             except Exception:
-                traceback.print_exc()
+                pass
         return original(manager, tooltipID, *args, **kwargs)
     return show
 
@@ -1437,19 +1416,12 @@ def player_tooltip(original):
                         text = complex_text(card)
                         return manager.onCreateComplexTooltip(text, stateType)
             except Exception:
-                traceback.print_exc()
+                pass
         return original(manager, tooltipType, args, stateType)
     return show
 
 
 HOVER_MARK = 'CTM'
-_hover_messages = set()
-
-
-def hover_log(message):
-    if message not in _hover_messages:
-        _hover_messages.add(message)
-        print '[Clan Tanks Manager] Hover:', message
 
 
 def tooltip_row(room, row):
@@ -1466,7 +1438,6 @@ def tooltip_row(room, row):
     if not card:
         return row
     header, body = card
-    hover_log(room.kind + ' row populated')
     return dict(row, fullName=(header + u'\n' + body).encode('utf-8'))
 
 
@@ -1479,8 +1450,8 @@ def training_tooltips(original):
         if room and room.kind == 'train' and room.view is view:
             try:
                 return dict(result, listData=[tooltip_row(room, row) for row in result['listData']])
-            except Exception as error:
-                hover_log('training fallback: ' + type(error).__name__)
+            except Exception:
+                pass
         return result
     return make
 
@@ -1492,8 +1463,8 @@ def fort_tooltips(original):
             try:
                 slots = [dict(slot, player=tooltip_row(room, slot['player']))
                          if slot.get('player') else slot for slot in slots]
-            except Exception as error:
-                hover_log('fort fallback: ' + type(error).__name__)
+            except Exception:
+                pass
         return original(view, hasRestrictions, slots)
     return send
 
@@ -1573,10 +1544,9 @@ class HorizontalHover(object):
         try:
             window = view.getParentWindow()
             if not window or window.isHidden() or not view.viewModel.getIsHorizontal():
-                hover_log('horizontal window hidden')
                 self.stop()
                 return
-            if room and room.panel and any(p.hover for p in room.panel.children.itervalues()):
+            if panel_tooltip('hover'):
                 self.clear()
             elif room and room.kind in ('squad', 'comp7'):
                 self.update(view, room, window)
@@ -1584,12 +1554,7 @@ class HorizontalHover(object):
                 self.clear()
             self.failures = 0
             self.timer = BigWorld.callback(0.1, self.poll)
-        except Exception as error:
-            import sys
-            tb = sys.exc_info()[2]
-            while tb.tb_next:
-                tb = tb.tb_next
-            hover_log('horizontal fallback %s line %s' % (type(error).__name__, tb.tb_lineno))
+        except Exception:
             # A transient view-model error should not disable hover until reopening.
             self.failures += 1
             if self.failures >= 3:
@@ -1606,9 +1571,6 @@ class HorizontalHover(object):
         if not width or not height:
             self.clear()
             return
-        if not getattr(self, 'reported', False):
-            hover_log('horizontal bounds %dx%d at %d,%d focus=%s' % (width, height, left, top, window.isFocused))
-            self.reported = True
         from helpers.gui_utils import getMouseScreenPosition
         # The game draws its own cursor even while GUI.mcursor().visible
         # is false. Use the same focus flags as native hangar hover.
@@ -1621,7 +1583,6 @@ class HorizontalHover(object):
             self.clear()
             return
         slots = list(view.viewModel.getSlots())
-        hover_log('horizontal window: %d slots, %d members' % (len(slots), len(room.names)))
         slot = horizontal_slot(slots, (left, top), (width, height), point)
         if slot is None:
             self.misses += 1
@@ -1629,7 +1590,6 @@ class HorizontalHover(object):
                 self.clear()
             return
         self.misses = 0
-        hover_log('horizontal occupied slot')
         pid = str(slot.player.getAccID())
         if pid not in room.names:
             pid = lookup(clean(slot.player.commonData.getName()), room.names)
@@ -1655,7 +1615,6 @@ class HorizontalHover(object):
             finally:
                 self.creating = False
         self.owner, self.target = manager, target
-        hover_log('horizontal card shown')
 
 
 _horizontal = HorizontalHover()
@@ -1669,8 +1628,8 @@ def squad_visibility(original, shown):
         if shown:
             try:
                 _horizontal.start(view)
-            except Exception as error:
-                hover_log('horizontal start: ' + type(error).__name__)
+            except Exception:
+                pass
         return result
     return change
 
@@ -1682,7 +1641,6 @@ def note_squad_layout(view):
         layout = 'vertical'
         if model.getIsHorizontal():
             layout = 'compact' if model.getIsShort() else 'horizontal'
-        hover_log(type(view).__name__ + ' native ' + layout)
     except AttributeError:
         pass
 
@@ -1699,8 +1657,8 @@ def existing_squad():
             note_squad_layout(view)
             view._updateMembers()
             _horizontal.start(view)
-    except Exception as error:
-        hover_log('initial view unavailable: ' + type(error).__name__)
+    except Exception:
+        pass
 
 
 def squad_layout(original):
@@ -1725,9 +1683,8 @@ def enable_squad_hover(original):
             data = slotModel.player.commonData
             if data.getName() and not data.getRating() and allowed():
                 data.setRating(HOVER_MARK)
-                hover_log('enabled for unrated slot')
-        except Exception as error:
-            hover_log('slot unavailable: ' + type(error).__name__)
+        except Exception:
+            pass
         return result
     return populate
 
@@ -1763,7 +1720,6 @@ def squad_tooltip(original):
                 rating_tip = event.contentID == R.views.lobby.platoon.WTRTooltip()
                 slot = squad_target(view, event, rating_tip)
                 if slot is not None:
-                    hover_log('rating slot received' if rating_tip else 'member target received')
                     text = squad_card(room, slot)
                     if text:
                         from gui.impl import backport
@@ -1771,14 +1727,245 @@ def squad_tooltip(original):
                                                           specialAlias=None, specialArgs=())
                         window = backport.BackportTooltipWindow(info, view.getParentWindow())
                         window.load()
-                        hover_log('rich squad card loaded')
                         return window
-                elif rating_tip:
-                    hover_log('rating slot unavailable')
-            except Exception as error:
-                hover_log('backport fallback: ' + type(error).__name__)
+            except Exception:
+                pass
         return original(view, event)
     return create
+
+
+class ClanRoom(Room):
+    """Read-only contacts. Never joins or publishes a synthetic team."""
+    def __init__(self):
+        import sys
+        Room.__init__(self,None,'clan')
+        self.room = 'hangar'
+        self.clan = u''
+        self.presence = {}
+        self.public = {}
+        self.published = set()
+        self.signals = set()
+        self.busy = set()
+        self.next_presence = self.next_members = self.updated = 0
+        self.pending = False
+        self.listeners = []
+        self.local_state = None
+        self.panel = _roster_ui.Panel(sys.modules[__name__],self)
+
+    def close(self):
+        global _directory
+        if _directory is self:
+            _directory = None
+        for event in self.listeners:
+            try:
+                event -= self.invalidate
+            except Exception:
+                pass
+        self.listeners = []
+        if self.timer is not None:
+            import BigWorld
+            BigWorld.cancelCallback(self.timer)
+            self.timer = None
+
+        if self.panel:
+            panel,self.panel = self.panel,None
+            panel.close()
+
+    def invalidate(self, *args, **kwargs):
+        self.next_members = 0
+
+    def members(self):
+        from gui.clans.clan_cache import g_clanCache
+        if not self.listeners:
+            try:
+                from messenger.proto.events import g_messengerEvents
+                users = g_messengerEvents.users
+                for event in (users.onUserStatusUpdated, users.onClanMembersListChanged, g_clanCache.onSyncCompleted):
+                    event += self.invalidate
+                    self.listeners.append(event)
+            except (ImportError,AttributeError,TypeError):
+                pass
+        clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
+        if self.clan and self.clan!=clan:
+            self.close()
+            return
+        self.clan = clan
+        names,busy = {},set()
+        try:
+            from messenger.m_constants import USER_TAG
+            dnd = USER_TAG.PRESENCE_DND
+        except (ImportError,AttributeError):
+            dnd = None
+        for user in g_clanCache.clanMembers if clan else ():
+            try:
+                pid = str(user.getID())
+                if pid.isdigit():
+                    names[pid] = (clean(user.getName()) or pid,None,pid==self.player or bool(user.isOnline()))
+                    if dnd is not None and dnd in user.getTags():
+                        busy.add(pid)
+            except Exception:
+                continue
+        if clan and self.player not in names:
+            import BigWorld
+            names[self.player] = (clean(getattr(BigWorld.player(),'name','')) or self.player,None,True)
+        if busy!=self.busy:
+            self.busy = busy
+            self.panel.last = None
+        if names!=self.names:
+            import hashlib
+            self.public = {hashlib.sha256(pid).hexdigest()[:16]:pid for pid in names}
+            self.names = names
+            self.group_members()
+
+    def group_members(self):
+        # Only show the selected clan, even when the reported platoon is mixed.
+        groups, assignments = {}, {}
+        for team in self.presence.get('rooms',()):
+            kind,number = team.get('kind'),team.get('id')
+            if kind not in _roster_ui.MODES or not str(number).isdigit():
+                continue
+            for key in team.get('members',()):
+                pid = self.public.get(key)
+                if pid:
+                    groups[pid] = (kind,str(number))
+                    member = (team.get('roster') or {}).get(key) or {}
+                    assignments[(pid, groups[pid])] = member
+        for key,status in self.presence.get('players',{}).iteritems():
+            pid = self.public.get(key)
+            team = status.get('room') or {}
+            if pid and team.get('kind') in _roster_ui.MODES and str(team.get('id')).isdigit():
+                groups[pid] = (team['kind'],str(team['id']))
+                if 'cd' in status:
+                    member = assignments.get((pid,groups[pid]),{})
+                    assignments[(pid,groups[pid])] = dict(member,cd=status['cd'])
+        if _active and _active.room:
+            for pid in _active.names:
+                if pid in self.names:
+                    groups[pid] = (_active.kind,str(_active.room['id']))
+                    if pid in _active.roles:
+                        assignments[(pid, groups[pid])] = _active.roles[pid]
+        published = {self.public[k] for k in self.presence.get('ids',()) if k in self.public}
+        signals = {self.public[k] for k in self.presence.get('players',{}) if k in self.public}
+        signals.add(self.player)
+        if signals!=self.signals:
+            self.signals = signals
+            self.panel.last = None
+        if published!=self.published:
+            self.published = published
+            self.panel.last = None
+            self.panel.next_check = 0
+        # Keep slot filters and exclusions personal. Share level limits
+        # only when reports for this room agree.
+        personal,divisions = {},{}
+        for key,status in self.presence.get('players',{}).iteritems():
+            pid = self.public.get(key)
+            reported = status.get('room') or {}
+            team = (reported.get('kind'),str(reported.get('id')))
+            rules = status.get('rules') or {}
+            if team[0] in _roster_ui.MODES and rules.get('levels'):
+                levels = sorted(rules['levels'])
+                if divisions.setdefault(team,levels)!=levels:
+                    divisions[team] = None
+            if pid and groups.get(pid)==team:
+                personal[pid] = rules
+        if _active and _active.room and _active.rules:
+            team = (_active.kind,str(_active.room['id']))
+            if _active.rules.get('levels'):
+                divisions[team] = _active.rules['levels']
+            if groups.get(self.player)==team:
+                personal[self.player] = _active.rules
+        roles = {}
+        for pid,team in groups.iteritems():
+            rules = dict(personal.get(pid,{}))
+            if divisions.get(team) and (team[0]=='fort' or not rules.get('levels')):
+                rules['levels'] = divisions[team]
+            member = assignments.get((pid,team),{})
+            cd = member.get('cd')
+            if _active and _active.room and team==(_active.kind,str(_active.room['id'])) and pid in _active.names:
+                cd = _active.names[pid][1]
+            roles[pid] = dict(team=team,rules=rules,group=member.get('group'),slot=member.get('slot'),cd=cd)
+        self.roles = roles
+
+    def request_presence(self):
+        import BigWorld
+        from urllib import quote
+        self.pending = True
+        def received(response):
+            self.pending = False
+            if self is not _directory or not allowed():
+                return
+            try:
+                if response.responseCode!=200 or len(response.body)>2097152:
+                    return
+                data = json.loads(response.body)
+                if not isinstance(data,dict):
+                    return
+                merged = dict(self.presence,**data)
+                if not isinstance(merged.get('rooms'),list) or not isinstance(merged.get('players'),dict):
+                    return
+                self.updated = time.time()
+                if merged != self.presence:
+                    if merged.get('revision') != self.presence.get('revision'):
+                        self.panel.next_check = 0
+                    self.presence = merged
+                    self.group_members()
+                    self.panel.refresh()
+            except Exception:
+                pass
+        try:
+            url = _base+'/api/presence?clan='+quote(self.clan.encode('utf8'))+'&since='+quote(str(self.presence.get('cursor','0')))
+            BigWorld.fetchURL(str(url),received,[],4.0,'GET')
+        except Exception:
+            self.pending = False
+
+    def tick(self):
+        import BigWorld
+        self.timer = None
+        if self is not _directory or not allowed() or not self.panel or not self.panel.view:
+            self.close()
+            return
+        self.timer = BigWorld.callback(1.0,self.tick)
+        now = time.time()
+        try:
+            local = (_active.room,_active.names,_active.roles,_active.rules) if _active else None
+            changed = local != self.local_state
+            self.local_state = local
+            if now>=self.next_members:
+                self.members()
+                if self is not _directory:
+                    return
+                self.next_members = now+(30 if self.listeners else 5)
+                changed = True
+            if self.updated and now-self.updated>25:
+                self.presence = {}
+                self.updated = 0
+                self.panel.last = None
+                changed = True
+            if changed:
+                self.group_members()
+                self.panel.refresh()
+            if self.clan and not self.pending and now>=self.next_presence:
+                self.next_presence = now+6
+                self.request_presence()
+            self.panel.poll()
+        except Exception:
+            if not self.warned:
+                self.warned = True
+
+
+def toggle_clan():
+    global _directory
+    if not allowed() or not _roster_ui:
+        return
+    if _directory:
+        _directory.close()
+        return
+    try:
+        _directory = ClanRoom()
+        _directory.panel.toggle()
+    except Exception:
+        if _directory:
+            _directory.close()
 
 
 def key_down(event):
@@ -1788,8 +1975,8 @@ def key_down(event):
     import BigWorld
     if getattr(BigWorld.player(), 'arena', None) is not None:
         return
-    if event.key == getattr(Keys, 'KEY_F6', None) and _active and _active.panel:
-        _active.panel.toggle()
+    if event.key == getattr(Keys, 'KEY_F6', None):
+        toggle_clan()
     if event.key == Keys.KEY_F7 and _base:
         try:
             from gui.shared.event_dispatcher import showBrowserOverlayView
@@ -1801,12 +1988,12 @@ def key_down(event):
                 query += '&room=' + quote(_active.room['kind'] + ':' + _active.room['id'])
             showBrowserOverlayView(_base + '/?' + query)
         except Exception:
-            traceback.print_exc()
+            pass
     if event.key == Keys.KEY_F9:
         try:
             export_hangar()
         except Exception:
-            traceback.print_exc()
+            pass
 
 
 def listen(event, handler):
@@ -1822,7 +2009,7 @@ def battle_start(*args, **kwargs):
             # One asynchronous control message. No hangar or roster data.
             post_sync(signal[0], signal[1], None, None, battle=True)
     except Exception:
-        traceback.print_exc()
+        pass
     finally:
         _visit = 0
         pause()
@@ -1839,7 +2026,7 @@ def arena_failed(*args, **kwargs):
         from gui.game_loading.resources.consts import Milestones
         milestone(Milestones.HANGAR_READY)
     except Exception:
-        traceback.print_exc()
+        pass
 
 
 def init():
@@ -1852,7 +2039,7 @@ def init():
         listen(g_playerEvents.onDisconnected, disconnected)
         listen(g_playerEvents.onArenaJoinFailure, arena_failed)
     except Exception:
-        traceback.print_exc()
+        pass
 
 
 def milestone(milestoneName, *args, **kwargs):
@@ -1869,7 +2056,7 @@ def milestone(milestoneName, *args, **kwargs):
             _space.onSpaceDestroy += pause
         model_ready()
     except Exception:
-        traceback.print_exc()
+        pass
 
 
 def loaded():
@@ -1885,7 +2072,6 @@ def model_ready(*args, **kwargs):
     _start_timer = BigWorld.callback(0.0, lambda: activate(epoch))
 
 
-@measured
 def activate(epoch):
     import BigWorld
     global _running, _start_timer, _selection_timer
@@ -1908,13 +2094,15 @@ def activate(epoch):
     if _publishing or _config.get('enabled') is True:
         _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
     if _config.get('enabled') is True:
+        if _roster_ui:
+            BigWorld.callback(1.0,lambda:_roster_ui.show_launcher(toggle_clan) if epoch==_epoch and allowed() and _roster_ui else None)
         if _active:
             _active.wake()
         try:
             watch_squads()
             existing_squad()
         except Exception:
-            traceback.print_exc()
+            pass
 
 
 def server_base(url):
@@ -1925,46 +2113,6 @@ def server_base(url):
 
 # The native stronghold widget reads these same quest and token caches.
 _progress_sent = None
-
-
-def task_count(pair):
-    if not isinstance(pair, (tuple, list)) or len(pair) < 2:
-        return None
-    value, goal = pair[:2]
-    for n in (value, goal):
-        if type(n) not in (int, long, float) or not 0 <= n <= 10**9 or int(n) != n:
-            return None
-    if goal:
-        return int(value), int(goal)
-
-
-def event_tasks(data):
-    sets = [q for q in data.get('quest_set') or [] if isinstance(q, dict)]
-    if not sets:
-        return None
-    current = next((q for q in sets if q.get('status') == 'ACTIVE'), sets[0])
-    tasks = []
-    for item in (current.get('tasks') or [])[:32]:
-        if not isinstance(item, dict):
-            continue
-        kind = item.get('condition_type') or ''
-        label = {'GAIN_EXP_PROGRESSIVE': u'Чистый опыт', 'GAIN_KILLS_PROGRESSIVE': u'Уничтожено',
-                 'GAIN_WINS_PROGRESSIVE': u'Победы', 'GAIN_DAMAGE_PROGRESSIVE': u'Урон'}.get(kind)
-        if not label:
-            label = u'Задача %d' % (len(tasks) + 1)
-        progress = item.get('progress') or {}
-        done = progress.get('status') in ('COMPLETED', 'FINISHED')
-        target = item.get('target_value')
-        value = progress.get('current_value')
-        # Planned tasks have no personal progress yet. The page starts them at zero.
-        if value is None and current.get('status') == 'PLANNED' and not done:
-            value = 0
-        pair = task_count((value, target))
-        value, goal = pair or (None, None)
-        freq = item.get('frequency')
-        repeat = type(freq) in (int, long, float) and freq > 0
-        tasks.append(dict(label=label, repeat=repeat, value=value, goal=goal, done=done))
-    return tasks, current.get('status')
 
 
 _progress_request = None
@@ -2002,9 +2150,8 @@ def request_progress(event, source):
                     coupons = data.get('coupons')
                     if type(coupons) in (int, long) and 0 <= coupons <= 10**9:
                         event['coupons'] = coupons
-            print '[Clan Tanks Manager] Event API', key, status, 'items', len(event['tasks']) if key == 'quests' else int('coupons' in event)
-        except Exception as error:
-            print '[Clan Tanks Manager] Event API format', key, type(error).__name__
+        except Exception:
+            pass
         if not pending:
             finish()
 
@@ -2067,13 +2214,8 @@ def sync_progress(attempt=0):
         if not attempt:
             epoch = _epoch
             BigWorld.callback(8.0,lambda:sync_progress(1) if epoch==_epoch else None)
-        elif not settings:
-            print '[Clan Tanks Manager] Event settings unavailable'
-    except ImportError:
-        print '[Clan Tanks Manager] Native progression unavailable'
     except Exception:
-        print '[Clan Tanks Manager] Native progression failed'
-        traceback.print_exc()
+        pass
 
 
 def account_id():
@@ -2096,12 +2238,10 @@ def publish_progress(data):
         return
     clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
     if not clan:
-        print '[Clan Tanks Manager] Progress skipped: clan unavailable'
         return
     body = compact_json(dict(player=account_id(), clan=clan, name=clean(BigWorld.player().name), event=data))
     if len(body) > 32768 or (_progress_sent and _progress_sent[0] == body and time.time()-_progress_sent[1]<300):
         return
-    print '[Clan Tanks Manager] Progress read', len(data['tasks']), 'tasks, counters', sum(t['value'] is not None for t in data['tasks']), 'locked', data['locked']
     epoch = _epoch
     attempts = [0]
     def send():
@@ -2112,13 +2252,6 @@ def publish_progress(data):
     def received(response):
         global _progress_sent
         code = getattr(response, 'responseCode', None)
-        print '[Clan Tanks Manager] Progress HTTP', code, 'tasks', len(data['tasks'])
-        if epoch == _epoch and code in (400, 422) and 'coupons' in data and data['tasks']:
-            # Servers predating coupon support reject unknown fields.
-            reduced = dict(data)
-            del reduced['coupons']
-            publish_progress(reduced)
-            return
         if epoch == _epoch and code == 200:
             _progress_sent = (body,time.time())
         elif epoch==_epoch and attempts[0]<3 and (not code or code<0 or code>=500 or code in (408,429)):
@@ -2138,7 +2271,6 @@ def configure():
         if config.get('enabled') is not True and config.get('publishHangar') is not True:
             listen(InputHandler.g_instance.onKeyDown, key_down)
             _config = config
-            print '[Clan Tanks Manager] Read only'
             return
         if not re.match(r'^[A-Za-z0-9_-]{32,100}\Z', config['key']):
             raise ValueError('invalid key')
@@ -2158,7 +2290,7 @@ def configure():
             from gui.mods import ctm_roster
             _roster_ui = ctm_roster
         except ImportError:
-            traceback.print_exc()
+            pass
         bind(TrainingRoomBase, 'train')
         if hasattr(TrainingRoomBase, '_makeAccountsData'):
             hook(TrainingRoomBase, '_makeAccountsData', training_tooltips)
@@ -2178,17 +2310,16 @@ def configure():
             hook(SquadMembersView, '_setPlayerData', enable_squad_hover)
             hook(SquadMembersView, '_initWindowData', squad_layout)
         except (ImportError, AttributeError):
-            print '[Clan Tanks Manager] Native platoon hover unavailable'
+            pass
         try:
             from gui.game_control.platoon_controller import PlatoonController
             hook(PlatoonController, 'onUnitVehiclesChanged', unit_vehicle_changed)
         except (ImportError, AttributeError):
-            print '[Clan Tanks Manager] Using squad polling'
-        print '[Clan Tanks Manager] Enabled', VERSION
+            pass
     except IOError:
-        print '[Clan Tanks Manager] Disabled, missing', CONFIG
+        pass
     except Exception:
-        traceback.print_exc()
+        pass
 
 
 def pause(*args, **kwargs):
@@ -2197,6 +2328,10 @@ def pause(*args, **kwargs):
     import BigWorld
     _epoch += 1
     _horizontal.stop()
+    if _directory:
+        _directory.close()
+    if _roster_ui:
+        _roster_ui.hide_launcher()
     _running = _exporting = False
     _last_selection = None
     timers = (_start_timer, _batch_timer, _timer, _selection_timer, _room_timer)

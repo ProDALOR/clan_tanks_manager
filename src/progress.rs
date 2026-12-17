@@ -117,10 +117,18 @@ pub async fn upload(
     {
         return Err(Code::BAD_REQUEST);
     }
-    let id = public_id(&json!([clan, e.season, e.title, e.dates]).to_string());
-    let data =
-        json!({"name":name,"coupons":e.coupons,"tasks":e.tasks,"level":e.level,"locked":e.locked})
-            .to_string();
+    let identity = serde_json::to_string(&[&clan, &e.season, &e.title, &e.dates])
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    let id = public_id(&identity);
+    let data = serde_json::to_string(&api::Score {
+        name: name.clone(),
+        at: 0,
+        coupons: e.coupons,
+        tasks: e.tasks,
+        level: e.level,
+        locked: e.locked,
+    })
+    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
     let db = app.db.lock().unwrap();
     if let Some(h) = db.hangars.get(&player)
         && (h.name != name || h.clan != clan)

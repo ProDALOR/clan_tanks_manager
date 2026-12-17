@@ -18,10 +18,10 @@ with open('Cargo.toml', 'rb') as manifest:
 with open('client/' + name + '.py', 'rb') as source:
     if "VERSION = '%s'" % version not in source.read().splitlines():
         sys.exit('Client VERSION must match Cargo.toml')
-def panel_movie():
+def panel_movie(file_name, symbol, required):
     # Scaleform loads the child named "main". Link our Haxe class to a one-frame
     # sprite instead of running the standalone Haxe application bootstrap.
-    with open('dist/ctm-roster.swf', 'rb') as f:
+    with open('dist/'+file_name, 'rb') as f:
         swf = f.read()
     if swf[:3] != 'CWS':
         raise ValueError('Expected compressed Haxe SWF')
@@ -46,12 +46,12 @@ def panel_movie():
             if linked or data[:4] != struct.pack('<HH', 1, 0):
                 raise ValueError('Unexpected Haxe symbol table')
             output.append(tag(39, struct.pack('<HH', 1, 1) + frame))
-            output.append(tag(76, struct.pack('<HH', 1, 1) + 'CtmRoster\0'))
+            output.append(tag(76, struct.pack('<HH', 1, 1) + symbol + '\0'))
             output.append(tag(26, struct.pack('<BHHB', 0x26, 1, 1, 0) + 'main\0'))
             linked = True
         else:
             output.append(tag(code, data))
-    if not linked or not all(v in raw for v in ('as_setPanel','ctmAction','AbstractWindowView')):
+    if not linked or not all(v in raw for v in required):
         raise ValueError('Recompile client/scaleform/build.hxml with Haxe')
     body = ''.join(output)
     return swf[:4] + struct.pack('<I', len(body)+8) + zlib.compress(body, 9)
@@ -60,21 +60,15 @@ def panel_movie():
 fd, path = tempfile.mkstemp()
 os.close(fd)
 try:
-    with open('client/' + name + '.py', 'rb') as src:
-        code = src.read()
-    with open(path + '.py', 'wb') as script:
-        script.write(code)
-    py_compile.compile(path + '.py', path, name + '.py', doraise=True)
     with zipfile.ZipFile('dist/clan.cards_%s.mtmod' % version, 'w', zipfile.ZIP_STORED) as out:
         out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Tanks Manager</name><description>Clan room vehicle cards</description></root>' % version)
-        out.write(path, 'res/scripts/client/gui/mods/' + name + '.pyc')
-        py_compile.compile('client/ctm_roster.py', path, 'ctm_roster.py', doraise=True)
-        out.write(path, 'res/scripts/client/gui/mods/ctm_roster.pyc')
-        out.writestr('res/gui/flash/ctmRoster.swf', panel_movie())
+        for module in (name, 'ctm_models', 'ctm_roster'):
+            py_compile.compile('client/'+module+'.py', path, module+'.py', doraise=True)
+            out.write(path, 'res/scripts/client/gui/mods/'+module+'.pyc')
+        out.writestr('res/gui/flash/ctmRoster.swf', panel_movie('ctm-roster.swf','CtmRoster',('as_setPanel','ctmAction','AbstractWindowView')))
+        out.writestr('res/gui/flash/ctmLauncher.swf', panel_movie('ctm-launcher.swf','CtmLauncher',('ctmOpen','AbstractView')))
         for label in sorted(os.listdir('client/tooltip')):
             if label.endswith('.png'):
                 out.write('client/tooltip/' + label, 'res/gui/maps/ctm/' + label)
 finally:
     os.unlink(path)
-    if os.path.exists(path + ".py"):
-        os.unlink(path + ".py")

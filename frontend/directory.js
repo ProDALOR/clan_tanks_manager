@@ -1,0 +1,180 @@
+import {useEffect,useMemo,useState} from 'react'
+
+export const get=async (url,signal)=>{
+  const res=await fetch(url,{cache:'no-store',signal})
+  if(!res.ok)throw Error(res.status)
+  return res.json()
+}
+export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
+  const [players,setPlayers]=useState(()=>demo?sample():[])
+  const [clock,tick]=useState(0)
+  const [live,setLive]=useState(null)
+  const [connection,setConnection]=useState(demo?'Демоданные':'Подключение…')
+  const [reload,setReload]=useState(0)
+  useEffect(()=>{
+    if(demo)return
+    let revision=-1,latest=null,retry,attempt=0,request,disposed=false
+    let streamState=null,members='',lastEvent=0,pollRequest,nextPoll=Date.now()+1500
+    const tag=encodeURIComponent(clan)
+    let source,hiddenTimer
+    const streaming=()=>Date.now()-lastEvent<22000
+    const pending=()=>latest&&(revision!==latest.revision||members!==latest.ids.join(','))
+    function publish(){
+      if(!latest)return
+      setLive(latest)
+      setConnection(streaming()?'На связи':'Обновление каждые 5 с')
+    }
+    async function sync(){
+      if(disposed||request||retry||document.hidden)return
+      if(revision>=0&&!pending()){publish();return}
+      const before=latest
+      const current=request=new AbortController()
+      const timeout=setTimeout(()=>current.abort(),10000)
+      try{
+        const known=new Set(members.split(','))
+        const added=latest?.ids.filter(id=>!known.has(id))||[]
+        const partial=revision>=0&&latest&&added.length<=80
+        const changes=partial?'&meta=1&since='+revision+(added.length?'&include='+added.join(','):''):''
+        const list=await get('./api/hangars?teams=1&clan='+tag+(rosterOnly?'&roster=1':'')+changes,current.signal)
+        if(disposed)return
+        setPlayers(prev=>{
+          if(!partial)return list.players
+          const byId=new Map([...prev,...list.players].map(p=>[p.id,p]))
+          for(const [id,meta] of Object.entries(list.meta||{})){
+            if(byId.has(id))byId.set(id,{...byId.get(id),...meta})
+          }
+          return list.ids.map(id=>byId.get(id)).filter(Boolean)
+        })
+        revision=list.revision
+        const returned=new Set(list.players.map(p=>p.id))
+        // A guest may join after the SSE event but before this HTTP response.
+        members=list.ids.filter(id=>!partial||known.has(id)||returned.has(id)).sort().join(',')
+        attempt=0
+        publish()
+      }catch{
+        if(disposed)return
+        const delay=Math.min(15,2**attempt++)
+        setConnection('Повтор через '+delay+' с')
+        retry=setTimeout(()=>{retry=null;sync()},delay*1000)
+      }finally{
+        clearTimeout(timeout)
+        request=null
+        if(before!==latest&&pending())sync()
+      }
+    }
+    async function poll(){
+      if(disposed||document.hidden||streaming()||pollRequest||Date.now()<nextPoll)return
+      const current=pollRequest=new AbortController()
+      const timeout=setTimeout(()=>current.abort(),8000)
+      nextPoll=Date.now()+5000
+      try{
+        const snapshot=await get('./api/presence?clan='+tag,current.signal)
+        if(disposed||current.signal.aborted||streaming())return
+        latest=snapshot
+        sync()
+      }catch{
+        if(!disposed&&!streaming())setConnection('Переподключение…')
+      }finally{
+        clearTimeout(timeout)
+        pollRequest=null
+      }
+    }
+    function connect(){
+      if(source||disposed||document.hidden)return
+      source=new EventSource('./api/events?clan='+tag+'&delta=1')
+      source.onerror=()=>{
+        if(lastEvent)nextPoll=Date.now()
+        if(!latest||lastEvent)setConnection('Переподключение…')
+        lastEvent=0
+      }
+      source.onmessage=e=>{
+        lastEvent=Date.now()
+        pollRequest?.abort()
+        const msg=JSON.parse(e.data)
+        if(!msg.delta)streamState=msg
+        else if(streamState){
+          const players={...streamState.players}
+          for(const [id,value] of Object.entries(msg.players)){
+            if(value)players[id]={...players[id],...value}
+            else delete players[id]
+          }
+          const rooms=msg.rooms||streamState.rooms.slice()
+          for(const [index,id,member] of msg.rosterEdits||[]){
+            const room=rooms[index]
+            rooms[index]={...room,roster:{...room.roster,[id]:member}}
+          }
+          streamState={revision:msg.revision,now:msg.now,ids:msg.ids||streamState.ids,rooms,players}
+        }
+        if(latest&&streamState?.now<latest.now)return
+        latest=streamState
+        sync()
+      }
+    }
+    function resume(){
+      clearTimeout(hiddenTimer)
+      if(document.hidden){
+        hiddenTimer=setTimeout(()=>{
+          source?.close()
+          source=null
+          lastEvent=0
+          streamState=null
+        },30000)
+        return
+      }
+      if(!source)nextPoll=Date.now()+1500
+      connect()
+      tick(n=>n+1)
+      sync()
+      poll()
+    }
+    resume()
+    document.addEventListener('visibilitychange',resume)
+    const fallback=setInterval(poll,1000)
+    return ()=>{
+      disposed=true
+      clearTimeout(hiddenTimer)
+      source?.close()
+      request?.abort()
+      pollRequest?.abort()
+      clearTimeout(retry)
+      clearInterval(fallback)
+      document.removeEventListener('visibilitychange',resume)
+    }
+  },[reload,clan,rosterOnly])
+  useEffect(()=>{
+    if(demo||rosterOnly)return
+    const now=Date.now()
+    const delay=players.reduce((d,p)=>p.at+320001>now?Math.min(d,p.at+320001-now):d,30000)
+    const timer=setTimeout(()=>{if(!document.hidden)tick(n=>n+1)},delay)
+    return ()=>clearTimeout(timer)
+  },[players,rosterOnly,clock])
+  const directory=useMemo(()=>{
+    const rooms=new Map()
+    const rows=players.map(p=>{
+      const slot=live?.players[p.id]
+      return {...p,liveAt:demo?Date.now()-2000:slot?.at,unselected:slot?.unselected,candidate:slot?.candidate,indirect:slot?.indirect,room:demo?p.rooms[0]:slot?.room,current:demo?p.current:slot?.cd,ready:demo?p.ready:slot?.ready,setup:demo?p.setup:slot?.setup,rules:demo?p.rules:slot?.rules,excluded:slot?.excluded}
+    })
+    const byId=new Map(rows.map(p=>[p.id,p]))
+    function add(group,player){
+      const {kind,id}=group,key=roomKey(group)
+      if(!rooms.has(key))rooms.set(key,{kind,id,key,people:[]})
+      rooms.get(key).people.push(player)
+    }
+    if(demo)for(const p of rows)for(const group of p.rooms)add(group,p)
+    for(const group of live?.rooms||[]){
+      for(const id of group.members){
+        const published=byId.get(id)
+        const seen=group.roster?.[id]
+        const own=published?.room&&roomKey(published.room)===roomKey(group)
+        if(!seen&&!published)continue
+        if(!seen||own){
+          add(group,{...published,seen})
+        }else{
+          add(group,{id,name:seen.name,clan:published?.clan||'',at:published?.at,content:published?.content,tanks:published?.tanks||[],seen,current:seen.cd,unselected:seen.unselected,ready:seen.ready,guest:true})
+        }
+      }
+    }
+    return {rows,rooms:[...rooms.values()].sort((a,b)=>a.key.localeCompare(b.key))}
+  },[players,live,clock])
+  return {...directory,connection,refresh:()=>{if(demo)setPlayers(sample());else{setConnection('Подключение…');setReload(n=>n+1)}}}
+}

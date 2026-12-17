@@ -79,6 +79,8 @@ pub fn docs(mut spec: OpenApi) -> Router<Shared> {
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in=Query)]
 pub struct ClanQuery {
+    /// Версии разделов для облегчённого ответа моду. «0» для первого запроса.
+    pub since: Option<String>,
     pub clan: Option<String>,
 }
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -141,20 +143,17 @@ pub struct Summary {
     pub filled: Option<u8>,
     #[serde(flatten)]
     pub vehicle: Vehicle,
-    pub elite: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub progress: Option<u8>,
     pub crew: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub schema: Option<V>,
+    pub schema: Option<u32>,
 }
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct Tank {
     #[serde(flatten)]
     pub summary: Summary,
     pub body: String,
-    #[serde(default, skip_serializing_if = "V::is_null")]
-    pub details: V,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Details>,
 }
 #[derive(Serialize, ToSchema)]
 pub struct RosterVehicle {
@@ -166,6 +165,8 @@ pub struct RosterVehicle {
 }
 #[derive(Serialize, ToSchema)]
 pub struct Vehicles {
+    /// Значки первых 15 машин в порядке отображения.
+    pub previews: Map<u64, Icons>,
     pub revision: String,
     pub tanks: Vec<RosterVehicle>,
     pub age: u64,
@@ -200,6 +201,8 @@ pub struct Meta {
 
 #[derive(Serialize, ToSchema)]
 pub struct Player {
+    /// Версия содержимого ангара, сохраняется при проверках без изменений.
+    pub content: u64,
     pub id: String,
     pub name: String,
     pub clan: String,
@@ -220,10 +223,27 @@ pub struct Players {
     pub now: u64,
 }
 #[derive(Serialize, ToSchema)]
-pub struct History {
-    pub at: u64,
-    pub count: u64,
-    pub skipped: u64,
+pub struct Directory {
+    pub revision: u64,
+    pub cursor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rooms: Option<Vec<Room>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub players: Option<Map<String, DirectoryPlayer>>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct DirectoryPlayer {
+    pub room: Option<RoomKey>,
+    pub cd: u64,
+    pub rules: Option<RoomRules>,
+}
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum PresenceResult {
+    Full(Presence),
+    Compact(Directory),
 }
 #[derive(Serialize, ToSchema)]
 pub struct Room {
@@ -311,7 +331,7 @@ pub struct Card {
     pub body: String,
     pub ready: Option<bool>,
     #[serde(default)]
-    pub setup: Option<Map<String, Vec<Slot>>>,
+    pub setup: Option<Setup>,
     pub roster: Option<Vec<MemberReport>>,
     pub unselected: Option<bool>,
     pub candidate: Option<u64>,
@@ -335,7 +355,7 @@ pub struct PlayerCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub setup: Option<Map<String, Vec<Slot>>>,
+    pub setup: Option<Setup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excluded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -351,13 +371,13 @@ pub struct SyncResult {
     #[serde(flatten)]
     pub cards: Map<String, PlayerCard>,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, PartialEq)]
 pub struct Status {
     pub at: u64,
     pub cd: u64,
     pub room: Option<RoomKey>,
     pub ready: Option<bool>,
-    pub setup: Option<Map<String, Vec<Slot>>>,
+    pub setup: Option<Setup>,
     pub rules: Option<RoomRules>,
     pub excluded: bool,
     pub unselected: bool,
@@ -381,19 +401,74 @@ pub struct PreviewItem {
 }
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct Icons {
+    pub opt_devices: Option<Vec<PreviewItem>>,
+    pub battle_boosters: Option<Vec<PreviewItem>>,
+}
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct LoadoutPreview {
     pub id: String,
     pub cd: u64,
     pub opt_devices: Option<Vec<PreviewItem>>,
     pub consumables: Option<Vec<PreviewItem>>,
+    pub battle_boosters: Option<Vec<PreviewItem>>,
 }
 
-pub type Setup = Map<String, Vec<Slot>>;
+#[derive(Default, Serialize, Deserialize, ToSchema, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opt_devices: Option<Vec<Slot>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shells: Option<Vec<Slot>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumables: Option<Vec<Slot>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battle_boosters: Option<Vec<Slot>>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Details {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<Setup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crew: Option<Vec<CrewMember>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
+}
+impl Tank {
+    pub fn loadout(&self) -> Option<&Setup> {
+        self.details.as_ref()?.loadout.as_ref()
+    }
+}
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewMember {
+    pub filled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_user_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_level: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<Skill>>,
+}
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Skill {
+    pub name: Option<String>,
+    pub user_name: Option<String>,
+    pub level: Option<f64>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema, PartialEq, Clone)]
 pub struct Slot {
     pub name: String,
     #[serde(default)]
     pub icon: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,

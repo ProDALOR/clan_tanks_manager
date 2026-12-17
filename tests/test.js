@@ -29,7 +29,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.info.version,(await get('/api/mod')).version)
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
-  const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/history/{id}','/api/tank/{id}/{cd}',
+  const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/tank/{id}/{cd}',
     '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/player','/v1/vehicles','/v1/roster','/v1/tank','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
@@ -72,7 +72,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await post('hangars',{player:'2',tanks:null})
   }
   for(const [player,name,clan] of [['31','Aster','ONE'],['32','Beta','ONE'],['33','Gamma','TWO']]){
-    const tanks=['ИС-7','Объект 140'].map((name,i)=>({cd:i+1,name,details:{crew:[{filled:true,role:'commander',roleUserName:'Командир',skills:[{name:'repair',userName:'Ремонт',level:85}]},{filled:false}],loadout:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond',intCD:124}],consumables:[{name:'Ремкомплект',icon:'repairkit'}]}},art:i?'R97_Object_140':'R45_IS-7',type:'heavyTank',body:'test\ninfo',crew:'3/3',state:'ready',level:10,progress:100,elite:true}))
+    const tanks=['ИС-7','Объект 140'].map((name,i)=>({cd:i+1,name,details:{crew:[{filled:true,role:'commander',roleUserName:'Командир',skills:[{name:'repair',userName:'Ремонт',level:85}]},{filled:false}],loadout:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond',intCD:124}],consumables:[{name:'Ремкомплект',icon:'repairkit'}],battleBoosters:[{name:'Инструкция',icon:'rammer'}]}},art:i?'R97_Object_140':'R45_IS-7',type:'heavyTank',body:'test\ninfo',crew:'3/3',state:'ready',level:10,progress:100,elite:true}))
     assert.equal((await post('hangars',{player,name,clan,tanks})).status,200)
   }
   const task={label:'Победы',value:0,goal:20,done:false,repeat:false}
@@ -90,6 +90,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   const [id1,id2]=rosterOnly.players.map(p=>p.id)
   const previews=await get('/api/loadouts?items='+[id1+':1',id1+':1',id2+':2',id2+':99'].join(','))
   assert.equal(previews.length,2)
+  assert.deepEqual(previews[0].battleBoosters,[{name:'Инструкция',icon:'rammer'}])
   assert.deepEqual(previews[0].optDevices,[{name:'Досылатель',icon:'rammer',variant:'bond'}])
   assert.equal(previews[1].consumables[0].name,'Ремкомплект')
   assert.equal((await fetch(base+'/api/loadouts?items=bad')).status,400)
@@ -248,6 +249,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal((await post('vehicles',lookup,'bad')).status,401)
     const panel=await (await post('vehicles',lookup)).json()
     assert.equal(panel.restricted,true)
+    assert.equal(panel.previews[2].optDevices[0].icon,'rammer')
+    assert.equal(panel.previews[2].battleBoosters[0].icon,'rammer')
     assert.deepEqual(panel.tanks.map(t=>t.cd),[2])
     assert.equal(panel.tanks[0].details,undefined)
     assert.equal(panel.tanks[0].filled,2)
@@ -255,6 +258,11 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const other=await (await post('vehicles',{...lookup,room:{kind:'fort',id:'4'}})).json()
     assert.equal(other.tanks.length,2)
     assert.equal(other.restricted,false)
+    const directory=await (await post('vehicles',{...lookup,room:'hangar'})).json()
+    assert.equal(directory.restricted,false)
+    assert.equal(directory.tanks.length,2)
+    const changes=await (await post('roster',{room:'hangar',players:{31:''}})).json()
+    assert.equal(changes[31].revision,directory.revision)
     const activeCard=await (await post('player',lookup)).json()
     assert.equal(activeCard.cd,1)
     assert.equal(activeCard.ready,true)
@@ -418,6 +426,32 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal((await send('31',{kind:'clan',id:'ONE'},1,6)).status,400)
   await send('31',{kind:'squad',id:'4'},null,6)
   assert.equal((await get('/api/hangars?clan=ONE')).players[0].rooms[0].kind,'train')
+  // A garage heartbeat cannot overwrite the team, even with a newer sequence.
+  const fort={kind:'fort',id:'47'}
+  await post('sync',{player:'31',room:fort,seq:7,card:{cd:2,body:'test',ready:true,
+    roster:[{player:'31',name:'Aster',cd:2,slot:5},{player:'32',name:b.name,cd:1,ready:false,slot:0}]}})
+  const presence=async()=> (await get('/api/presence?clan=ONE')).players
+  const compact=await get('/api/presence?clan=ONE&since=0')
+  assert.ok(compact.players[a.id]&&!compact.players[a.id].setup)
+  assert.deepEqual(await get('/api/presence?clan=ONE&since='+compact.cursor),{cursor:compact.cursor,revision:compact.revision})
+  const beforeGarage=(await presence())[a.id]
+  assert.deepEqual(beforeGarage.room,fort)
+  assert.equal((await send('31','hangar',1,8)).status,200)
+  assert.deepEqual((await presence())[a.id],beforeGarage)
+  await send('32',{kind:'squad',id:'4'},null,4)
+  await send('32','hangar',2,5)
+  const peer=(await presence())[b.id]
+  const fortTeam=(await get('/api/presence?clan=ONE')).rooms.find(r=>r.kind==='fort')
+  assert.deepEqual(fortTeam.members,[b.id,a.id])
+  assert.equal(fortTeam.roster[b.id].slot,0)
+  assert.deepEqual(peer.room,fort)
+  assert.equal(peer.cd,1)
+  assert.equal(peer.ready,false)
+  assert.equal(peer.setup,null)
+  await send('31',fort,null,9)
+  await send('31','hangar',1,10)
+  assert.equal((await presence())[a.id].room,null)
+  assert.equal((await presence())[b.id].cd,2)
   // Two independent observers see overlapping parts of a mixed-clan platoon.
   const report=async(player,cd,roster)=>{
     const response=await post('sync',{player,room:{kind:'comp7',id:'18'},
@@ -577,9 +611,8 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   const [p]=(await (await fetch(url+'api/hangars?clan=XX')).json()).players
   assert.deepEqual(p.tanks.map(v=>[v.cd,v.state]),[[1,'repair'],[3,'ready']])
   assert.equal(p.version,'0.6.0')
-  const history=await (await fetch(url+'api/history/'+p.id)).json()
-  assert.deepEqual(history.map(h=>h.count),[2,2,3])
-  assert.equal(p.at,history[0].at)
+  assert.equal((await fetch(url+'api/history/'+p.id)).status,404)
+  assert.ok(p.at>0)
   assert.equal(p.timing.finish,15)
   assert.equal((await send({base:check.base,tanks:[]})).status,200)
   assert.deepEqual(p.rooms,[])

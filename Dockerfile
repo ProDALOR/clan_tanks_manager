@@ -8,8 +8,8 @@ FROM ${IMAGE_REGISTRY}/python:2.7.18-slim-buster@sha256:6c1ffdff499e29ea663e6e67
 WORKDIR /build
 COPY Cargo.toml ./
 COPY scripts/build.py scripts/
-COPY client/mod_clan_cards.py client/ctm_roster.py client/
-COPY --from=panel /build/dist/ctm-roster.swf dist/
+COPY client/mod_clan_cards.py client/ctm_roster.py client/ctm_models.py client/
+COPY --from=panel /build/dist/ctm-roster.swf /build/dist/ctm-launcher.swf dist/
 COPY client/tooltip/ client/tooltip/
 RUN python scripts/build.py
 

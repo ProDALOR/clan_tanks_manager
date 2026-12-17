@@ -1,10 +1,11 @@
 from pathlib import Path
 import os
+import re
 from zipfile import ZipFile, ZIP_DEFLATED
 
 os.chdir(Path(__file__).resolve().parent.parent)
-version = '0.6.43'
-mod = 'clan.cards_0.6.43.mtmod'
+version = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"', Path('Cargo.toml').read_text()).group(1)
+mod = f'clan.cards_{version}.mtmod'
 archive = Path('dist') / ('ClanTanksManager-' + version + '.zip')
 with ZipFile(Path('dist') / mod) as z:
     assert z.testzip() is None
