@@ -39,7 +39,7 @@ _start_timer = _batch_timer = None
 _events = []
 _last_upload = None
 _compress_upload = True
-VERSION = '0.7.0'
+VERSION = '0.7.1'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -527,33 +527,57 @@ def upload_body(data, encoded=None):
     return raw
 
 
-def pack_upload(raw):
-    if _compress_upload and len(raw) >= 2048:
-        try:
-            import zlib
-            import base64
-            compressed = base64.b64encode(zlib.compress(raw, 1))
-            if len(compressed) < len(raw):
-                return compressed, True
-        except ImportError:
-            pass
-    return raw, False
-
-
 def post_snapshot(route, raw, callback, timeout):
     import BigWorld
     epoch = _epoch
-    payload, compressed = pack_upload(raw)
-    headers = [('Authorization','Bearer '+str(_config['key'])),
-               ('Content-Type','application/x-ctm-zlib-base64' if compressed else 'application/json')]
-    def received(response):
-        global _compress_upload
-        if compressed and getattr(response,'responseCode',None) in (400,415) and epoch==_epoch and allowed():
-            _compress_upload = False
-            post_snapshot(route,raw,callback,timeout)
+    def send(payload, compressed):
+        if epoch!=_epoch or not allowed():
             return
-        callback(response)
-    BigWorld.fetchURL(str(_base+route),received,headers,timeout,'POST',payload)
+        headers = [('Authorization','Bearer '+str(_config['key'])),
+                   ('Content-Type','application/x-ctm-zlib-base64' if compressed else 'application/json')]
+        def received(response):
+            global _compress_upload
+            if epoch!=_epoch or not allowed():
+                return
+            if compressed and getattr(response,'responseCode',None) in (400,415):
+                _compress_upload = False
+                post_snapshot(route,raw,callback,timeout)
+            else:
+                callback(response)
+        try:
+            BigWorld.fetchURL(str(_base+route),received,headers,timeout,'POST',payload)
+        except Exception:
+            received(None)
+    if not _compress_upload or len(raw)<2048:
+        return send(raw,False)
+    try:
+        import zlib
+        compressor = zlib.compressobj(1)
+    except ImportError:
+        return send(raw,False)
+    compress_step(epoch, raw, 0, compressor, [], send)
+
+
+def compress_step(epoch, raw, start, compressor, chunks, send):
+    # Yield between blocks, and keep no self-referencing closure holding the garage.
+    if epoch!=_epoch or not allowed():
+        return
+    import BigWorld
+    end = start+98304
+    try:
+        chunks.append(compressor.compress(raw[start:end]))
+        if end<len(raw):
+            BigWorld.callback(0.0,lambda:compress_step(epoch,raw,end,compressor,chunks,send))
+            return
+        import base64
+        chunks.append(compressor.flush())
+        packed = base64.b64encode(''.join(chunks))
+    except Exception:
+        return send(raw,False)
+    if len(packed)<len(raw):
+        send(packed,True)
+    else:
+        send(raw,False)
 
 
 def send_hangar(owner, cards, full=False, encoded=None, manual=False):
@@ -658,7 +682,7 @@ def export_hangar(local=True):
     if not pending:
         return False
     total = len(pending)
-    encoded = {} if _publishing else None
+    encoded = {}
     cards = []
 
     def batch():
@@ -687,7 +711,7 @@ def export_hangar(local=True):
                 return
             if local:
                 with open('mods/configs/clan_cards_hangar.json', 'wb') as output:
-                    output.write(json.dumps(cards, ensure_ascii=False, indent=2).encode('utf8'))
+                    output.write('['+','.join(encoded.get(c['cd']) or compact_json(c) for c in cards)+']')
             if _publishing:
                 valid = [card for card in cards if 'state' in card]
                 if valid:
@@ -974,7 +998,6 @@ class Room(object):
         self.lookups = {}
         self.snapshots = {}
         self.roles = {}
-        self.hover = None
         self.retry_after = 0
         self.roster_missing = None
 
@@ -991,7 +1014,6 @@ class Room(object):
         import BigWorld
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
-        self.hover = None
         if self.room:
             self.request(None, lambda response: None)
 
@@ -1024,7 +1046,6 @@ class Room(object):
                     self.lookups.clear()
                     self.snapshots.clear()
                     self.waiting.clear()
-                    self.hover = None
                     self.tooltip_state = ()
                 return
             self.roster_missing = None
@@ -1035,7 +1056,6 @@ class Room(object):
                 self.lookups.clear()
                 self.snapshots.clear()
                 self.waiting.clear()
-                self.hover = None
                 self.tooltip_state = ()
             for pid, (event_cd, stamp) in self.vehicle_events.items():
                 if pid not in names or time.time()-stamp > 8:
@@ -1260,20 +1280,7 @@ class Room(object):
     def refresh_tooltips(self):
         if self is not _active:
             return
-        if self.hover:
-            manager, pid, mode, old = self.hover
-            if pid not in self.names:
-                self.hover = None
-            else:
-                self.lookup_card(pid)
-                current = self.state(pid)
-                if old != current:
-                    self.hover = (manager, pid, mode, current)
-                    try:
-                        redraw(manager, complex_text(self.read(pid)), mode)
-                    except Exception:
-                        pass
-        renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
+        renderer = {'train': '_showRosters', 'fort': '_updateMembersData', 'special':'_setRosterList'}.get(self.kind)
         if not renderer or not hasattr(self.view, renderer):
             return
         state = {pid: self.state(pid) for pid in self.names}
@@ -1284,6 +1291,8 @@ class Room(object):
             if self.kind == 'train':
                 entity = self.view.prbEntity
                 self.view._showRosters(entity, entity.getRosters())
+            elif self.kind=='special':
+                self.view._setRosterList(self.view.prbEntity.getRosters())
             else:
                 self.view._updateMembersData()
         except Exception:
@@ -1303,13 +1312,6 @@ class Room(object):
         if snapshot:
             header += u'   ' + font(u'Снимок ангара', MUTED, 12)
         return header, quick_text(card, rows[0] if rows else None, None if persistent else age)
-
-
-def redraw(manager, text, mode):
-    # Reuse the active Scaleform tooltip without opening another window.
-    _, data, linkage = manager._complex.build(mode, getattr(manager, '_ToolTip__isAdvancedKeyPressed', False), text)
-    if data:
-        manager.show(data, linkage)
 
 
 def hook(cls, name, wrap):
@@ -1368,7 +1370,6 @@ def bind(cls, kind):
                     # Keep no Flash references. The dispatcher detects actual departure.
                     if kind == 'fort':
                         _active.view = UnitView(getattr(view, 'prbEntity', None))
-                        _active.hover = None
                     else:
                         room, _active = _active, None
                         room.close()
@@ -1380,71 +1381,9 @@ def bind(cls, kind):
     hook(cls, '_dispose', leave)
 
 
-def tooltip_hidden(original):
-    def hide(manager, *args, **kwargs):
-        if _active and _active.hover and _active.hover[0] is manager:
-            _active.hover = None
-        if _horizontal.owner is manager:
-            _horizontal.owner = _horizontal.target = None
-        return original(manager, *args, **kwargs)
-    return hide
-
-
 def over_garage():
     return bool(_directory and _directory.panel and
-                any(p.pointer_inside for p in _directory.panel.children.itervalues()))
-
-
-def tooltip(original):
-    def show(manager, tooltipID, *args, **kwargs):
-        room = _active
-        if room and tooltipID and not over_garage():
-            try:
-                text = tooltipID.decode('utf8', 'replace') if isinstance(tooltipID, str) else tooltipID
-                room.hover = None
-                if not _horizontal.creating:
-                    _horizontal.owner = _horizontal.target = None
-                    if not text.startswith('#'):
-                        pid = lookup(text.split('{/HEADER}', 1)[0], room.names)
-                        if pid:
-                            if not text.startswith('{HEADER}<font color="%s" size="19">' % BRIGHT):
-                                tooltipID = complex_text(room.read(pid))
-                            if manager is not None:
-                                room.hover = (manager, pid, args[0] if args else kwargs.get('stateType','INFO'), room.state(pid))
-            except Exception:
-                pass
-        return original(manager, tooltipID, *args, **kwargs)
-    return show
-
-
-def player_tooltip(original):
-    def show(manager, tooltipType, args, stateType):
-        if _active:
-            _active.hover = None
-            _horizontal.owner = _horizontal.target = None
-        if _active and args:
-            try:
-                ids = set()
-                for arg in ([args] if isinstance(args, (dict, basestring)) else args):
-                    if isinstance(arg, dict):
-                        for key in ('dbID', 'databaseID', 'accountDBID', 'accountDbID', 'playerDBID'):
-                            if str(arg.get(key)) in _active.names:
-                                ids.add(str(arg[key]))
-                        for key in ('userName', 'playerName', 'fullName', 'nickname'):
-                            if arg.get(key):
-                                ids.add(lookup(clean(arg[key]), _active.names))
-                    elif isinstance(arg, basestring):
-                        ids.add(lookup(clean(arg), _active.names))
-                ids.discard(None)
-                if len(ids) == 1:
-                    card = _active.read(ids.pop())
-                    if card:
-                        text = complex_text(card)
-                        return manager.onCreateComplexTooltip(text, stateType)
-            except Exception:
-                pass
-        return original(manager, tooltipType, args, stateType)
-    return show
+                (_directory.panel.pointer_inside or any(p.pointer_inside for p in _directory.panel.children.itervalues())))
 
 
 HOVER_MARK = 'CTM'
@@ -1467,14 +1406,16 @@ def tooltip_row(room, row):
     return dict(row, fullName=(header + u'\n' + body).encode('utf-8'))
 
 
-def training_tooltips(original):
+def account_tooltips(original):
     # TrainingPlayerItemRendererBase calls the local Flash show(fullName)
     # directly, bypassing both Python tooltip creation callbacks.
     def make(view, *args, **kwargs):
         result = original(view, *args, **kwargs)
         room = _active
-        if room and room.kind == 'train' and room.view is view:
+        if room and room.view is view and room.kind in ('train','special'):
             try:
+                if isinstance(result,list):
+                    return [tooltip_row(room,row) for row in result]
                 return dict(result, listData=[tooltip_row(room, row) for row in result['listData']])
             except Exception:
                 pass
@@ -1532,7 +1473,6 @@ def horizontal_slot(slots, origin, size, point):
 class HorizontalHover(object):
     def __init__(self):
         self.timer = self.view = self.owner = self.target = None
-        self.creating = False
         self.misses = 0
         self.failures = 0
 
@@ -1540,7 +1480,7 @@ class HorizontalHover(object):
         owner, self.owner, self.target = self.owner, None, None
         if owner is not None:
             try:
-                owner.hide()
+                owner.destroy()
             except Exception:
                 pass
 
@@ -1572,7 +1512,7 @@ class HorizontalHover(object):
             if not window or window.isHidden() or not view.viewModel.getIsHorizontal():
                 self.stop()
                 return
-            if over_garage():
+            if over_garage() or not window.isFocused:
                 self.clear()
             elif room and room.kind in ('squad', 'comp7'):
                 self.update(view, room, window)
@@ -1590,8 +1530,6 @@ class HorizontalHover(object):
 
     def update(self, view, room, window):
         import GUI
-        from helpers import dependency
-        from skeletons.gui.app_loader import IAppLoader
         width, height = window.size
         left, top = window.globalPosition
         if not width or not height:
@@ -1622,25 +1560,26 @@ class HorizontalHover(object):
         if pid not in room.names:
             self.clear()
             return
-        if room.hover:
-            # The game's own slot tooltip has priority over hit-testing.
-            return
         target = (pid, room.state(pid))
         if self.target == target:
+            return
+        if lobby_busy():
+            self.clear()
             return
         text = squad_card(room, slot)
         if not text:
             return
-        manager = dependency.instance(IAppLoader).getApp().getToolTipMgr()
-        if self.owner is manager and hasattr(manager, '_complex'):
-            redraw(manager, text, 'INFO')
-        else:
-            self.creating = True
-            try:
-                manager.onCreateComplexTooltip(text, 'INFO')
-            finally:
-                self.creating = False
-        self.owner, self.target = manager, target
+        self.clear()
+        self.owner = squad_tip_window(text,window)
+        self.target = target
+
+
+def squad_tip_window(text,parent):
+    from gui.impl import backport
+    info = backport.createTooltipData(tooltip=text,isSpecial=False,specialAlias=None,specialArgs=())
+    tip = backport.BackportTooltipWindow(info,parent)
+    tip.load()
+    return tip
 
 
 _horizontal = HorizontalHover()
@@ -1660,17 +1599,6 @@ def squad_visibility(original, shown):
     return change
 
 
-def note_squad_layout(view):
-    # The game chooses horizontal, compact or vertical for each mode.
-    try:
-        model = view.viewModel
-        layout = 'vertical'
-        if model.getIsHorizontal():
-            layout = 'compact' if model.getIsShort() else 'horizontal'
-    except AttributeError:
-        pass
-
-
 def existing_squad():
     # A restored platoon can be visible before hangar readiness.
     try:
@@ -1680,8 +1608,6 @@ def existing_squad():
         windows = dependency.instance(IGuiLoader).windowsManager
         view = windows.getViewByLayoutID(R.views.lobby.platoon.MembersWindow())
         if view is not None:
-            note_squad_layout(view)
-            view._updateMembers()
             _horizontal.start(view)
     except Exception:
         pass
@@ -1691,7 +1617,6 @@ def squad_layout(original):
     def initialize(view, *args, **kwargs):
         global _room_timer
         result = original(view, *args, **kwargs)
-        note_squad_layout(view)
         if _room_timer is not None and allowed():
             import BigWorld
             BigWorld.cancelCallback(_room_timer)
@@ -1707,7 +1632,8 @@ def enable_squad_hover(original):
         result = original(self, accID, isWTREnabled, slotData, playerData, slotModel)
         try:
             data = slotModel.player.commonData
-            if data.getName() and not data.getRating() and allowed():
+            if (_active and _active.kind in ('squad','comp7') and str(accID) in _active.names
+                    and not self.viewModel.getIsHorizontal() and data.getName() and not data.getRating() and allowed()):
                 data.setRating(HOVER_MARK)
         except Exception:
             pass
@@ -1748,12 +1674,8 @@ def squad_tooltip(original):
                 if slot is not None:
                     text = squad_card(room, slot)
                     if text:
-                        from gui.impl import backport
-                        info = backport.createTooltipData(tooltip=text, isSpecial=False,
-                                                          specialAlias=None, specialArgs=())
-                        window = backport.BackportTooltipWindow(info, view.getParentWindow())
-                        window.load()
-                        return window
+                        _horizontal.clear()
+                        return squad_tip_window(text,view.getParentWindow())
             except Exception:
                 pass
         return original(view, event)
@@ -2015,10 +1937,40 @@ def toggle_clan():
             _directory.close()
 
 
+def lobby_busy():
+    # WINDOW loads can postpone notifications and close fullscreen views in 1.47.
+    # Inspect the queue only at user request. Never change its contents or locks.
+    try:
+        from helpers import dependency
+        from skeletons.gui.impl import IGuiLoader, INotificationWindowController
+        from skeletons.gui.app_loader import IAppLoader
+        from frameworks.wulf import WindowLayer, WindowStatus
+        queue = dependency.instance(INotificationWindowController)
+        if queue.isExecuting() or getattr(queue,'_NotificationWindowController__activeQueue',None):
+            return True
+        if dependency.instance(IAppLoader).getApp().containerManager.isModalViewsIsExists():
+            return True
+        layers = (WindowLayer.TOP_WINDOW,WindowLayer.FULLSCREEN_WINDOW,WindowLayer.OVERLAY,WindowLayer.WAITING)
+        def blocks(w):
+            if w.windowStatus not in (WindowStatus.LOADING,WindowStatus.LOADED):
+                return False
+            if w.layer in layers:
+                return w.windowStatus==WindowStatus.LOADING or w.layer==WindowLayer.FULLSCREEN_WINDOW or not w.isHidden()
+            return w.layer==WindowLayer.WINDOW and w.isModal() and not w.isHidden()
+        return bool(dependency.instance(IGuiLoader).windowsManager.findWindows(blocks))
+    except Exception:
+        return True
+
+
 def key_down(event):
-    if not allowed():
-        return
     import Keys
+    if event.key not in (Keys.KEY_F6,Keys.KEY_F9) or not allowed():
+        return
+    try:
+        if event.isRepeatedEvent() or (_roster_ui and not _roster_ui.accepting_keys()) or lobby_busy():
+            return
+    except Exception:
+        return
     if event.key == Keys.KEY_F6:
         toggle_clan()
     elif event.key == Keys.KEY_F9:
@@ -2087,7 +2039,7 @@ def milestone(milestoneName, *args, **kwargs):
             from skeletons.gui.shared.utils import IHangarSpace
             _space = dependency.instance(IHangarSpace)
             _space.onVehicleChanged += model_ready
-            _space.onSpaceDestroy += pause
+            _space.onSpaceDestroy += space_destroyed
         model_ready()
     except Exception:
         pass
@@ -2354,7 +2306,6 @@ def configure():
         from gui.Scaleform.daapi.view.lobby.trainings.TrainingRoomBase import TrainingRoomBase
         from gui.Scaleform.daapi.view.lobby.prb_windows.BattleSessionWindow import BattleSessionWindow
         from gui.Scaleform.daapi.view.lobby.fortifications.stronghold_battle_room import StrongholdBattleRoom
-        from gui.Scaleform.framework.tooltip_mgr import ToolTip
         try:
             from gui.mods import ctm_roster
             _roster_ui = ctm_roster
@@ -2362,15 +2313,13 @@ def configure():
             pass
         bind(TrainingRoomBase, 'train')
         if hasattr(TrainingRoomBase, '_makeAccountsData'):
-            hook(TrainingRoomBase, '_makeAccountsData', training_tooltips)
+            hook(TrainingRoomBase, '_makeAccountsData', account_tooltips)
+        if hasattr(BattleSessionWindow, '_makeAccountsData'):
+            hook(BattleSessionWindow, '_makeAccountsData', account_tooltips)
         bind(BattleSessionWindow, 'special')
         bind(StrongholdBattleRoom, 'fort')
         if hasattr(StrongholdBattleRoom, 'as_setMembersS'):
             hook(StrongholdBattleRoom, 'as_setMembersS', fort_tooltips)
-        hook(ToolTip, 'onCreateComplexTooltip', tooltip)
-        if hasattr(ToolTip, 'onHideTooltip'):
-            hook(ToolTip, 'onHideTooltip', tooltip_hidden)
-        hook(ToolTip, 'onCreateTypedTooltip', player_tooltip)
         try:
             from gui.impl.lobby.platoon.view.platoon_members_view import SquadMembersView
             hook(SquadMembersView, 'createToolTip', squad_tooltip)
@@ -2391,6 +2340,11 @@ def configure():
         pass
 
 
+def space_destroyed(*args, **kwargs):
+    # Armory Yard replaces the 3D space, but the messenger bar belongs to the lobby.
+    pause(keep_launcher=True)
+
+
 def pause(*args, **kwargs):
     global _running, _epoch, _space, _exporting, _active, _last_selection
     global _start_timer, _batch_timer, _timer, _selection_timer, _room_timer
@@ -2399,7 +2353,7 @@ def pause(*args, **kwargs):
     _horizontal.stop()
     if _directory:
         _directory.close()
-    if _roster_ui:
+    if _roster_ui and not kwargs.get('keep_launcher'):
         _roster_ui.hide_launcher()
     _running = _exporting = False
     _last_selection = None
@@ -2414,7 +2368,7 @@ def pause(*args, **kwargs):
     if _space is not None:
         space, _space = _space, None
         space.onVehicleChanged -= model_ready
-        space.onSpaceDestroy -= pause
+        space.onSpaceDestroy -= space_destroyed
 
 
 def fini():

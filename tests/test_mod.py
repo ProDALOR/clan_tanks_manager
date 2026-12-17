@@ -94,13 +94,22 @@ mod._config = dict(key='a'*32, url=sys.argv[1])
 assert not mod.allowed()
 sys.modules['Keys']=Obj(KEY_F6=6,KEY_F9=9)
 keys=[]
+real_busy=mod.lobby_busy
+mod.lobby_busy=lambda:False
 toggle,export=mod.toggle_clan,mod.export_hangar
 mod.toggle_clan=lambda:keys.append('players')
 mod.export_hangar=lambda:keys.append('sync')
 mod.key_down(Obj(key=6))
 mod._running = True
 for key in (6,7,9):
-    mod.key_down(Obj(key=key))
+    mod.key_down(Obj(key=key,isRepeatedEvent=lambda:False))
+mod.key_down(Obj(key=6,isRepeatedEvent=lambda:True))
+mod.lobby_busy=lambda:True
+mod.key_down(Obj(key=9,isRepeatedEvent=lambda:False))
+mod.lobby_busy=lambda:False
+mod._roster_ui=Obj(accepting_keys=lambda:False)
+mod.key_down(Obj(key=6,isRepeatedEvent=lambda:False))
+mod._roster_ui=None
 assert keys==['players','sync']
 assert 'showBrowserOverlayView' not in mod.key_down.func_code.co_names
 mod.toggle_clan,mod.export_hangar=toggle,export
@@ -204,8 +213,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     a = join(1, mode)
     b = join(2, mode)
     assert b.read('1')
-    tip = mod.tooltip(lambda manager, text: text)
-    text = tip(None, '{HEADER}Player[CLAN]{/HEADER}').decode('utf8')
+    text = mod.complex_text(b.read('1')).decode('utf8')
+    assert not hasattr(mod,'player_tooltip') and not hasattr(mod,'tooltip')
     assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
     assert u'Навык' in b.read('1')[1] and u'89%' in text
     assert not hasattr(b, 'open')
@@ -219,12 +228,17 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert 'rammer.png' in rendered[0]['player']['fullName']
         assert source[0]['player']['fullName'] == 'Player' and rendered[-1]['player'] is None
         assert send(Obj(), True, source) is source
+    if mode == 'special':
+        raw=[dict(dbID=1,userName='Player',fullName='Player')]
+        make_rows=mod.account_tooltips(lambda v:raw)
+        assert make_rows(Obj()) is raw and 'rammer.png' in make_rows(view)[0]['fullName']
+        assert raw[0]['fullName']=='Player'
     if mode == 'train':
         def training_rows(view):
             return dict(listData=[dict(dbID=1, userName='Player', fullName='Player [CLAN]'),
                                   dict(dbID=2, userName='Player_2', fullName='Player_2'),
                                   dict(dbID=999, userName='Guest', fullName='Guest')])
-        make_rows = mod.training_tooltips(training_rows)
+        make_rows = mod.account_tooltips(training_rows)
         own = make_rows(view)['listData']
         assert 'Player [CLAN]' in own[0]['fullName'] and own[0]['userName'] == 'Player'
         assert 'rammer.png' in own[0]['fullName'] and '<img' in own[0]['fullName']
@@ -278,7 +292,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
             getViewByLayoutID=lambda layout: panel if layout==453 else None)))
         mod.existing_squad()
         sys.modules['helpers'].dependency = previous
-        assert model.refreshed and model.horizontal and model.short
+        assert not hasattr(model,"refreshed") and model.horizontal and model.short
         blank = Obj(getIsEmpty=lambda: True)
         slots = [slot, blank, blank]
         for scale in (1, 1.5, 2):
@@ -292,9 +306,10 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         sys.modules['helpers.gui_utils'] = Obj(getMouseScreenPosition=lambda:mouse.position)
         sys.modules['GUI'] = Obj(mcursor=lambda:mouse, screenResolution=lambda:(2560,1440))
         events = []
-        mgr = Obj(onCreateComplexTooltip=lambda text,state:events.append(text), hide=lambda:events.append(None))
-        sys.modules['skeletons.gui.app_loader'] = Obj(IAppLoader=Obj)
-        sys.modules['helpers'].dependency = Obj(instance=lambda _:Obj(getApp=lambda:Obj(getToolTipMgr=lambda:mgr)))
+        def own_tip(info,parent):
+            assert parent is win
+            return Obj(load=lambda:events.append(info.tooltip),destroy=lambda:events.append(None))
+        sys.modules['gui.impl'].backport.BackportTooltipWindow=own_tip
         win = Obj(globalPosition=(870,480),size=(820,485),isFocused=True,isHidden=lambda:False)
         panel.getParentWindow = lambda:win
         model.getSlots = lambda:slots
@@ -306,13 +321,11 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         mod._horizontal.poll()
         assert len(events)==1
         model.getSlots = lambda:slots
-        mgr._complex=Obj(build=lambda mode,advanced,value:(None,value,'link'))
-        mgr.show=lambda data,link:events.append(data)
         old=b.cards['1']
         b.cards['1']=(old[0],dict(old[1],excluded=True))
         mod._horizontal.poll()
         mod._horizontal.poll()
-        assert len(events)==2 and u'Не подходит' in events[-1].decode('utf8')
+        assert len(events)==3 and events[1] is None and u'Не подходит' in events[-1].decode('utf8')
         b.cards['1']=old
         mouse.position = (0.85, 0)
         mod._horizontal.poll()
@@ -322,6 +335,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         model.getSlots = lambda:[slot]
         sys.modules['helpers'].dependency = previous
         del sys.modules['GUI'], sys.modules['helpers.gui_utils']
+        sys.modules['gui.impl'].backport.BackportTooltipWindow=tooltip_window
         create = mod.squad_tooltip(lambda *args: 'original')
         panel.getParentWindow = lambda: view
         event = Obj(contentID=51, getArgument={'slotId':'3.0'}.get)
@@ -334,6 +348,9 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert populate(panel, '1', True, {}, {}, slot) == 7
         assert common.getRating() == 8100
         common.setRating('')
+        populate(panel, '1', False, {}, {}, slot)
+        assert common.getRating() == ''
+        model.horizontal=False
         populate(panel, '1', False, {}, {}, slot)
         assert common.getRating() == 'CTM'
         no_rating = create(panel, event).text
@@ -354,16 +371,6 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     b.tick()
     assert u'Не готов' not in b.read('2')[0]
     players[2].isReady = False
-    assert tip(None, 'Player_22') == 'Player_22'
-    assert tip(None, 'Player Player_2') == 'Player Player_2'
-    assert tip(None, '#Player') == '#Player'
-    typed = mod.player_tooltip(lambda *args: 'original')
-    manager = Obj(onCreateComplexTooltip=lambda text, state: text)
-    assert 'Player' in typed(manager, 'user', [{'dbID':1}], 1)
-    assert 'Player' in typed(manager, 'user', {'nickname':'Player'}, 1)
-    assert tip(None, text.encode('utf8')) == text.encode('utf8')
-    assert typed(manager, 'user', [{'playerDBID':1}, {'accountDbID':2}], 1) == 'original'
-    assert typed(manager, 'other', [{'dbID':3}], 1) == 'original'
     stamp, card = b.cards['1']
     # Missing or partial responses must not discard a recent matching setup.
     b.receive(b.room, b.sent-1, Obj(responseCode=200, body=json.dumps({'1':dict(card,age=0,body='late')})))
@@ -381,16 +388,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert u'Комплектация не передана' in b.read('1')[1]
     assert 'rammer.png' not in b.read('1')[1]
     assert u'Комплектация не передана' in b.read('1', persistent=True)[1]
-    updates=[]
-    mgr=Obj(_complex=Obj(build=lambda mode,advanced,value:(None,value,'link')),
-            show=lambda data,link:updates.append(data))
-    initial=mod.tooltip(lambda manager,text,state:text)(mgr,'Player','INFO')
-    assert u'Комплектация не передана' in initial.decode('utf8')
     b.receive(b.room,b.sent,Obj(responseCode=200,body=json.dumps({'1':dict(card,age=0)})))
-    b.refresh_tooltips()
-    assert len(updates)==1 and 'rammer.png' in updates[0]
-    mod.tooltip_hidden(lambda manager:None)(mgr)
-    assert not b.hover
+    assert 'rammer.png' in b.read('1')[1]
     tank.intCD += 1
     b.tick()
     assert u'Навык' not in b.read('1')[1]
@@ -478,16 +477,90 @@ old_app=ctm_roster.app
 for package in ('gui.Scaleform','gui.Scaleform.framework','gui.Scaleform.framework.managers','frameworks'):
     sys.modules.setdefault(package,Obj(__path__=[]))
 sys.modules['gui.Scaleform.framework.managers.loaders']=Obj(SFViewLoadParams=lambda alias,name:name)
-sys.modules['frameworks.wulf']=Obj(WindowLayer=Obj(WINDOW=7))
+sys.modules['frameworks.wulf']=Obj(WindowLayer=Obj(WINDOW=7,SERVICE_LAYOUT=13,OVERLAY=11,TOP_WINDOW=10,FULLSCREEN_WINDOW=8))
 views=[]
 front=[]
 ctm_roster.app=lambda:Obj(loadView=views.append,containerManager=Obj(as_bringToFrontS=lambda layer,name:front.append(name)))
+# The guard must ignore the service view but leave rewards, dialogs and fullscreen views alone.
+def check_guard():
+    modules=('skeletons.gui.impl','skeletons.gui.app_loader','frameworks.wulf')
+    saved=[sys.modules.get(n) for n in modules]
+    prior=sys.modules['helpers'].dependency
+    try:
+        windows=[]
+        queue=Obj(isExecuting=lambda:False,_NotificationWindowController__activeQueue=[])
+        gui=Obj(windowsManager=Obj(findWindows=lambda fn:filter(fn,windows)))
+        containers=Obj(isModalViewsIsExists=lambda:False)
+        sys.modules['frameworks.wulf']=Obj(WindowLayer=Obj(WINDOW=7,FULLSCREEN_WINDOW=8,TOP_WINDOW=10,OVERLAY=11,WAITING=16),WindowStatus=Obj(LOADING=1,LOADED=2))
+        sys.modules['skeletons.gui.impl']=Obj(IGuiLoader=gui,INotificationWindowController=queue)
+        sys.modules['skeletons.gui.app_loader']=Obj(IAppLoader=Obj(getApp=lambda:Obj(containerManager=containers)))
+        sys.modules['helpers'].dependency=Obj(instance=lambda val:val)
+        for layer in (7,8,10,11,13,16):
+            windows[:]=[Obj(layer=layer,windowStatus=2,isModal=lambda:False,isHidden=lambda:False)]
+            assert real_busy()==(layer not in (7,13))
+        windows[:]=[]
+        queue._NotificationWindowController__activeQueue.append(1)
+        assert real_busy()
+        queue._NotificationWindowController__activeQueue=[]
+        containers.isModalViewsIsExists=lambda:True
+        assert real_busy()
+    finally:
+        sys.modules['helpers'].dependency=prior
+        for n,val in zip(modules,saved):
+            if val is None:sys.modules.pop(n,None)
+            else:sys.modules[n]=val
+check_guard()
+
 def show_child(name, target):
     child=ctm_roster._pending.pop(name)
     child.view=Obj(flashObject=Obj(as_setPanel=target.append),destroy=lambda:None)
     child.fetch()
     child.refresh()
     return child
+# A persistent launcher must not occupy a layer checked by the notification queue.
+settings=[]
+class TestView(object):
+    def _populate(self):pass
+    def _dispose(self):pass
+    def destroy(self):self._dispose()
+framework=sys.modules['gui.Scaleform.framework']
+framework.ViewSettings=lambda *a,**kw:a
+framework.g_entitiesFactories=Obj(addSettings=settings.append,removeSettings=lambda name:None)
+framework.ScopeTemplates=Obj(DEFAULT_SCOPE=1)
+sys.modules['gui.Scaleform.framework.entities']=Obj(__path__=[])
+sys.modules['gui.Scaleform.framework.entities.View']=Obj(View=TestView)
+ctm_roster.show_launcher(mod.toggle_clan)
+assert len(views)==1 and views[0].startswith('ctmLauncher_') and settings[0][3]==13
+launcher=settings[0][1]()
+launcher.getUniqueName=lambda:views[0]
+launcher._populate()
+launcher.flashObject=Obj(as_acceptKeys=lambda:False)
+mod._roster_ui=ctm_roster
+sys.modules['Keys']=Obj(KEY_F6=6,KEY_F9=9)
+prior_export=mod.export_hangar
+mod.export_hangar=lambda:sys.exit('F9 fired during text entry')
+mod.key_down(Obj(key=9,isRepeatedEvent=lambda:False))
+mod.export_hangar=prior_export
+del sys.modules['Keys']
+ctm_roster.show_launcher(mod.toggle_clan)
+assert len(views)==1
+ctm_roster.hide_launcher()
+assert ctm_roster._launcher is None
+views[:]=[]
+scheduled=[]
+bw=sys.modules['BigWorld']
+prior_callback=bw.callback
+bw.callback=lambda delay,fn:scheduled.append(fn)
+mod.lobby_busy=lambda:True
+root.action('click','p:2')
+assert not views and len(scheduled)==1
+mod.lobby_busy=lambda:False
+scheduled.pop()()
+assert len(views)==1 and len(scheduled)==1
+scheduled.pop()()
+assert '2' not in root.children and views[0] not in ctm_roster._pending
+views[:]=[]
+bw.callback=prior_callback
 root.action('place','500,30,508,556')
 root.action('click','p:2')
 root.action('click','p:2')
@@ -510,7 +583,7 @@ ranked = [dict(tanks[0],filled=6),dict(tanks[1],filled=6),dict(tanks[3],filled=4
           dict(tanks[5],filled=0),tanks[7],dict(tanks[9],filled=6)]
 assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,1001,1003,1005,1007,1000]
 root.poll()
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',progress=dict(title='Stage',score=dict(metrics=[dict(role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='task',label='Win',percent=20,value=1,goal=5),
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',progress=dict(title='Stage',score=dict(metrics=[dict(role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='repeatable',label='Win',percent=20,value=1,goal=5),
     dict(role='task',label='Done',done=True,percent=100),dict(role='task',label='Unknown')])))})))
 answer(0,tanks=tanks,revision='rev')
 assert root.versions['2']=='v0'
@@ -526,6 +599,7 @@ root.action('click','tasks:2')
 assert [r['bars'] for r in root.rows[-3:]]==[[],[20,100],[-1]]
 assert u'Купоны 0' in root.rows[-3]['cells'][2]
 assert '1 / 5' in root.rows[-2]['cells'][2]
+assert u'Повт. Win' in root.rows[-2]['cells'][1] and u'Готово' in root.rows[-2]['cells'][5]
 root.action('click','tasks:2')
 panel.last=None
 panel.refresh()
@@ -862,9 +936,6 @@ contacts.refresh()
 assert [r['key'] for r in child.rows]==['v:5:1005']
 child.action('pointer','in')
 assert mod.over_garage()
-passed=[]
-mod.tooltip(lambda manager,text,*args:passed.append(text))(None,room.names['2'][0])
-assert passed==[room.names['2'][0]]
 child.action('pointer','out')
 assert not mod.over_garage()
 directory.presence['players']={'foreign':dict(room=dict(kind='squad',id='84'),rules=dict(levels=[9],slot=[1005],blocked=[1000]))}
@@ -961,6 +1032,26 @@ try:
         assert len(data) == 8 and u'Командир' in data[0]['body']
     mod._base = mod.server_base(sys.argv[1])
     mod._publishing = True
+    def check_chunks():
+        import zlib,base64
+        world=sys.modules['BigWorld']
+        before=(world.callback,world.fetchURL)
+        sent,work=[],[]
+        try:
+            world.callback=lambda delay,fn:work.append(fn)
+            world.fetchURL=lambda *args:sent.append(args[-1])
+            raw='data'*100000
+            mod.post_snapshot('/v1/hangars',raw,lambda r:None,20)
+            assert not sent and work
+            while work:work.pop(0)()
+            assert len(sent)==1 and zlib.decompress(base64.b64decode(sent.pop()))==raw
+            mod.post_snapshot('/v1/hangars',raw,lambda r:None,20)
+            mod._epoch+=1
+            work.pop(0)()
+            assert not work and not sent
+        finally:
+            world.callback,world.fetchURL=before
+    check_chunks()
     sys.modules['gui.clans'] = Obj(__path__=[])
     sys.modules['gui.clans.clan_cache'] = Obj(g_clanCache=Obj(clanAbbrev='[DEMO]'))
     sys.modules['BigWorld'].player = lambda: Obj(name='Player_2')
@@ -1108,7 +1199,12 @@ try:
     space.onVehicleChanged[0]()
     mod.milestone('hangar')
     assert len(queue)==1 and queue[0][0]==0 and not mod.allowed()
+    # A lobby scene transition keeps the service view until the account leaves.
+    mod._roster_ui=ctm_roster
+    ctm_roster._launcher=launcher
     space.onSpaceDestroy[0]()
+    assert ctm_roster._launcher is launcher and not space.onSpaceDestroy
+    mod._roster_ui=None
     queue.pop()[1]()
     assert not mod.allowed() and not queue
     initial=[]
@@ -1138,6 +1234,7 @@ try:
     ctm_roster._pending[pending.window_name]=pending
     mod.battle_start()
     assert disposed==['player','roster'] and not ctm_roster._pending
+    assert ctm_roster._launcher is None
     assert mod._active is None and mod._directory is None and fort.panel is None and not parent.children
     mod._roster_ui=None
     mod.pause()

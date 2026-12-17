@@ -59,9 +59,9 @@ async function install({mods,folder},name,data,config,personal){
 }
 export function InstallButton(){
   const [open,show]=useState(false)
-  return <><button className="installButton" title="Установить мод" aria-label="Установить мод" onClick={()=>show(true)}>
+  return <><button className="installButton" title="Скачать мод" aria-label="Скачать мод" onClick={()=>show(true)}>
     <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></i>
-    Установить мод</button>
+    Скачать мод</button>
     {open&&<Installer close={()=>show(false)}/>}</>
 }
 function Installer({close}){

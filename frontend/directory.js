@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from 'react'
+import {useEffect,useMemo,useState,useRef} from 'react'
 
 export const get=async (url,signal)=>{
   const res=await fetch(url,{cache:'no-store',signal})
@@ -11,6 +11,15 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
   const [live,setLive]=useState(null)
   const [connection,setConnection]=useState(demo?'Демоданные':'Подключение…')
   const [reload,setReload]=useState(0)
+  // Start with just the roster on lightweight pages. Upgrade once per session.
+  const full=useRef(!rosterOnly)
+  const upgrade=useRef(null)
+  useEffect(()=>{
+    if(!rosterOnly&&!full.current){
+      full.current=true
+      upgrade.current?.()
+    }
+  },[rosterOnly])
   useEffect(()=>{
     if(demo)return
     let revision=-1,latest=null,retry,attempt=0,request,disposed=false
@@ -18,7 +27,8 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
     const tag=encodeURIComponent(clan)
     let source,hiddenTimer
     const streaming=()=>Date.now()-lastEvent<22000
-    const pending=()=>latest&&(revision!==latest.revision||members!==latest.ids.join(','))
+    let needsFull=false
+    const pending=()=>needsFull||latest&&(revision!==latest.revision||members!==latest.ids.join(','))
     function publish(){
       if(!latest)return
       setLive(latest)
@@ -27,16 +37,17 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
     async function sync(){
       if(disposed||request||retry||document.hidden)return
       if(revision>=0&&!pending()){publish();return}
-      const before=latest
+      const before=latest,brief=!full.current
       const current=request=new AbortController()
       const timeout=setTimeout(()=>current.abort(),10000)
       try{
         const known=new Set(members.split(','))
         const added=latest?.ids.filter(id=>!known.has(id))||[]
-        const partial=revision>=0&&latest&&added.length<=80
+        const partial=!needsFull&&revision>=0&&latest&&added.length<=80
         const changes=partial?'&meta=1&since='+revision+(added.length?'&include='+added.join(','):''):''
-        const list=await get('./api/hangars?teams=1&clan='+tag+(rosterOnly?'&roster=1':'')+changes,current.signal)
+        const list=await get('./api/hangars?teams=1&clan='+tag+(brief?'&roster=1':'')+changes,current.signal)
         if(disposed)return
+        if(!brief)needsFull=false
         setPlayers(prev=>{
           if(!partial)return list.players
           const byId=new Map([...prev,...list.players].map(p=>[p.id,p]))
@@ -59,7 +70,7 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
       }finally{
         clearTimeout(timeout)
         request=null
-        if(before!==latest&&pending())sync()
+        if((brief&&needsFull)||before!==latest&&pending())sync()
       }
     }
     async function poll(){
@@ -129,11 +140,13 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
       sync()
       poll()
     }
+    upgrade.current=()=>{needsFull=true;sync()}
     resume()
     document.addEventListener('visibilitychange',resume)
     const fallback=setInterval(poll,1000)
     return ()=>{
       disposed=true
+      upgrade.current=null
       clearTimeout(hiddenTimer)
       source?.close()
       request?.abort()
@@ -142,7 +155,7 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
       clearInterval(fallback)
       document.removeEventListener('visibilitychange',resume)
     }
-  },[reload,clan,rosterOnly])
+  },[reload,clan,demo])
   useEffect(()=>{
     if(demo||rosterOnly)return
     const now=Date.now()

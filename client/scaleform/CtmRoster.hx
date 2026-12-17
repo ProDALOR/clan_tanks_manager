@@ -45,8 +45,8 @@ class CtmRoster extends AbstractWindowView {
         pane = new Sprite();
         addChild(pane);
         // Keep platoon tooltips behind this window from opening through it.
-        pane.addEventListener(MouseEvent.ROLL_OVER,function(_){if(!directory)send("pointer","in");});
-        pane.addEventListener(MouseEvent.ROLL_OUT,function(_){if(!directory)send("pointer","out");});
+        pane.addEventListener(MouseEvent.ROLL_OVER,function(_){send("pointer","in");});
+        pane.addEventListener(MouseEvent.ROLL_OUT,function(_){send("pointer","out");});
         resizePanel(400);
         buttons = [];
         list = [];
@@ -479,6 +479,7 @@ class CtmRoster extends AbstractWindowView {
         }
     }
     private function beginScroll(e:MouseEvent):Void {
+        if(stage==null || travel<=0 || limit<=0) return;
         e.stopPropagation();
         grab=e.target==thumb ? thumb.mouseY : thumb.height/2;
         stage.addEventListener(MouseEvent.MOUSE_MOVE,dragScroll);
@@ -486,7 +487,7 @@ class CtmRoster extends AbstractWindowView {
         dragScroll(e);
     }
     private function dragScroll(e:MouseEvent):Void {
-        if(limit<=0 || travel<=0)return;
+        if(stage==null || limit<=0 || travel<=0)return;
         var next=Math.round(Math.max(0,Math.min(1,(rail.mouseY-grab)/travel))*limit);
         if(next!=offset)send("scroll",""+next);
     }
@@ -576,12 +577,15 @@ class CtmRoster extends AbstractWindowView {
         var host=stage;
         host.addEventListener(flash.events.Event.RESIZE,keepOnScreen);
         host.addEventListener(MouseEvent.MOUSE_UP,report);
-        addEventListener(flash.events.Event.REMOVED_FROM_STAGE,function(_){
+        function detachStage(e:flash.events.Event):Void {
+            if(e.target!=this) return;
+            removeEventListener(flash.events.Event.REMOVED_FROM_STAGE,detachStage);
             host.removeEventListener(flash.events.Event.RESIZE,keepOnScreen);
             host.removeEventListener(MouseEvent.MOUSE_UP,report);
             host.removeEventListener(MouseEvent.MOUSE_MOVE,dragScroll);
             host.removeEventListener(MouseEvent.MOUSE_UP,endScroll);
-        });
+        }
+        addEventListener(flash.events.Event.REMOVED_FROM_STAGE,detachStage);
     }
 
     public function as_setPanel(data:Dynamic):Void {

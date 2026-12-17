@@ -1,14 +1,33 @@
 import React,{useEffect,useRef,useState,useMemo} from 'react'
 
-const glyphs={reward:'✦',coupon:'◈',flag:'⚑',experience:'★',kills:'⊗',damage:'✹',task:'◆'}
-export const TaskIcon=({icon})=><span className="taskIcon" aria-hidden="true">{Object.hasOwn(glyphs,icon)?glyphs[icon]:glyphs.task}</span>
+const paths={
+  reward:'M7 3h10v5a5 5 0 0 1-10 0z M7 5H3v2q0 4 5 4 M17 5h4v2q0 4-5 4 M12 13v5m-4 3h8l-1-3H9z',
+  coupon:'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 5v2m0 4v2m0 4v2',
+  flag:'M5 22V3m0 1c6-5 9 4 15-1v11c-6 5-9-4-15 1',
+  experience:'M12 2l3 6.5 7 .9-5.2 5 1.3 7-6.1-3.5-6.1 3.5 1.3-7-5.2-5 7-.9z',
+  kills:'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M12 1v6m0 10v6M1 12h6m10 0h6',
+  damage:'M14 2 4 14h7l-1 8 10-13h-7z',
+  task:'M4 4h16v16H4z M8 12l3 3 5-6',
+  calendar:'M3 5h18v16H3z M7 3v4m10-4v4M3 10h18',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6'
+}
+export const TaskIcon=({icon})=><svg className="taskIcon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+  <path d={Object.hasOwn(paths,icon)?paths[icon]:paths.task}/>
+</svg>
 const num=n=>n.toLocaleString('ru')
 const stamp=at=>new Date(at).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
-const percent=t=>t?.percent??null
+const percent=t=>t?.percent??(t?.done?100:t?.goal&&t.value!=null?Math.min(100,100*t.value/t.goal):null)
+function overall(score){
+  const values=score?.metrics.filter(t=>t.role==='task').map(percent).filter(v=>v!=null)
+  if(values?.length)return values.reduce((a,b)=>a+b,0)/values.length
+  return percent(score?.metrics.find(t=>t.role==='summary'))
+}
 function sample(players){
   const event={id:'demo',title:'Лучи надежды',season:'Сила времени · Этап 5',dates:'18.12.2026 – 28.12.2026'}
   const scores={}
-  players.slice(0,-1).forEach(({id,name},i)=>{
+  const lastByGroup=new Map(players.map(p=>[p.seen?.group||'main',p.id]))
+  players.forEach(({id,name,seen},i)=>{
+    if(i>0&&lastByGroup.get(seen?.group||'main')===id)return
     const tasks=['Чистый опыт','Уничтожено','Победы','Урон'].map((label,j)=>{
       const goal=[5000,15,20,60000][j]
       return {id:String(j),role:j?'task':'repeatable',order:10+j,label,goal,value:i===0?goal:Math.floor(goal*((i*3+j*5)%11)/10),percent:i===0?100:((i*3+j*5)%11)*10}
@@ -30,10 +49,12 @@ function Gauge({task,locked}){
   if(task?.value!=null&&!task.goal)return <span className="evValue">{num(task.value)}</span>
   const pct=percent(task)
   if(pct==null)return <span className="evUnknown" title="Нет данных">—</span>
-  const complete=pct===100
-  return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={task.label||''}>
-    <span>{task.value!=null?<>{num(task.value)} <small>/ {num(task.goal)}</small></>:'Выполнено'}{complete&&!locked&&<b>✓</b>}</span>
-    {(!complete||locked)&&<div><i style={{width:pct+'%'}}/></div>}
+  const complete=pct>=100
+  const hint=task.value!=null&&task.goal?task.label+' · '+(complete?'Выполнено':'Осталось '+num(Math.max(0,task.goal-task.value))):task.label
+  const steps=task.role==='summary'&&Number.isInteger(task.goal)&&task.goal>1&&task.goal<=16?task.goal:0
+  return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={hint}>
+    <span>{task.value!=null?<>{num(task.value)} <small>/ {num(task.goal)}</small></>:complete?'Выполнено':Math.round(pct)+'%'}{complete&&!locked&&<b>✓</b>}</span>
+    <div className={steps?'segmented':undefined} style={steps?{'--step':100/steps+'%'}:undefined}><i style={{width:pct+'%'}}/></div>
   </div>
 }
 // The order, goals and even the set of objectives can differ across players.
@@ -50,13 +71,14 @@ function matrix(players,scores){
       if(!columns.has(key))columns.set(key,{label,key,icon:task.icon,repeat:task.role==='repeatable',order:task.order,role:task.role})
     }
     const {state}=summary(score)
-    return {id,name,score,cells,state}
+    return {id,name,score,cells,state,total:overall(score)}
   })
   return {rows,columns:[...columns.values()].sort((a,b)=>a.order-b.order)}
 }
-function useProgress(clan,eventId,refresh,demo,live,players){
-  const [data,setData]=useState(null), [error,setError]=useState(false)
-  const cache=useRef(null)
+function useProgress(clan,eventId,refresh,demo,live,players,memory){
+  const saved=memory?.snapshot
+  const cache=useRef(saved?.clan===clan&&(!eventId||saved.event?.id===eventId)?saved:null)
+  const [data,setData]=useState(cache.current), [error,setError]=useState(false)
   const team=!!players
   const signal=team?JSON.stringify(Object.fromEntries(players.filter(p=>/^[a-f0-9]{16}$/i.test(p.id))
     .map(p=>[p.id,live?.progress?.[p.id]||0]).sort(([a],[b])=>a.localeCompare(b)))):live?.events
@@ -89,7 +111,8 @@ function useProgress(clan,eventId,refresh,demo,live,players){
         if(team)json={versions,refresh,team:Object.fromEntries(ids.map(id=>[id,changed.includes(id)?json.team[id]:last.team[id]]))}
         else if(json.unchanged)json={...last,events:json.events}
         else if(json.ids)json.scores=Object.fromEntries(json.ids.map(id=>[id,json.scores[id]||last.scores[id]]))
-        cache.current={...json,clan}
+        cache.current={...json,clan,signal,refresh,received:Date.now()}
+        if(memory)memory.snapshot=cache.current
         setData(cache.current);setError(false)
         timer=setTimeout(()=>load(true),180000)
       }catch{
@@ -97,16 +120,20 @@ function useProgress(clan,eventId,refresh,demo,live,players){
       }finally{clearTimeout(timeout);pending=false}
     }
     const resume=()=>load(true)
-    if(signal==null)timer=setTimeout(load,500)
-    else load()
+    const last=cache.current
+    const remaining=last?180000-(Date.now()-last.received):0
+    if(remaining>0&&signal!=null&&last.signal===signal&&last.refresh===refresh&&(!eventId||eventId===last.event?.id))
+      timer=setTimeout(()=>load(true),remaining)
+    else if(signal==null)timer=setTimeout(load,500)
+    else load(!!last&&remaining<=0)
     document.addEventListener('visibilitychange',resume)
     return ()=>{disposed=true;clearTimeout(timer);controller?.abort();document.removeEventListener('visibilitychange',resume)}
-  },[clan,eventId,refresh,demo,signal,team])
-  return {data,error,clear:()=>{setData(null);cache.current=null;setError(false)}}
+  },[clan,eventId,refresh,demo,signal,team,memory])
+  return {data,error,clear:()=>{setData(null);cache.current=null;if(memory)memory.snapshot=null;setError(false)}}
 }
 
-export function useTeamEvents(clan,players,demo,refresh,live){
-  const {data,error}=useProgress(clan,'',refresh,demo,live,players)
+export function useTeamEvents(clan,players,demo,refresh,live,memory){
+  const {data,error}=useProgress(clan,'',refresh,demo,live,players,memory)
   const demoPlayers=CTM_DEMO&&demo?players:null
   return useMemo(()=>teamScores(data,error,demoPlayers),[data,error,demoPlayers])
 }
@@ -138,11 +165,12 @@ function teamScores(data,error,demoPlayers){
   }
   return scores
 }
-export default function Progress({clan,players,demo,refresh,live}){
+export default function Progress({clan,players,demo,refresh,live,memory}){
   const [eventId,select]=useState(()=>new URLSearchParams(location.search).get('event')||'')
-  const {data,error,clear}=useProgress(clan,eventId,refresh,demo,live)
-  const [query,search]=useState(''), [filter,show]=useState('all')
-  const [sort,order]=useState({key:'name',dir:1})
+  const {data,error,clear}=useProgress(clan,eventId,refresh,demo,live,null,memory)
+  const [query,search]=useState(memory.query||''), [filter,show]=useState(memory.filter||'all')
+  const [sort,order]=useState(memory.sort||{key:'name',dir:1})
+  useEffect(()=>{Object.assign(memory,{query,filter,sort,eventId})},[memory,query,filter,sort,eventId])
   const {events=[],event,scores={}}=(CTM_DEMO&&demo?sample(players):data)||{}
   function switchEvent(id){
     const url=new URL(location.href)
@@ -150,12 +178,13 @@ export default function Progress({clan,players,demo,refresh,live}){
     select(id);show('all');search('');order({key:'name',dir:1});clear()
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
-    {error?<p>Проверьте соединение и обновите список.</p>:data&&<p>Данные кланового сезона передаются при синхронизации ангара с актуальной версией мода. Для обновления нажмите F9 в ангаре.</p>}
-    {!!players.length&&<p>Игроков клана · {players.length}</p>}</section>
+    {!error&&data&&<p>Нажмите F9 в ангаре для синхронизации.</p>}</section>
   const {rows,columns}=matrix(players,scores)
-  const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','Недоступно'],['unknown','Нет данных']]
+  const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','До старта'],['unknown','Нет данных']]
   const count=state=>state==='all'?rows.length:rows.filter(r=>r.state===state).length
+  const mixed=count('locked')>0&&count('locked')<rows.length-count('unknown')
   const metric=r=>{
+    if(sort.key==='overall')return r.total
     const item=r.cells.get(sort.key)
     return item?.goal||item?.done?percent(item):item?.value
   }
@@ -170,46 +199,47 @@ export default function Progress({clan,players,demo,refresh,live}){
     const active=sort.key===key
     return <th key={key} scope="col" aria-sort={active?(sort.dir===1?'ascending':'descending'):'none'}>
       <button title={desc||title} onClick={()=>order({key,dir:active?-sort.dir:key==='name'?1:-1})}>
-        <span>{title}</span><b>{active?(sort.dir===1?'↑':'↓'):'↕'}</b>
+        <span>{title}</span><b aria-hidden="true">{active?(sort.dir===1?'↑':'↓'):'↕'}</b>
       </button></th>
   }
   return <section className="evBoard">
     <div className="evHead">
-      <div><div className="evSeason">{event.season} {event.dates&&<span>{event.dates}</span>}</div>
-        <h2>{event.title}</h2></div>
+      <div className="evTitle"><h2>{event.title}</h2>
+        {event.season&&event.season!==event.title&&<span>{event.season}</span>}
+      </div>
+      {event.dates&&<span className="evDates"><TaskIcon icon="calendar"/>{event.dates}</span>}
       {events.length>1&&<select value={event.id} aria-label="Событие" onChange={e=>switchEvent(e.target.value)}>
         {events.map(e=><option key={e.id} value={e.id}>{[e.season,e.title,e.dates].filter(Boolean).join(' · ')}</option>)}
       </select>}
-      <div className="evTotals"><strong>{rows.length-count('unknown')} <small>/ {rows.length}</small></strong>передали данные</div>
     </div>
     {error&&<p role="alert">Сервер недоступен. Показаны последние данные.</p>}
     <div className="evTools">
       <select className="mobileSort" aria-label="Сортировка событий" value={sort.key} onChange={e=>order({key:e.target.value,dir:e.target.value==='name'?1:-1})}>
         <option value="name">Игрок</option>
+        <option value="overall">Прогресс</option>
         {columns.map(t=><option key={t.key} value={t.key}>{t.label}</option>)}
       </select>
       <button className="mobileSort" aria-label="Направление сортировки" onClick={()=>order({...sort,dir:-sort.dir})}>{sort.dir===1?'↑':'↓'}</button>
       {groups.map(([key,title])=>(count(key)>0||filter===key)&&<button key={key} aria-pressed={filter===key} onClick={()=>show(key)}>{title} <b>{count(key)}</b></button>)}
-      <input type="search" aria-label="Поиск игрока" placeholder="Поиск по нику" value={query} onChange={e=>search(e.target.value)}/>
+      {rows.some(r=>r.total!=null)&&<button className="sortProgress" aria-pressed={sort.key==='overall'}
+        title="Средний прогресс основных задач. Если их нет, учитываются награды."
+        onClick={()=>order({key:'overall',dir:sort.key==='overall'?-sort.dir:-1})}>
+        Прогресс {sort.key==='overall'&&sort.dir===1?'↑':'↓'}</button>}
+      <label className="evSearch"><TaskIcon icon="search"/><input type="search" aria-label="Поиск игрока" placeholder="Поиск по нику" value={query} onChange={e=>search(e.target.value)}/></label>
     </div>
-    {!columns.length&&<p className="evGuide">Клиент пока не передал счётчики отдельных задач.</p>}
+    {!columns.length&&<p>Нет данных по задачам</p>}
     <div className="evScroll">
       <table aria-label="Прогресс клана"><thead><tr>
         {heading('name','Игрок')}
-        {columns.map(t=>heading(t.key,<><TaskIcon icon={t.icon}/>{t.label}{t.repeat?' ↻':''}</>,t.label))}
+        {columns.map(t=>heading(t.key,<><TaskIcon icon={t.icon}/>{t.label}{t.repeat?' ↻':''}</>,t.repeat?t.label+' · Возобновляемая задача':t.label))}
 
       </tr></thead>
-      <tbody>{visible.map(r=><tr key={r.id}>
-        <th scope="row" title={r.score?'Обновлено '+stamp(r.score.at):'Нет отчёта'}>{r.name}{r.state==='locked'&&<small className="evState">До старта</small>}</th>
-        {columns.map(t=><td key={t.key} data-label={t.label+(t.repeat?" ↻":"")}><Gauge task={r.cells.get(t.key)} locked={(t.role==='task'||t.repeat)&&r.score?.locked}/></td>)}
+      <tbody>{visible.map(r=><tr key={r.id} className={r.state}>
+        <th scope="row" title={r.score?'Обновлено '+stamp(r.score.at):'Нет отчёта'}>{r.name}{sort.key==='overall'&&r.total!=null&&<small className="evPercent">{Math.round(r.total)}%</small>}{mixed&&r.state==='locked'&&<small className="evState">До старта</small>}</th>
+        {columns.map(t=><td key={t.key} className={t.role} data-label={t.label+(t.repeat?" ↻":"")}><Gauge task={r.cells.get(t.key)} locked={(t.role==='task'||t.repeat)&&r.score?.locked}/></td>)}
 
       </tr>)}</tbody></table>
       {!visible.length&&<p>Нет подходящих игроков</p>}
-    </div>
-    <div className="evGuide">
-      <span>Данные обновляются при синхронизации ангара. Прочерк означает, что данных нет.</span>
-      {columns.some(t=>t.repeat)&&<span>↻ Возобновляемые задачи считаются отдельно.</span>}
-
     </div>
   </section>
 }

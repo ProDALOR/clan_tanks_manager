@@ -10,11 +10,12 @@ class PanelPlacement {
                                                chatLeft:Float,chatRight:Float):Int {
         var pitch=referral-first;
         if(pitch<w-3 || pitch>w+14) pitch=w+4;
-        var gap=Math.max(5,pitch-w);
-        var left=Math.max(first+3*pitch,referral+w+gap);
-        if(chatLeft>=referral+w-2 && chatLeft<left+w+gap)
-            left=Math.max(left,chatRight+gap);
-        return Math.ceil(left+gap);
+        var gap=Math.max(0,pitch-w);
+        // Reserve the chat slot until its bounds are available.
+        var left=referral+2*(w+gap);
+        if(chatRight>chatLeft && chatLeft>=referral+w-2 && chatLeft<left+w+gap)
+            left=chatRight+gap;
+        return Math.round(left);
     }
 
     public static function choose(sw:Int,sh:Int,w:Int,h:Int,anchor:Array<Dynamic>,

@@ -19,7 +19,7 @@ with ZipFile(mod) as package:
     assert package.read('res/scripts/client/gui/mods/ctm_roster.pyc')[:4] == bytes.fromhex('03f30d0a')
     assert package.read('res/scripts/client/gui/mods/ctm_models.pyc')[:4] == bytes.fromhex('03f30d0a')
     launcher = zlib.decompress(package.read('res/gui/flash/ctmLauncher.swf')[8:])
-    assert all(v in launcher for v in (b'CtmLauncher', b'ctmOpen', b'main', b'img://gui/maps/ctm/tankSand.png'))
+    assert all(v in launcher for v in (b'CtmLauncher', b'ctmOpen', b'as_acceptKeys', b'main', b'img://gui/maps/ctm/tankSand.png'))
     movie = zlib.decompress(package.read('res/gui/flash/ctmRoster.swf')[8:])
     assert all(v in movie for v in (b'CtmRoster', b'as_setPanel', b'main', b'ctmAction'))
     assert b'Reflect' not in movie

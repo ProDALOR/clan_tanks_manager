@@ -1,0 +1,8 @@
+{
+  "logo": { "badge": "445M", "title": "VSPISHKA TEAM clans", "href": "./" },
+  "links": [
+    { "label": "Главная", "href": "./" },
+    { "label": "Планировщик ГК", "href": "globalmap_planner.html" },
+    { "label": "Clan Tanks Manager", "current": true }
+  ]
+}

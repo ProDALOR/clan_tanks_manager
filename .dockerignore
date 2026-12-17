@@ -11,6 +11,7 @@ src/**
 frontend/**
 !frontend/*.js
 !frontend/*.jsx
+!frontend/header.json
 !web/
 web/**
 !web/index.html

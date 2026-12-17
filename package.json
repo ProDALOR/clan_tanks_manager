@@ -2,6 +2,7 @@
   "name": "clan-tanks-manager-ui",
   "private": true,
   "scripts": {
+    "dev": "node scripts/dev.mjs",
     "build": "esbuild frontend/main.jsx --bundle --minify --outfile=web/app.js --define:process.env.NODE_ENV=\\\"production\\\" --define:CTM_DEMO=false",
     "test": "node --test tests/test.js",
     "build:demo": "esbuild frontend/main.jsx --bundle --minify --outfile=web/app.js --define:process.env.NODE_ENV=\\\"production\\\" --define:CTM_DEMO=true"

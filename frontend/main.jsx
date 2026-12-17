@@ -1,4 +1,5 @@
 import {get,useDirectory} from './directory'
+import header from './header.json'
 import Progress,{useTeamEvents,TaskIcon} from './progress'
 import {InstallButton} from './installer'
 import React,{useEffect,useState,useMemo,useRef} from 'react'
@@ -37,20 +38,23 @@ function portalLink(value){
   return new URL('../',location.href).href
 }
 const portal=portalLink(settings.portal)
-function PortalHeader({children,help}){
+const home=new URL(header.logo.href,portal).href
+const navigation=header.links.map(link=>({
+  ...link,href:link.current?'./':new URL(link.href,portal).href
+}))
+function PortalHeader({children}){
   return <>
     <header className="portalHeader"><div className="header__container">
-      <div className="logo"><span className="logo__badge">445M</span><span>VSPISHKA TEAM clans</span></div>
+      <a className="logo" href={home}><span className="logo__badge">{header.logo.badge}</span><span>{header.logo.title}</span></a>
       <nav className="nav" aria-label="Портал">
-        <a className="nav__link" href={portal}>Главная</a>
-        <span className="nav__link" aria-current="page">CTM</span>
+        {navigation.map(link=><a key={link.label} className="nav__link" href={link.href}
+          aria-current={link.current?'page':undefined}>{link.label}</a>)}
       </nav>
+      {!demo&&<InstallButton/>}
     </div></header>
     <div className="wrap portalBar">
     {children}
-    {!demo&&<InstallButton/>}
     {CTM_DEMO&&<a className="modeLink" href={demo?'./':'./demo'}><Icon name={demo?'tank':'eye'}/>{demo?'К игре':'Предпросмотр'}</a>}
-    {help&&<button id="help" title="Справка" aria-label="Справка" onClick={help}><Icon name="help"/></button>}
     </div>
   </>
 }
@@ -58,12 +62,11 @@ function ModeIcon({kind}){
   return <Icon name={({squad:'users',train:'tank',special:'flag',fort:'shield',comp7:'rank'})[kind]||'rooms'}/>
 }
 function Readiness({people}){
-  people=people.filter(p=>!reserve(p)&&!observer(p))
   if(!people.length)return <span className="readiness">Нет состава</span>
   const ready=people.filter(p=>p.ready===true).length
-  const waiting=people.filter(p=>p.ready===false).length
+
   return <span className="readiness"><span>Готовы <b>{ready} / {people.length}</b></span>
-    <span className="meter" aria-hidden="true"><i style={{width:100*ready/people.length+'%'}}/><i style={{width:100*waiting/people.length+'%'}}/></span>
+    <span className="readyMeter" aria-hidden="true" style={{'--step':100/people.length+'%'}}><i style={{width:100*ready/people.length+'%'}}/></span>
   </span>
 }
 function Glyph({type}){return <i><svg viewBox="0 0 24 29"><path d={paths[[...types.keys()].indexOf(type)]||paths[2]} stroke="currentColor" strokeWidth="2" fill="none"/></svg></i>}
@@ -80,7 +83,7 @@ function SelectedStatus({ready}){
   </span>
 }
 function Art({group,code}){
-  return code?<img key={code} alt="" src={'./art/'+group+'/'+encodeURIComponent(code)+'.png'} onError={e=>e.target.hidden=true}/>:null
+  return code?<img key={group+code} className="artPending" alt="" onLoad={e=>e.currentTarget.classList.remove('artPending')} src={'./art/'+group+'/'+encodeURIComponent(code)+'.png'} onError={e=>{e.currentTarget.classList.remove('artPending');e.currentTarget.hidden=true}}/>:null
 }
 const equipmentMarks={
   bond:['БОН','Боновое'],trophy:['ТР','Трофейное'],trophyUp:['ТР+','Улучшенное трофейное'],
@@ -123,10 +126,12 @@ function Slots({items,labels=false,equipment=false,brief=false,directive=false})
 function QuickSetup({setup,inline=false}){
   if(!setup||!Object.values(setup).some(v=>v?.length))return <p>Комплектация не передана.</p>
   return <div className="quick inlineKit">
-    {['optDevices','consumables'].filter(key=>setup[key]?.length).map(key=><div key={key} aria-label={key==='consumables'?'Снаряжение':'Оборудование'}><h4>{key==='consumables'?'Снаряжение':'Оборудование'}</h4><Slots items={setup[key]} equipment={key==='optDevices'} brief={inline} labels/></div>)}
+    {!!setup.optDevices?.length&&<div aria-label="Оборудование"><h4>Оборудование</h4><Slots items={setup.optDevices} equipment brief={inline} labels/></div>}
+    {!!setup.battleBoosters?.length&&<div className="booster"><h4>Инструкция</h4><Slots items={setup.battleBoosters} directive labels/></div>}
     {!!setup.shells?.length&&<div><h4>Боекомплект</h4>
-    <div className="ammo">{setup.shells?.length?setup.shells.map((s,i)=><span key={i} title={s.name}><Art group="shell" code={s.icon||({'ББ':'ARMOR_PIERCING','БП':'ARMOR_PIERCING_CR','ОФ':'HIGH_EXPLOSIVE','КС':'HOLLOW_CHARGE'})[s.name]}/><span className="ammoName">{s.name}</span> <strong>×{s.count??'—'}</strong></span>):'—'}</div>
-    </div>}{!!setup.battleBoosters?.length&&<div className="booster"><h4>Инструкция</h4><Slots items={setup.battleBoosters} directive labels/></div>}
+    <div className="ammo">{setup.shells.map((s,i)=><span key={i} title={s.name}><Art group="shell" code={s.icon||({'ББ':'ARMOR_PIERCING','БП':'ARMOR_PIERCING_CR','ОФ':'HIGH_EXPLOSIVE','КС':'HOLLOW_CHARGE'})[s.name]}/><span className="ammoName">{s.name}</span> <strong>×{s.count??'—'}</strong></span>)}</div>
+    </div>}
+    {!!setup.consumables?.length&&<div aria-label="Снаряжение"><h4>Снаряжение</h4><Slots items={setup.consumables} labels/></div>}
   </div>
 }
 function selectionLabel(p){
@@ -159,12 +164,18 @@ function restriction(p,t){
   if(blocked.includes(t.cd)||p.current===t.cd&&p.excluded)return 'Ограничение режима'
   return ''
 }
+function levelLabel(values){
+  const levels=[...new Set(values)].sort((a,b)=>a-b)
+  if(levels.length<2)return levels.length?roman(levels[0])+' уровень':''
+  const first=levels[0],last=levels[levels.length-1]
+  return last-first===levels.length-1?roman(first)+'–'+roman(last):levels.map(roman).join(', ')
+}
 function roomRules(room){
   const rules=room.people.map(p=>p.rules).filter(Boolean)
   if(!rules.length)return 'Условия не переданы'
-  const levels=new Set(rules.map(r=>r.levels.map(roman).join(', ')))
+  const levels=new Set(rules.map(r=>levelLabel(r.levels)))
   const common=levels.size===1&&[...levels][0]
-  return [common?'Уровни '+common:levels.size>1?'Разные уровни':'',rules.some(r=>r.slot.length)?'По местам':'',
+  return [common||(levels.size>1?'Разные уровни':''),rules.some(r=>r.slot.length)?'По местам':'',
     rules.length<room.people.length?'Данные у '+rules.length+' из '+room.people.length:''].filter(Boolean).join(' · ')||'Правила режима'
 }
 function RoomHeading({room,catalog,enter}){
@@ -222,7 +233,7 @@ function VehicleFilters({people,filters,filter,reset,active,team=false,children}
     <label className="search"><Icon name="search"/><input id="query" type="search" list="models" autoComplete="off" value={filters.query} onChange={e=>filter('query',e.target.value)} placeholder="Поиск" title="Поиск по нику или машине" aria-label="Ник или машина"/>
     <datalist id="models">
       {people.map(p=><option key={p.id} value={p.name} label="Игрок"/>)}
-      {models.map(([name,m])=><option key={'v-'+name} value={name} label={'Есть у '+m.owners+' · Исправны '+m.ready+' · Выбрали '+m.selected}/>)}
+      {models.map(([name,m])=><option key={'v-'+name} value={name} label={'Есть у '+m.owners+' · Готовы '+m.ready+' · Выбрали '+m.selected}/>)}
     </datalist></label>
     {(countries.size>1||filters.nation)&&<select className="nationFilter" aria-label="Нация" value={filters.nation} onChange={e=>filter('nation',e.target.value)}>
       <option value="">Нация</option>{[...countries].sort((a,b)=>a[1].localeCompare(b[1],'ru')).map(([id,name])=><option key={id} value={id}>{name}</option>)}
@@ -231,11 +242,11 @@ function VehicleFilters({people,filters,filter,reset,active,team=false,children}
       {levels.map(n=><button type="button" key={n} aria-pressed={filters.tier===n} onClick={()=>filter('tier',filters.tier===n?'':n)}>{roman(n)}</button>)}
     </div>}
     {(kinds.size>1||filters.type)&&<div id="type" role="group" aria-label="Класс техники">
-      {[...types].map(([key,title])=><button key={key} type="button" aria-label={title} title={title}
+      {[...types].filter(([key])=>kinds.has(key)||filters.type===key).map(([key,title])=><button key={key} type="button" aria-label={title} title={title}
         aria-pressed={filters.type===key} onClick={()=>filter('type',filters.type===key?'':key)}><Glyph type={key}/></button>)}
     </div>}
-    <button id="state" type="button" title="Искать исправные машины в ангаре независимо от готовности игрока" aria-pressed={filters.state==='ready'}
-      onClick={()=>filter('state',filters.state?'':'ready')}>Исправная техника</button>
+    <button id="state" type="button" title="Показать готовые машины независимо от статуса игрока" aria-pressed={filters.state==='ready'}
+      onClick={()=>filter('state',filters.state?'':'ready')}>Готов</button>
     {children}
     {(active||Object.values(filters).some(Boolean))&&<button id="reset" onClick={reset} title="Сбросить фильтры" aria-label="Сбросить фильтры"><Icon name="reset"/></button>}
   </div>
@@ -259,6 +270,7 @@ function loadDetails(key,url){
   if(entry.promise&&Date.now()-entry.at<15000)return entry.promise
   entry.at=Date.now()
   entry.promise=get(url).then(data=>{
+    entry.details=data
     if(data?.details?.loadout)entry.setup=data.details.loadout
     return data
   }).catch(err=>{entry.promise=null;throw err})
@@ -266,6 +278,7 @@ function loadDetails(key,url){
 }
 function usePreviews(entries,refresh){
   const [cache,save]=useState(()=>new Map())
+  const [failed,fail]=useState(false)
   const missing=[],visible=new Set()
   for(const {p,vehicles} of entries)for(const t of vehicles){
     const key=previewKey(p,t)
@@ -282,6 +295,7 @@ function usePreviews(entries,refresh){
   useEffect(()=>{
     if(demo||!request||document.hidden)return
     const controller=new AbortController()
+    fail(false)
     const timer=setTimeout(async()=>{
       const keys=request.split(',')
       const updates=[]
@@ -294,7 +308,7 @@ function usePreviews(entries,refresh){
           const found=new Map(result.map(data=>[data.id+':'+data.cd,data]))
           batch.forEach((key,n)=>updates.push([key,found.get(ids[n])||null]))
         }
-      }catch{if(controller.signal.aborted)return}
+      }catch{if(controller.signal.aborted)return;fail(true)}
       if(controller.signal.aborted||!updates.length)return
       for(const [key,value] of updates)if(value)cached(key).setup??=value
       save(prev=>{
@@ -308,10 +322,10 @@ function usePreviews(entries,refresh){
     },140)
     return ()=>{clearTimeout(timer);controller.abort()}
   },[request,refresh,wake])
-  return cache
+  return {cache,failed}
 }
 function EventMark({score}){
-  if(!score?.bars)return <span className="eventMark noScore" title={score?.title||'Для обновления нажмите F9 в ангаре'}><Icon name="flag"/>{score?.label||'Нет отчёта'}</span>
+  if(!score?.bars)return <span aria-label={score?.label||'Нет отчёта'} className="eventMark noScore" title={score?.title||'Для обновления нажмите F9 в ангаре'}><Icon name="flag"/></span>
   return <span className={'eventMark '+score.state} title={score.title}><Icon name="flag"/>{score.label}</span>
 }
 function TaskBars({score}){
@@ -323,17 +337,25 @@ function TaskBars({score}){
     </div>)}</div>
   </div>
 }
-function VehicleOptions({entry,open,cache,more}){
+function OptionKit({setup,pending}){
+  const previous=useRef(null)
+  useEffect(()=>{if(!pending)previous.current=setup},[setup,pending])
+  const kit=pending?previous.current:setup
+  if(!kit?.optDevices&&!kit?.consumables)return pending?<span className="kitPending artPending" aria-label="Загрузка"/>:<small>Нет комплектации</small>
+  return <span className="optionKit" aria-busy={pending}>
+    <span aria-label="Оборудование"><Slots items={kit.optDevices} equipment/></span>
+    <span aria-label="Снаряжение"><Slots items={kit.consumables}/></span>
+  </span>
+}
+function VehicleOptions({entry,open,cache:{cache,failed},more}){
   const {p,choices,vehicles}=entry
   return <div className="alternatives expanded" aria-label={'Техника · '+p.name}>
     {vehicles.map(t=>{
-      const setup=knownSetup(p,t)||vehicleCache.get(previewKey(p,t))?.setup||cache.get(previewKey(p,t))
+      const key=previewKey(p,t)
+      const setup=knownSetup(p,t)||vehicleCache.get(key)?.setup||cache.get(key)
       return <button key={t.cd} className="optionTank" onClick={()=>open({p,t})} aria-label={t.name+' · '+states[status(p,t)]}>
         <span className="optionName" title={t.name+' · '+states[status(p,t)]}><i className={'light '+status(p,t)}/><Picture v={t}/><b>{t.name}</b></span>
-        {setup?.optDevices||setup?.consumables?<span className="optionKit">
-          <span aria-label="Оборудование"><Slots items={setup.optDevices} equipment/></span>
-          <span aria-label="Снаряжение"><Slots items={setup.consumables}/></span>
-        </span>:<small>Нет комплектации</small>}
+        <OptionKit setup={setup} pending={!setup&&!cache.has(key)&&!failed}/>
       </button>
     })}
     {vehicles.length<choices.length&&<button className="moreChoices" onClick={more}>Ещё {Math.min(24,choices.length-vehicles.length)} из {choices.length-vehicles.length}</button>}
@@ -370,9 +392,9 @@ function progressRank(score,sort){
   if(task.complete)return 10000
   return sort==='near'?(task.nearest==null?999:100-task.nearest):task.done
 }
-function ClassTotals({team}){
+function ClassTotals({people}){
   const counts=new Map()
-  for(const {p} of team){
+  for(const p of people){
     if(p.seen?.group==='observer')continue
     const type=chosenTank(p)?.type
     if(type)counts.set(type,(counts.get(type)||0)+1)
@@ -380,15 +402,20 @@ function ClassTotals({team}){
   return <span className="classTotals">{[...types].map(([type,title])=>counts.has(type)&&
     <span key={type} title={title} aria-label={title+' '+counts.get(type)}><Glyph type={type}/>{counts.get(type)}</span>)}</span>
 }
-function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open}){
+function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open,saved}){
   if(offline)room={...room,people:room.people.map(p=>({...p,ready:null,stale:true,setup:null}))}
   const [peek,setPeek]=useState(null)
   const [pinned,pin]=useState(null)
-  const [sort,order]=useState('')
-  const [category,show]=useState('all')
-  const [filters,setFilters]=useState(blank)
+  const [memory]=useState(()=>saved.current.get(room.key)||{})
+  const [sort,order]=useState(memory.sort||'')
+  const [category,show]=useState(memory.category||'all')
+  const [filters,setFilters]=useState(memory.filters||blank)
+  useEffect(()=>{
+    Object.assign(memory,{sort,category,filters})
+    saved.current.set(room.key,memory)
+  },[memory,saved,room.key,sort,category,filters])
   const [expanded,expand]=useState(()=>new Map())
-  const events=useTeamEvents(clan,room.people,demo,refresh,live)
+  const events=useTeamEvents(clan,room.people,demo,refresh,live,memory)
   const searching=Object.values(filters).some(Boolean)
   const options=useMemo(()=>{
     const options=new Map()
@@ -400,7 +427,7 @@ function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open}){
     return options
   },[room.people,filters])
   const groups=[['all','Все',()=>true],['yes','Готовы',p=>!observer(p)&&p.ready===true],['no','Не готовы',p=>!observer(p)&&p.ready===false],
-    ['issues','Проблемы',hasProblem]]
+    ['issues','Требуют внимания',hasProblem]]
   const match=groups.find(g=>g[0]===category)[2]
   const byVehicle=filters.type||filters.state||filters.tier||filters.nation
   const candidates=room.people.filter(p=>!searching||options.get(p.id).length||(!byVehicle&&norm(p.name).includes(norm(filters.query))))
@@ -444,23 +471,23 @@ function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open}){
 
     <div className="teamHead">
       <button className="backTeams" onClick={()=>enter('rooms')} aria-label="Все команды" title="Все команды"><Icon name="left"/></button>
-      <RoomHeading room={room} catalog={catalog} enter={enter}/>
+      <ModeIcon kind={room.kind}/><RoomHeading room={room} catalog={catalog} enter={enter}/>
       <span className="ruleHint">{roomRules(room)}</span>
-      <div className="counts">{groups.filter(([id,,check])=>id===category||id==='all'||candidates.some(check)).map(([id,title,check])=><button key={id} className={'count '+id} title={title+' · включая резерв'} aria-pressed={category===id} onClick={()=>show(category===id?'all':id)}>{title} <b>{candidates.filter(check).length}</b></button>)}</div>
+      <div className="counts">{groups.filter(([id,,check])=>id===category||id==='all'||candidates.some(check)).map(([id,title,check])=><button key={id} className={'count '+id} title={id==='issues'?candidates.filter(check).map(p=>p.name+' · '+issue(p)).join('\n')||title:title+' · включая резерв'} aria-pressed={category===id} onClick={()=>show(category===id?'all':id)}>{title} <b>{candidates.filter(check).length}</b></button>)}</div>
     </div>
     <VehicleFilters team people={room.people} filters={filters} filter={(key,value)=>setFilters({...filters,[key]:value})} reset={reset} active={category!=='all'||!!sort}>
       <select className="taskOrder" aria-label="Сортировка по задачам" value={sort} onChange={e=>order(e.target.value)}>
         <option value="">Порядок команды</option><option value="near">Ближе к цели</option>
         <option value="few">Меньше выполнено</option><option value="done">Всё выполнено</option><option value="missing">Нет данных задач</option>
       </select>
-      <button className="toggleAll" disabled={!available.length} aria-expanded={allOpen} onClick={toggleAll}
+      {entries.length>1&&<button className="toggleAll" disabled={!available.length} aria-expanded={allOpen} onClick={toggleAll}
         title="Техника игроков состава и резерва с учётом фильтров">
         <Icon name="right"/>{allOpen?'Свернуть всех':'Развернуть всех'}
-      </button>
+      </button>}
     </VehicleFilters>
     <div className={'rosterColumns'+(columns.length>1?' split':'')}>
       {columns.map(([key,title,team])=><section className={'teamList '+key} aria-label={title} key={key}>
-        <h2>{title} <b>{team.length}</b>{key!=='observer'&&<><ClassTotals team={team}/><small>Готовы {team.filter(({p})=>p.ready===true).length} / {team.length}</small></>}</h2>
+        <h2>{title} <b>{team.length}</b>{key!=='observer'&&<><ClassTotals people={team.map(entry=>entry.p)}/><small>Готовы {team.filter(({p})=>p.ready===true).length} / {team.length}</small></>}</h2>
         {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.id]||events.fallback}
           pin={pin} setPeek={setPeek} open={open} cache={cache} more={()=>changeList(entry.p.id,entry.vehicles.length+24)}
           toggle={()=>changeList(entry.p.id,entry.opened?0:24)}/>)}
@@ -508,16 +535,15 @@ function CrewSkills({crew,folded=false}){
   </section>
 }
 function Details({p,t,compact=false,inline=false}){
-  const [data,update]=useState(demo?t:null)
+  const [data,update]=useState(()=>demo?t:vehicleCache.get(previewKey(p,t))?.details||null)
   const installed=p.current===t.cd&&p.setup
   const needDetails=!p.guest&&!!t.cd
   useEffect(()=>{
     if(demo){update(t);return}
-    if(!needDetails)return
+    if(!needDetails){update(null);return}
     let active=true
-    update(null)
     const key=previewKey(p,t)
-    const timer=setTimeout(()=>loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update({})}),compact?160:0)
+    const timer=setTimeout(()=>loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update(old=>old||{})}),compact?160:0)
     return ()=>{active=false;clearTimeout(timer)}
   },[p.id,t.cd,p.content??p.at,p.current,needDetails,compact])
   const d=data?.details
@@ -532,13 +558,7 @@ function Modal({clan,data,close}){
   useEffect(()=>{ref.current.showModal()},[])
   const {p,t}=data
   return <dialog id="panel" ref={ref} onCancel={close} onClick={e=>{if(e.target===ref.current)close()}}><div className="inner"><button id="close" aria-label="Закрыть" onClick={close}><Icon name="close"/></button>
-    {p?<><div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name}{p.clan&&p.clan!==clan&&' ['+p.clan+']'}</p></div><div id="body"><Details p={p} t={t}/></div></>:<>
-    <h2>Как пользоваться CTM</h2>
-    <p>Выберите игрока. В команде стрелка открывает подходящие машины, нажатие на выбранную машину закрепляет карточку.</p>
-    <p>Готовность подтверждает игрок. Фильтр исправности относится к технике. Выше идут готовые машины с большим числом занятых слотов.</p>
-    <p>БОН — боновое оборудование, ТР и ТР+ — трофейное, Т1–Т3 — экспериментальное.</p>
-    <p>В игре F6 открывает состав, нажатие на ник — отдельное окно игрока. F9 обновляет ангар и задачи.</p>
-    <small>Clan Tanks Manager · Неофициальный проект для игроков «Мира танков»</small></>}
+    <div className="tankBanner"><Picture v={t} big/><h2>{t.name}</h2><p>{p.name}{p.clan&&p.clan!==clan&&' ['+p.clan+']'}</p></div><div id="body"><Details p={p} t={t}/></div>
   </div></dialog>
 }
 function PlayerTip({p,t,rect}){
@@ -571,12 +591,12 @@ function Preview({p,t,select,reason}){
       <div className="meta"><Nation t={t}/>{t.type&&<Glyph type={t.type}/>}{t.level&&roman(t.level)+' уровень'} {t.type&&<><em>·</em>{types.get(t.type)||'Другая техника'}</>}</div>
       <div className="previewBadges">{t.state&&!(active&&p.ready!=null&&status(p,t)==='ready')&&<Badge p={p} t={t}/>}{active&&p.ready!=null&&<SelectedStatus ready={p.ready}/>}</div>
       {reason&&<div className="invalid">Не подходит · {reason}</div>}
-      <div className="actions">{active?(p.stale||p.indirect||Date.now()-p.liveAt>15000)&&<span className="currentPick"><i/>{p.stale?'Последний известный выбор':p.indirect?'Выбор через участника':'Выбор игрока'}{Date.now()-p.liveAt>15000&&<small>{age(p.liveAt)}</small>}</span>:current?<button className="follow" onClick={select}><Picture v={current}/><span>К выбору игрока<b>{current.name}</b></span> →</button>:<span className="archive"><Icon name="clock"/>Просмотр ангара · {p.liveAt?selectionLabel(p):'Нет сигнала'}</span>}</div>
+      <div className="actions">{active?(p.stale||p.indirect||Date.now()-p.liveAt>15000)&&<span className="currentPick"><i/>{p.stale?'Последний известный выбор':p.indirect?'Выбор через участника':'Выбор игрока'}{Date.now()-p.liveAt>15000&&<small>{age(p.liveAt)}</small>}</span>:current?<button className="follow" onClick={select}><Picture v={current}/><span>К выбору игрока<b>{current.name}</b></span> →</button>:<span className="archive">{p.liveAt&&selectionLabel(p)}</span>}</div>
     </div>
     <div className="spec">
       <div title="Экипаж"><Icon name="users"/>{t.crew||'—'}</div>
-      <div><Icon name="rooms"/>{p.room?roomTitle(p.room):'Ангар'}</div>
-      <div title={time(p.at)} className={status(p,t)==='stale'?'invalid':''}><Icon name="clock"/>{demo?'Демо':age(p.at)}</div></div>
+      {p.room&&<div><Icon name="rooms"/>{roomTitle(p.room)}</div>}
+      <div title={'Снимок ангара · '+time(p.at)} className={status(p,t)==='stale'?'invalid':''}><Icon name="clock"/>{demo?'Демо':age(p.at)}</div></div>
   </div><section className="inlineDetails"><Details key={p.id+'-'+t.cd} p={p} t={t} inline/></section></>
 }
 function RoomList({rooms,enter}){
@@ -587,21 +607,39 @@ function RoomList({rooms,enter}){
     if(cover)used.add(cover.art)
     return cover
   })
-  return <><h2 className="chooseTeam">Выберите команду</h2><section className="catalog">{!rooms.length&&<div id="empty">Сейчас нет активных команд. Когда игрок вступит в команду, она появится здесь автоматически.</div>}
-    {rooms.map((r,index)=><button className="roomCard" key={r.key} data-key={r.key} onClick={()=>enter(r.key)}>
-      <span className="roomCover">
-        <Picture v={covers[index]}/>
-        <span className="roomName"><ModeIcon kind={r.kind}/>{modes[r.kind]}</span>
-        <span className="roomNumber">{'№ '+r.id}</span>
-        <span className="roomArrow"><Icon name="right"/></span>
-      </span>
-      <Readiness people={r.people}/>
-      <span className="roomNames">{r.people.slice(0,4).map(p=>p.name).join(' · ')}{r.people.length>4&&' +'+(r.people.length-4)}</span>
-    </button>)}
-  </section></>
+  if(!rooms.length)return <div id="empty">Нет активных команд</div>
+  return <section className="catalog" aria-label="Команды">
+    {rooms.map((r,index)=>{
+      const main=r.people.filter(p=>!reserve(p)&&!observer(p))
+      const reserves=r.people.filter(reserve).length
+      const rules=r.people.some(p=>p.rules)?roomRules(r):''
+      return <button className="roomCard" key={r.key} data-key={r.key} onClick={()=>enter(r.key)}>
+        <span className={'roomCover '+r.kind}>
+          <Picture v={covers[index]}/>
+          <span className="roomName"><ModeIcon kind={r.kind}/>{modes[r.kind]}</span>
+          <span className="roomNumber">№ {r.id}{rules&&<b>{rules}</b>}</span>
+          <span className="roomArrow"><Icon name="right"/></span>
+        </span>
+        <span className="roomSummary">
+          <Readiness people={main}/>
+          <ClassTotals people={main}/>
+          {reserves>0&&<span className="reserveCount">Резерв {reserves}</span>}
+        </span>
+        <span className="roomNames">
+          {r.people.slice(0,4).map(p=><span key={p.id} title={p.name}>
+            <b className={'light '+(p.ready===true?'ready':p.ready===false?'busy':'')}/>{p.name}
+          </span>)}
+          {r.people.length>4&&<span>+{r.people.length-4}</span>}
+        </span>
+      </button>
+    })}
+  </section>
 }
+const activity=p=>p.room?2:p.liveAt?1:0
 function App({clan}){
   const [view,setView]=useState(currentView)
+  const eventMemory=useRef({})
+  const roomMemory=useRef(new Map())
   const rosterOnly=view==='progress'||view==='rooms'
   const {rows,rooms,connection,refresh,live}=useDirectory(clan,rosterOnly,demo,sample,roomKey)
   const [paging,page]=useState(null)
@@ -620,17 +658,22 @@ function App({clan}){
   const clanRows=useMemo(()=>rows.filter(p=>p.clan===clan),[rows,clan])
   const catalog=rooms.filter(r=>r.people.some(p=>p.clan===clan&&(!p.guest||clan)))
   const room=catalog.find(r=>r.key===view)
-  const garageRows=view==='players'?clanRows.map(p=>offline?{...p,stale:true,ready:null,setup:null}:p):[]
-  const visible=garageRows.map(p=>{
+  useEffect(()=>{
+    const active=new Set(rooms.map(r=>r.key))
+    for(const key of roomMemory.current.keys())if(!active.has(key))roomMemory.current.delete(key)
+  },[rooms])
+  const visible=useMemo(()=>view==='players'?clanRows.map(original=>{
+    const p=offline?{...original,stale:true,ready:null,setup:null}:original
     const tanks=matchingVehicles(p,filters)
     const selected=tanks.find(t=>t.cd===p.current)
     const awaiting=!p.current&&!Object.values(filters).some(Boolean)
     return {p,tanks,first:selected||(awaiting?null:tanks[0])}
-  }).filter(x=>x.tanks.length)
+  }).filter(x=>x.tanks.length).sort((a,b)=>activity(b.p)-activity(a.p)):[],[clanRows,filters,offline,view])
   const chosen=visible.find(x=>x.p.id===player)||visible.find(x=>x.first&&x.first.cd===x.p.current)||visible[0]
   const p=chosen?.p
   const following=inspect?.follow&&inspect.id===p?.id&&p?.current
   const tank=following?chosenTank(p):chosen?.tanks.find(t=>inspect?.id===p.id&&inspect?.cd===t.cd&&inspect.current===p.current)||chosen?.first
+  const showSelection=!!(p?.liveAt||p?.candidate||p?.stale)
   const pageSize=72
   const pages=Math.ceil((chosen?.tanks.length||0)/pageSize)
   const pageKey=JSON.stringify([p?.id,filters,view])
@@ -638,12 +681,12 @@ function App({clan}){
   function turn(index){page({key:pageKey,index});document.getElementById('garageTitle')?.scrollIntoView({block:'start'})}
   function reset(){setFilters(blank);setInspect(null);page(null)}
   function navigate(v){
-    page(null)
-    setView(v);setHover(null);setPlayer('');setInspect(null);setFilters(blank);setModal(null)
+    setView(v);setHover(null);setModal(null)
   }
   function enter(v){
     const url=new URL(location.href)
-    url.searchParams.delete('event')
+    if(v==='progress'&&eventMemory.current.eventId)url.searchParams.set('event',eventMemory.current.eventId)
+    else url.searchParams.delete('event')
     if(v==='players')url.searchParams.delete('room');else url.searchParams.set('room',v)
     if(location.href!==url.href)history.pushState(null,'',url)
     navigate(v)
@@ -673,43 +716,48 @@ function App({clan}){
   },[])
   const pointing=visible.find(x=>x.p.id===hover?.id)
   return <>
-  <PortalHeader help={()=>setModal({})}>
+  <PortalHeader>
     <div className="title">
     <span id="source" role="status" title={connection} aria-label={connection}><b className={'light '+(offline?'repair':'ready')}/></span>
-    <button id="refresh" aria-label="Обновить список" title="Обновить список" onClick={()=>{refresh();refreshProgress(n=>n+1)}}><Icon name="reset"/></button></div>
+    <button id="refresh" aria-label="Обновить" title="Обновить" onClick={()=>{refresh();refreshProgress(n=>n+1)}}><Icon name="refresh"/></button></div>
     <div id="rooms"><button className={view==='players'?'on':''} onClick={()=>enter('players')}><Icon name="users"/>Игроки <small>{clanRows.length}</small></button>
     <button className={view!=='players'&&view!=='progress'?'on':''} onClick={()=>enter('rooms')}><Icon name="rooms"/>Команды <small>{catalog.length}</small></button>
     <button className={view==='progress'?'on':''} onClick={()=>enter('progress')}><Icon name="flag"/>События</button></div>
   </PortalHeader>
   <main className={'wrap '+(room?'inRoom ':'')+(offline?'offline':'')}>
     {offline&&rows.length>0&&<div className="syncWarning">Показаны последние данные. Готовность могла измениться.</div>}
-    {view==='progress'?<Progress clan={clan} players={clanRows} demo={demo} live={live} refresh={progressRefresh}/>:offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:room?<RoomBoard clan={clan} offline={offline} key={room.key} room={room} catalog={catalog} enter={enter} live={live} refresh={progressRefresh} open={setModal}/>:view!=='players'?<RoomList rooms={catalog} enter={enter}/>:<>
+    {view==='progress'?<Progress memory={eventMemory.current} clan={clan} players={clanRows} demo={demo} live={live} refresh={progressRefresh}/>:offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:room?<RoomBoard saved={roomMemory} clan={clan} offline={offline} key={room.key} room={room} catalog={catalog} enter={enter} live={live} refresh={progressRefresh} open={setModal}/>:view!=='players'?<RoomList rooms={catalog} enter={enter}/>:<>
     <VehicleFilters people={clanRows} filters={filters} filter={filter} reset={reset}/>
     {!chosen?<div id="empty">{rows.length?'Нет совпадений. ':'Ожидаем данные ангара. '}<button id="clear" onClick={reset}>Сбросить фильтры</button></div>:
     <section id="board">
-      <aside><div className="caption">Игроки <span>{visible.length}</span></div><div id="roster" onMouseLeave={()=>setHover(null)} onScroll={()=>setHover(null)}>
+      <aside aria-label="Игроки"><div id="roster" onMouseLeave={()=>setHover(null)} onScroll={()=>setHover(null)}>
         {visible.map(x=>{
-          const {p:a,first:v}=x
+          const {p:a,tanks}=x
+          const current=chosenTank(a)
+          const context=a.room?modes[a.room.kind]:a.liveAt?'Ангар':'Нет сигнала'
+          const label=current?[current.name,a.room&&context].filter(Boolean).join(' · '):context
           const peek=e=>setHover({id:a.id,rect:e.currentTarget.getBoundingClientRect()})
-          return <button key={a.id} className={'member '+(p.id===a.id?'chosen':'')} onMouseEnter={e=>{if(matchMedia('(hover:hover)').matches)peek(e)}} onFocus={e=>{if(e.target.matches(':focus-visible'))peek(e)}} onBlur={()=>setHover(null)} onClick={()=>choose(x)}>
-            <span className="thumb">{a.current?<><Glyph type={chosenTank(a)?.type}/><Picture v={chosenTank(a)}/></>:<Icon name="tank"/>}</span>
-            <span className="who"><strong>{a.name}</strong><small>{chosenTank(a)?.name||(a.liveAt?selectionLabel(a):'Нет сигнала')} {a.room?'· '+modes[a.room.kind]:a.clan&&a.clan!==clan?'· '+a.clan:''}</small></span>
-            {a.current&&v?.cd===a.current&&<b title={states[status(a,v)]} className={'light '+status(a,v)}/>}
+          return <button key={a.id} aria-pressed={p.id===a.id} className={'member '+(p.id===a.id?'chosen':'')} onMouseEnter={e=>{if(matchMedia('(hover:hover)').matches)peek(e)}} onFocus={e=>{if(e.target.matches(':focus-visible'))peek(e)}} onBlur={()=>setHover(null)} onClick={()=>choose(x)}>
+            <b className={'light '+(a.liveAt&&!a.stale?'ready':'')} title={a.liveAt&&!a.stale?'На связи':'Нет сигнала'}/>
+            <span className="who"><strong>{a.name}</strong><small title={label}>{label}</small></span>
+            {current?.art&&<span className="thumb"><Picture v={current}/></span>}
+            <span className="matchCount" title="Машин по фильтрам" aria-label={'Машин по фильтрам: '+tanks.length}><Icon name="tank"/>{tanks.length}</span>
           </button>
         })}
       </div></aside>
-      <article>{tank?<Preview p={p} t={tank} select={()=>{setInspect({id:p.id,follow:true});setPlayer(p.id);page(null)}}/>:<NoSelection p={p} open={v=>setInspect({id:p.id,cd:v.cd,current:p.current})}/>}
+      <article>{tank?<Preview p={p} t={tank} select={()=>{setInspect({id:p.id,follow:true});setPlayer(p.id);page(null)}}/>:showSelection?<NoSelection p={p} open={v=>setInspect({id:p.id,cd:v.cd,current:p.current})}/>:null}
       {following&&!chosen.tanks.some(t=>t.cd===tank.cd)&&<button className="modelTag" onClick={()=>setInspect(null)}>Вне фильтров · Вернуться к фильтрам <Icon name="left"/></button>}
-      <div className="caption" id="garageTitle">Техника игрока <span>{chosen.tanks.length}{chosen.tanks.length!==p.tanks.length&&' / '+p.tanks.length}</span>
+      <div className="caption" id="garageTitle">{tank||showSelection?'Техника':p.name} <span>{chosen.tanks.length}{chosen.tanks.length!==p.tanks.length&&' / '+p.tanks.length}</span>
       {pages>1&&<div className="pager"><button disabled={!atPage} aria-label="Предыдущая страница" onClick={()=>turn(atPage-1)}><Icon name="left"/></button>
         <select aria-label="Страница ангара" value={atPage} onChange={e=>turn(+e.target.value)}>{Array.from({length:pages},(_,i)=><option key={i} value={i}>{i*pageSize+1}–{Math.min(chosen.tanks.length,(i+1)*pageSize)} из {chosen.tanks.length}</option>)}</select>
         <button disabled={atPage>=pages-1} aria-label="Следующая страница" onClick={()=>turn(atPage+1)}><Icon name="right"/></button></div>}
         <div className="layout" role="group" aria-label="Вид ангара">{['grid','list'].map((m,i)=><button key={m} aria-label={i?'Список':'Плитки'} title={i?'Список':'Плитки'} aria-pressed={layout===m} onClick={()=>changeLayout(m)}><Icon name={m}/></button>)}</div>
       </div>
       <div id="garage" className={layout}>{chosen.tanks.slice(atPage*pageSize,(atPage+1)*pageSize).map(v=><button className={'tile '+(v.cd===tank?.cd?'chosen':'')} title={v.name+' · '+states[status(p,v)]} aria-label={v.name+' · '+states[status(p,v)]} aria-pressed={v.cd===tank?.cd} key={v.cd} onClick={()=>{
-        if(v.cd===tank?.cd)return document.getElementById('preview')?.scrollIntoView({block:'nearest'})
+        if(v.cd===tank?.cd)return
         setInspect({id:p.id,cd:v.cd,current:p.current})
-        if(document.querySelector('#preview').getBoundingClientRect().top<0||innerWidth<740)document.querySelector('#preview').scrollIntoView({block:'start'})
+        const top=document.getElementById('preview')?.getBoundingClientRect().top
+        if(top!=null&&top<document.querySelector('.portalHeader').offsetHeight)requestAnimationFrame(()=>document.querySelector('#preview')?.scrollIntoView({block:'start'}))
       }}><span className="tier"><Glyph type={v.type}/>{roman(v.level)}</span>{layout==='grid'?<b className={'light '+status(p,v)} title={states[status(p,v)]}/>:<Badge p={p} t={v}/>}<Picture v={v}/><strong>{v.name}</strong>{layout==='list'&&<span className="crewCount"><Icon name="users"/>{v.crew}</span>}</button>)}</div></article>
     </section>}</>}
   </main>

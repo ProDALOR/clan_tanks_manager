@@ -32,11 +32,23 @@ def app():
 
 LAUNCHER = 'ctmLauncher'
 _launcher = _launcher_callback = None
-_launcher_registered = _launcher_pending = False
+_launcher_registered = False
+_launcher_pending = None
+
+
+def accepting_keys():
+    return _launcher is None or bool(_launcher.flashObject.as_acceptKeys())
+
+
+def expire_launcher(name):
+    global _launcher_pending
+    if _launcher_pending == name:
+        _launcher_pending = None
+
 
 
 def show_launcher(callback):
-    global _launcher_registered, _launcher_callback, _launcher_pending
+    global _launcher_registered, _launcher_callback, _launcher_pending, _serial
     _launcher_callback = callback
     if _launcher or _launcher_pending:
         return
@@ -51,7 +63,10 @@ def show_launcher(callback):
                 def _populate(self):
                     global _launcher, _launcher_pending
                     super(Launcher,self)._populate()
-                    _launcher_pending = False
+                    if self.getUniqueName() != _launcher_pending:
+                        self.destroy()
+                        return
+                    _launcher_pending = None
                     if not _launcher_callback or _launcher:
                         self.destroy()
                         return
@@ -67,21 +82,25 @@ def show_launcher(callback):
                         _launcher = None
                     super(Launcher,self)._dispose()
 
+            # A persistent OVERLAY blocks the game notification queue, even when invisible.
             g_entitiesFactories.addSettings(ViewSettings(LAUNCHER,Launcher,'ctmLauncher.swf',
-                WindowLayer.OVERLAY,None,ScopeTemplates.DEFAULT_SCOPE,canDrag=False,
+                WindowLayer.SERVICE_LAYOUT,None,ScopeTemplates.DEFAULT_SCOPE,canDrag=False,
                 canClose=False,isModal=False,isCentered=False))
             _launcher_registered = True
-        _launcher_pending = True
-        app().loadView(SFViewLoadParams(LAUNCHER,LAUNCHER))
+        import BigWorld
+        _serial += 1
+        name = _launcher_pending = '%s_%d' % (LAUNCHER,_serial)
+        BigWorld.callback(8.0,lambda:expire_launcher(name))
+        app().loadView(SFViewLoadParams(LAUNCHER,name))
     except Exception:
-        _launcher_pending = False
+        _launcher_pending = None
 
 
 def hide_launcher():
     global _launcher, _launcher_callback, _launcher_pending
     view = _launcher
     _launcher = _launcher_callback = None
-    _launcher_pending = False
+    _launcher_pending = None
     if view:
         try:
             view.destroy()
@@ -128,11 +147,8 @@ def register():
 
         def _dispose(self):
             if self.owner and self.owner.view is self:
-                parent = self.owner.parent
-                self.owner.detach()
-                self.owner = None
-                if parent:
-                    parent.refresh()
+                owner,self.owner = self.owner,None
+                owner.detach()
             super(RosterWindow, self)._dispose()
 
     settings = ViewSettings(ALIAS, RosterWindow, 'ctmRoster.swf', WindowLayer.WINDOW,
@@ -154,6 +170,27 @@ def unregister():
         from gui.Scaleform.framework import g_entitiesFactories
         g_entitiesFactories.removeSettings(ALIAS)
         _registered = False
+
+
+def load_panel(name, retries=8):
+    # Only retain a unique name in scheduled callbacks, never the room or Flash view.
+    import BigWorld
+    panel = _pending.get(name)
+    if panel is None:
+        return
+    try:
+        if panel.active() and retries:
+            if panel.mod.lobby_busy():
+                BigWorld.callback(0.25,lambda:load_panel(name,retries-1))
+            else:
+                from gui.Scaleform.framework.managers.loaders import SFViewLoadParams
+                BigWorld.callback(8.0,lambda:load_panel(name,0))
+                app().loadView(SFViewLoadParams(ALIAS,name))
+            return
+    except Exception:
+        pass
+    if _pending.get(name) is panel:
+        panel.detach()
 
 
 class Panel(VehicleFilters):
@@ -205,19 +242,18 @@ class Panel(VehicleFilters):
         if not self.active():
             return
         try:
-            from gui.Scaleform.framework.managers.loaders import SFViewLoadParams
             register()
             _serial += 1
             self.window_name = '%s_%d' % (ALIAS, _serial)
             _pending[self.window_name] = self
-            app().loadView(SFViewLoadParams(ALIAS, self.window_name))
+            load_panel(self.window_name)
         except Exception:
             self.detach()
 
     def open_player(self, pid):
         child = self.children.get(pid)
         if child:
-            if child.view:
+            if child.view and not self.mod.lobby_busy():
                 from frameworks.wulf import WindowLayer
                 app().containerManager.as_bringToFrontS(WindowLayer.WINDOW, child.window_name)
                 if child.error:
@@ -576,7 +612,7 @@ class Panel(VehicleFilters):
     def metric_text(item,compact=False):
         n,goal = item.get('value'),item.get('goal')
         if n is None:
-            return u'✓' if item.get('done') else u'—'
+            return u'Готово' if item.get('done') else u'—'
         return (u'%d/%d' if compact else u'%d / %d')%(n,goal) if goal else unicode(n)
 
     def event_rows(self, event):
@@ -600,14 +636,11 @@ class Panel(VehicleFilters):
         for i in range(0,len(tasks),2):
             cells,widths,bars = [],[],[]
             for task in tasks[i:i+2]:
-                n,goal = task.get('value'),task.get('goal')
                 pct,image = self.task_indicator(task)
-                label = (u'↻ ' if task.get('role')=='repeatable' else u'')+task.get('label','')
+                label = (u'Повт. ' if task.get('role')=='repeatable' else u'')+task.get('label','')
                 if len(label)>11:
                     label = label[:10]+u'…'
                 counter = self.metric_text(task)
-                if pct==100:
-                    counter = u'✓ '+(counter if goal and n is not None else u'Готово')
                 cells.extend([image,m.font(label,m.MUTED if pct==100 else m.BRIGHT,12),m.font(counter,m.READY if pct==100 else m.WAITING if pct>0 else m.MUTED,12)])
                 widths.extend([22,86,96] if i+1<len(tasks) else [22,182,204])
                 bars.append(pct)
