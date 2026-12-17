@@ -1,21 +1,27 @@
 // Coordinates are in the lobby's logical pixels, before interface scaling.
 class PanelPlacement {
-    public static inline function contentHeight(directory:Bool,paired:Bool,paged:Bool,bottom:Int):Int {
+    public static inline function contentHeight(paged:Bool,bottom:Int):Int {
         // A whole kit can move to the next page. Keep the viewport and
         // scrollbar anchored even when the remaining space cannot fit it.
-        return paged || (directory && paired) ? 432 : bottom+6;
+        return paged ? 432 : bottom+6;
+    }
+
+    public static inline function launcherGap(first:Float,referral:Float,w:Float):Float {
+        var gap=referral-first-w;
+        return gap < -3 || gap > 14 ? 4 : Math.max(0,gap);
     }
 
     public static inline function launcherLeft(first:Float,referral:Float,w:Float,
                                                chatLeft:Float,chatRight:Float):Int {
-        var pitch=referral-first;
-        if(pitch<w-3 || pitch>w+14) pitch=w+4;
-        var gap=Math.max(0,pitch-w);
-        // Reserve the chat slot until its bounds are available.
+        var gap=launcherGap(first,referral,w);
         var left=referral+2*(w+gap);
         if(chatRight>chatLeft && chatLeft>=referral+w-2 && chatLeft<left+w+gap)
             left=chatRight+gap;
         return Math.round(left);
+    }
+
+    public static inline function tabOffset(tabX:Float,buttonX:Float,w:Float,gap:Float):Float {
+        return Math.max(0,Math.round(buttonX+w+gap)-tabX);
     }
 
     public static function choose(sw:Int,sh:Int,w:Int,h:Int,anchor:Array<Dynamic>,
@@ -34,23 +40,32 @@ class PanelPlacement {
             xs.push(Std.int(other[0]+other[3]+4));
             xs.push(Std.int(other[0]-w-4));
         }
+        var top:Int=anchor[1];
+        var bottom:Int=top+anchor[2];
+        var ys=[y];
+        // Prefer a side. When both sides are occupied, try a separate row.
+        if(bottom+4<=maxY)ys.push(bottom+4);
+        if(top>=h+4)ys.push(top-h-4);
+        xs.push(left);
         var best=1e20;
         var result={x:0,y:y};
-        for(raw in xs){
+        for(py in ys)for(raw in xs){
             var x=Std.int(Math.max(0,Math.min(maxX,raw)));
             var cover=Math.max(0,Math.min(x+w,right)-Math.max(x,left));
+            var dy=Math.max(0,Math.min(py+h,bottom)-Math.max(py,top));
             var area=0.0;
             for(other in others){
                 var dx=Math.max(0,Math.min(x+w,other[0]+other[3])-Math.max(x,other[0]));
-                var dy=Math.max(0,Math.min(y+h,other[1]+other[2])-Math.max(y,other[1]));
-                area+=dx*dy;
+                var overlap=Math.max(0,Math.min(py+h,other[1]+other[2])-Math.max(py,other[1]));
+                area+=dx*overlap;
             }
-            // Keep the roster accessible first, then avoid other garages.
-            var gap=Math.min(Math.abs(x-right-4),Math.abs(x+w+4-left));
-            var score=cover*1e9+area*10+gap;
+            var gap=py==y ? Math.min(Math.abs(x-right-4),Math.abs(x+w+4-left))
+                         : sw+Math.abs(x-left)+Math.abs(py-y);
+            var score=cover*dy*1e6+area*10+gap;
             if(score<best){
                 best=score;
                 result.x=x;
+                result.y=py;
             }
         }
         return result;

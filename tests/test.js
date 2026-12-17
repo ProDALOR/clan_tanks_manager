@@ -808,7 +808,8 @@ test('Mod installer, public configuration and browser ZIP',async t=>{
   assert.equal(await p.locator('#help,.changeClan,#clan,.clanGate').count(),0)
   assert.doesNotMatch(await p.locator('header').innerText(),/Окно командира|ВОЙТИ/)
   assert.equal(await p.locator('a[href*="github.com"]').count(),0)
-  await p.locator('.installButton').click()
+  const direct=await p.evaluate(()=>isSecureContext&&typeof window.showDirectoryPicker==='function')
+  await p.getByRole('button',{name:direct?'Установить мод':'Скачать мод'}).click()
   assert.equal(await p.locator('.installer input').count(),0)
   const zipButton=p.getByRole('button',{name:'Скачать ZIP'})
   const readZip=async()=>{

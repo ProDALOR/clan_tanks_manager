@@ -734,7 +734,7 @@ class CtmRoster extends AbstractWindowView {
             layout(clip,r);
         }
         var oldHeight=bodyHeight;
-        bodyHeight=PanelPlacement.contentHeight(directory,data.paired,paged,top);
+        bodyHeight=PanelPlacement.contentHeight(paged,top);
         drawScroll(directory?6:38,bodyHeight-(directory?12:44),data.totalHeight);
         if(!placed || (menuOwner==null && bodyHeight!=panelHeight))resizePanel(bodyHeight);
         // Keep the actual row under the mouse alive while previews arrive.

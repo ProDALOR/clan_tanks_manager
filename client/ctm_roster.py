@@ -51,7 +51,7 @@ def show_launcher(callback):
     global _launcher_registered, _launcher_callback, _launcher_pending, _serial
     _launcher_callback = callback
     if _launcher or _launcher_pending:
-        return
+        return True
     try:
         from gui.Scaleform.framework.managers.loaders import SFViewLoadParams
         if not _launcher_registered:
@@ -92,8 +92,10 @@ def show_launcher(callback):
         name = _launcher_pending = '%s_%d' % (LAUNCHER,_serial)
         BigWorld.callback(8.0,lambda:expire_launcher(name))
         app().loadView(SFViewLoadParams(LAUNCHER,name))
+        return True
     except Exception:
         _launcher_pending = None
+        return False
 
 
 def hide_launcher():
@@ -986,7 +988,7 @@ class Panel(VehicleFilters):
         if self.parent and any(r['key'].startswith('kit:') and int(r['key'].rsplit(':',1)[1]) not in self.kits for r in rows):
             self.parent.queue_kits()
         occupied = [p.bounds for p in self.parent.children.values() if p.bounds] if self.parent and self.bounds is None else []
-        self.view.flashObject.as_setPanel(dict(title=title,directory=self.directory,paired=bool(self.parent or self.children),labels=labels,rows=rows,
+        self.view.flashObject.as_setPanel(dict(title=title,directory=self.directory,labels=labels,rows=rows,
             anchor=(self.parent.bounds or []) if self.parent else [],rowOffset=self.row_offset,
             position=_last_position if self.directory else [],offset=self.offset,limit=last,totalHeight=total_height,choices=self.filters,occupied=occupied,
             reset=bool(self.level or self.kinds or self.nation or self.status)))

@@ -58,17 +58,18 @@ async function install({mods,folder},name,data,config,personal){
   return 'Мод установлен. '+(!configure?'Сохранены прежние настройки. ':personal?'Синхронизация включена. ':'Включён режим просмотра. ')+'Запустите игру.'
 }
 export function InstallButton(){
+  const direct=window.isSecureContext&&typeof window.showDirectoryPicker==='function'
+  const label=direct?'Установить мод':'Скачать мод'
   const [open,show]=useState(false)
-  return <><button className="installButton" title="Скачать мод" aria-label="Скачать мод" onClick={()=>show(true)}>
+  return <><button className="installButton" title={label} aria-label={label} onClick={()=>show(true)}>
     <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></i>
-    Скачать мод</button>
-    {open&&<Installer close={()=>show(false)}/>}</>
+    {label}</button>
+    {open&&<Installer direct={direct} close={()=>show(false)}/>}</>
 }
-function Installer({close}){
+function Installer({direct,close}){
   const ref=useRef()
   const [info,setInfo]=useState(null),[busy,wait]=useState(false)
   const [message,tell]=useState(''),[error,fail]=useState('')
-  const direct=window.isSecureContext&&typeof window.showDirectoryPicker==='function'
   useEffect(()=>{
     ref.current.showModal()
     const c=new AbortController()
@@ -120,7 +121,7 @@ function Installer({close}){
       <h2 id="installTitle">Установка мода</h2>
       {!info&&!error&&<p>Проверяем версию…</p>}
       {info&&!message&&<>
-        <p>Закройте «Мир танков» {info.game}. Выберите папку игры или скачайте архив для ручной установки.</p>
+        <p>Закройте «Мир танков» {info.game}. {direct?'Выберите папку игры или скачайте архив для ручной установки.':'Скачайте архив для ручной установки.'}</p>
         <div className="siteTarget">{site}</div>
         {!valid&&<p>Укажите HTTPS-адрес в CLAN_SITE_URL на сервере.</p>}
         <p className="installNote">{personal?'Синхронизация включена. После входа в игру ваш ангар и данные команды будут видны всем посетителям сайта.':'На сервере доступен только просмотр. При прямой установке существующие настройки сохранятся.'}</p>

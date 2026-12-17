@@ -2090,7 +2090,12 @@ def activate(epoch):
         _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
     if _config.get('enabled') is True:
         if _roster_ui:
-            BigWorld.callback(1.0,lambda:_roster_ui.show_launcher(toggle_clan) if epoch==_epoch and allowed() and _roster_ui else None)
+            if _roster_ui.show_launcher(toggle_clan) is False:
+                # Retry only if the lobby loader was not ready on the first frame.
+                def retry_launcher():
+                    if epoch == _epoch and allowed() and _roster_ui:
+                        _roster_ui.show_launcher(toggle_clan)
+                BigWorld.callback(0.25, retry_launcher)
         if _active:
             _active.wake()
         try:

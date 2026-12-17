@@ -1,9 +1,19 @@
 import flash.display.Sprite;
+import flash.display.MovieClip;
 import flash.events.Event;
 import flash.events.MouseEvent;
 import flash.text.TextField;
 import flash.display.DisplayObjectContainer;
 import flash.display.DisplayObject;
+
+private typedef ChatSlot = {
+    var tab:DisplayObject;
+    var x:Float;
+    var width:Float;
+    var placedX:Float;
+    var placedWidth:Float;
+    var resized:Bool;
+}
 
 @:native("net.wg.infrastructure.base.AbstractView")
 extern class LobbyView extends flash.display.MovieClip {
@@ -23,12 +33,10 @@ class CtmLauncher extends LobbyView {
         button.mouseChildren=false;
         button.buttonMode=true;
         button.name="ctmPlayersBtn";
-        button.addEventListener(MouseEvent.ROLL_OVER,function(_){
-            button.transform.colorTransform=new flash.geom.ColorTransform(1,1,1,1,20,17,10);
-        });
-        button.addEventListener(MouseEvent.ROLL_OUT,function(_){
-            button.transform.colorTransform=new flash.geom.ColorTransform();
-        });
+        button.addEventListener(MouseEvent.ROLL_OVER,function(e:MouseEvent) state(e.buttonDown?"down":"over"));
+        button.addEventListener(MouseEvent.ROLL_OUT,function(_) state("up"));
+        button.addEventListener(MouseEvent.MOUSE_DOWN,function(_) state("down"));
+        button.addEventListener(MouseEvent.MOUSE_UP,function(_) state("over"));
         button.addEventListener(MouseEvent.CLICK,function(e:MouseEvent){
             e.stopPropagation();
             if(ctmOpen!=null) ctmOpen();
@@ -48,7 +56,11 @@ class CtmLauncher extends LobbyView {
     private static inline var ICON="img://gui/maps/ctm/tankSand.png";
 
     // Reserve a fourth cell after the game's own three buttons.
-    private var baseY:Float;
+    private var face:MovieClip;
+    private var gap:Float;
+    private var cellWidth:Float;
+    private var slots:Array<ChatSlot>=[];
+    private static var tabNames=["fakeChnlBtn","channelCarousel"];
     private var check=new flash.utils.Timer(500);
     private var anchorX:Float;
     private var anchorY:Float;
@@ -68,17 +80,83 @@ class CtmLauncher extends LobbyView {
         fitBar(bar);
     }
 
-    // Only move our own button. Never resize or reposition the native chat tabs.
+    // The standalone heavy skin lacks the messenger bar's muted backing.
+    private function createSkin():Sprite {
+        var base=new Sprite();
+        var g=base.graphics;
+        g.beginFill(0x232423);
+        g.drawRoundRect(0,0,50,30,3,3);
+        g.endFill();
+        var gradient=new flash.geom.Matrix();
+        gradient.createGradientBox(48,28,Math.PI/2,1,1);
+        g.beginGradientFill(flash.display.GradientType.LINEAR,
+            [0x555650,0x30322e,0x33342e,0x272925,0x383935],
+            [1,1,1,1,1],[0,20,104,240,255],gradient);
+        g.drawRoundRect(1,1,48,28,2,2);
+        g.endFill();
+        try {
+            var domain=flash.system.ApplicationDomain.currentDomain;
+            var cls:Class<Dynamic>=cast domain.getDefinition("UniHeavyBlackStatesUI");
+            face=cast Type.createInstance(cls,[]);
+            face.mouseEnabled=face.mouseChildren=false;
+            face.gotoAndStop("up");
+            face.width=50;
+            face.y=0.5;
+            face.height=29;
+            face.alpha=0.32;
+            base.addChild(face);
+        }catch(_:Dynamic){face=null;}
+        return base;
+    }
+
+    private function state(label:String):Void {
+        if(face!=null){
+            try {
+                face.alpha=label=="up"?0.32:1;
+                face.gotoAndStop(label);
+            }catch(_:Dynamic){}
+        }else if(skin!=null)skin.alpha=label=="up"?1:0.8;
+    }
+
+    // Undo only properties that still carry our values. A game relayout wins.
+    private function restore(slot:ChatSlot):Void {
+        var tab=slot.tab;
+        if(tab.parent==null)return;
+        if(tab.x==slot.placedX)tab.x=slot.x;
+        if(slot.resized && tab.width==slot.placedWidth)tab.width=slot.width;
+    }
+
+    private function restoreBar():Void {
+        for(slot in slots)restore(slot);
+        slots=[];
+    }
+
     private function fitBar(bar:DisplayObjectContainer):Void {
-        var top=baseY;
-        for(name in ["fakeChnlBtn","channelCarousel"]){
-            var tab=bar.getChildByName(name);
-            if(tab!=null && tab.visible && tab.x<button.x+button.width && tab.x+tab.width>button.x){
-                top=baseY-button.height-3;
-                break;
+        var i=slots.length;
+        while(i>0){
+            var s=slots[--i];
+            if(s.tab.parent!=bar || !s.tab.visible || s.tab.x!=s.placedX ||
+                (s.resized && s.tab.width!=s.placedWidth)){
+                if(s.tab.parent==bar)restore(s);
+                slots.splice(i,1);
             }
         }
-        if(button.y!=top) button.y=top;
+        for(name in tabNames){
+            var tab=bar.getChildByName(name);
+            if(tab==null || !tab.visible || tab.x<anchor.x-1)continue;
+            var placed=false;
+            for(s in slots)if(s.tab==tab)placed=true;
+            if(placed || tab.x>=button.x+cellWidth+gap)continue;
+            var x=tab.x, w=tab.width;
+            // The chat frame may start inside its container.
+            var inset=Math.max(0,Math.min(gap,tab.getBounds(bar).left-x));
+            var dx=PanelPlacement.tabOffset(x,button.x,cellWidth,gap-inset);
+            if(dx<=0 || w<=0)continue;
+            var resize=name=="channelCarousel" && w>dx+120;
+            tab.x=x+dx;
+            if(resize)tab.width=w-dx;
+            slots.push({tab:tab,x:x,width:w,placedX:tab.x,placedWidth:tab.width,resized:resize});
+        }
     }
 
     private function schedule(e:Event):Void {
@@ -112,6 +190,7 @@ class CtmLauncher extends LobbyView {
 
     private function detachButton():Void {
         check.stop();
+        restoreBar();
         if(anchor!=null) anchor.removeEventListener(Event.REMOVED_FROM_STAGE,lostAnchor);
         anchor=null;
         if(button.parent!=null) button.parent.removeChild(button);
@@ -158,7 +237,9 @@ class CtmLauncher extends LobbyView {
         var w=rect.width, h=rect.height;
         if(w<28 || w>100) w=46;
         if(h<20 || h>60) h=32;
+        restoreBar();
         var first=contacts.getBounds(bar);
+        gap=PanelPlacement.launcherGap(first.left,rect.left,w);
         var channel=bar.getChildByName("channelButton");
         var chat=channel!=null && channel.visible ? channel.getBounds(bar) : null;
         var left=PanelPlacement.launcherLeft(first.left,rect.left,w,
@@ -166,21 +247,8 @@ class CtmLauncher extends LobbyView {
         anchorX=anchor.x; anchorY=anchor.y;
         anchorWidth=anchor.width; anchorHeight=anchor.height;
         if(skin==null){
-            // Plain artwork has no CLIK lifecycle or native component registrations.
-            skin=new Sprite();
+            skin=createSkin();
             button.addChild(skin);
-            var g=skin.graphics;
-            g.beginFill(0x0b0b09,0.96);
-            g.drawRoundRect(0,0,50,30,3,3);
-            g.endFill();
-            var matrix=new flash.geom.Matrix();
-            matrix.createGradientBox(48,28,Math.PI/2,1,1);
-            g.beginGradientFill(flash.display.GradientType.LINEAR,[0x565341,0x353327,0x1e1d17],[1,1,1],[0,85,255],matrix);
-            g.drawRoundRect(1,1,48,28,2,2);
-            g.endFill();
-            g.beginFill(0xffedbb,0.22);
-            g.drawRect(2,1,46,1);
-            g.endFill();
             icon=new TextField();
             icon.mouseEnabled=icon.selectable=false;
             // Preserve the artwork's sand tones and leave room for the native bevel.
@@ -188,13 +256,14 @@ class CtmLauncher extends LobbyView {
             icon.width=40; icon.height=26;
             button.addChild(icon);
         }
+        cellWidth=w;
         skin.width=w;
         skin.height=h;
         button.scrollRect=new flash.geom.Rectangle(0,0,w,h);
         icon.x=Math.round((w-38)/2);
         icon.y=Math.round((h-24)/2);
         button.x=left;
-        baseY=Math.round(rect.top);
+        button.y=Math.round(rect.top);
         if(button.parent!=bar) bar.addChild(button);
         fitBar(bar);
         if(!check.running) check.start();

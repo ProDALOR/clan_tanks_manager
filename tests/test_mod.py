@@ -571,7 +571,7 @@ assert len(views)==1 and '1' not in root.children
 room.published.add('1')
 messages=[]
 panel=show_child(views[0], messages)
-assert messages[-1]['paired'] and messages[-1]['anchor']==[500,30,508,556]
+assert messages[-1]['anchor']==[500,30,508,556]
 assert messages[-1]['rowOffset']==42
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
 assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
@@ -843,7 +843,7 @@ directory.presence=dict(rooms=[dict(kind='squad',id='84',members=[public,'foreig
 directory.group_members()
 contacts.refresh()
 assert frames[-1]['directory'] and contacts.active()
-assert frames[-1]['title']==u'Игроки  ·  DEMO' and not frames[-1]['paired']
+assert frames[-1]['title']==u'Игроки  ·  DEMO'
 assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','p:2','set:squad:84','p:5','set:online','set:offline']
 assert [r['opened'] for r in contacts.rows if r['key'].startswith('set:')]==[True,True,False,False]
 saved_roles=room.roles
@@ -955,7 +955,7 @@ reopened=show_child(views[-1],frames)
 assert len(requests)==count_before and reopened.revision=='same' and len(reopened.rows)==15
 assert frames[-1]['position']==[]
 reopened.close()
-assert contacts.active() and not frames[-1]['paired']
+assert contacts.active()
 # Delta replies preserve the omitted sections and only invalidate actual changes.
 directory.names['5']=('Delta',None,False)
 directory.next_presence=time.time()+6
@@ -1266,6 +1266,21 @@ try:
     mod.send_hangar(2, [detail])
     assert delays[-1] == 30.0
     assert mod.roster(Obj(prbEntity=Obj(getID=lambda:0,getRosters=lambda:{})), 'train') == (None,{})
+    # The button starts on the first ready frame. Only a failed load schedules a retry.
+    mod.pause()
+    mod._config['enabled']=True
+    mod._publishing=False
+    calls=[]
+    mod._roster_ui=Obj(show_launcher=lambda cb:calls.append(cb) or False,hide_launcher=lambda:None)
+    sys.modules['BigWorld'].callback=enqueue
+    queue[:]=[]
+    mod.milestone('hangar')
+    queue.pop()[1]()
+    assert calls==[mod.toggle_clan]
+    retry,=[f for delay,f in queue if delay==0.25]
+    mod.pause()
+    retry()
+    assert calls==[mod.toggle_clan]
     print 'Public hangar simulation OK'
 finally:
     os.chdir(cwd)
