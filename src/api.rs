@@ -113,17 +113,13 @@ pub struct PlayersQuery {
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in=Query)]
 pub struct ProgressQuery {
+    /// Публичные ID участников команды через запятую, до 128.
+    pub players: Option<String>,
     pub clan: String,
     /// Идентификатор события. По умолчанию последнее доступное.
     pub event: Option<String>,
     /// Ревизия выбранного события.
     pub since: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Clan {
-    pub tag: String,
-    pub count: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -255,6 +251,8 @@ pub struct Room {
 }
 #[derive(Serialize, ToSchema)]
 pub struct Presence {
+    pub progress: Map<String, u64>,
+    pub events: u64,
     pub revision: u64,
     pub rooms: Vec<Room>,
     pub players: Map<String, Status>,
@@ -279,12 +277,17 @@ pub struct Score {
 }
 #[derive(Serialize, ToSchema)]
 pub struct EventStatus {
+    pub season: String,
     pub dates: String,
     pub title: String,
     pub score: Score,
 }
 #[derive(Serialize, Default, ToSchema)]
 pub struct Events {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<Map<String, EventStatus>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
     pub events: Vec<EventInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<EventInfo>,

@@ -5,7 +5,7 @@ const {promisify}=require('node:util')
 const {once}=require('node:events')
 const path=require('node:path')
 const key='a'.repeat(32)
-const tasksOf=score=>score.metrics.filter(m=>m.role==='task')
+const tasksOf=score=>score.metrics.filter(m=>m.role==='task'||m.role==='repeatable')
 const indicator=(score,id)=>score.metrics.find(m=>m.id===id)
 test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=>{
   const child=spawn(path.resolve(process.env.CARDS_BIN||'target/release/clan-cards'+(process.platform==='win32'?'.exe':'')),[],{
@@ -23,7 +23,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal((await fetch(base+'/v1/clans')).status,404)
   assert.equal((await fetch(base+'/v2/events')).status,404)
   assert.equal((await fetch(base+'/api/hangars',{method:'POST'})).status,405)
-  assert.equal((await fetch(base+'/api/clans')).status,200)
+  assert.equal((await fetch(base+'/api/clans')).status,404)
   const post=(route,data,token=key)=>fetch(base+'/v1/'+route,{method:'POST',headers:{authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data)})
   const send=(player,room,cd,seq)=>post('sync',{player,room,seq,card:cd?{cd,body:'Selected '+cd}:null})
   const get=async path=>(await fetch(base+path)).json()
@@ -31,7 +31,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.info.version,(await get('/api/mod')).version)
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
-  const endpoints=['/api/loadouts','/api/clans','/api/progress','/api/hangars','/api/presence','/api/tank/{id}/{cd}',
+  const endpoints=['/api/loadouts','/api/progress','/api/hangars','/api/presence','/api/tank/{id}/{cd}',
     '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/vehicles','/v1/roster','/v1/tank','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
@@ -79,8 +79,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   }
   const task={condition_type:'GAIN_WINS_PROGRESSIVE',target_value:20}
   const quests=(item,status='ACTIVE')=>({quest_set:[{status,tasks:[item]}]})
-  const event={stage:'season:5',title:'Этап 5',season:'Сезон',dates:'',quests:quests(task,'PLANNED'),level:{value:5,goal:6},locked:true}
-  const progressReport={player:'31',clan:'ONE',name:'Aster',event}
+  const event={stage:5,season:'S',start:1700000000,end:1701000000,quests:quests(task,'PLANNED'),level:{value:5,goal:6}}
+  const progressReport={captured:1,player:'31',clan:'ONE',name:'Aster',event}
   assert.equal((await post('progress',progressReport,'wrong')).status,401)
   assert.equal((await post('progress',{...progressReport,clan:'TWO'})).status,409)
   assert.equal((await post('progress',{...progressReport,event:{...event,quests:quests({...task,target_value:0})}})).status,400)
@@ -91,6 +91,10 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(rosterOnly.players.length,2)
   assert.ok(rosterOnly.players.every(p=>!p.tanks.length))
   const [id1,id2]=rosterOnly.players.map(p=>p.id)
+  const batchProgress=await get('/api/progress?clan=ONE&players='+[id1,id2].join(','))
+  assert.deepEqual(Object.keys(batchProgress.team),[id1])
+  assert.equal(batchProgress.team[id1].score.locked,true)
+  assert.equal((await fetch(base+'/api/progress?clan=ONE&players=bad')).status,400)
   const previews=await get('/api/loadouts?items='+[id1+':1',id1+':1',id2+':2',id2+':99'].join(','))
   assert.equal(previews.length,2)
   assert.deepEqual(previews[0].battleBoosters,[{name:'Инструкция',icon:'rammer'}])
@@ -98,8 +102,8 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(previews[1].consumables[0].name,'Ремкомплект')
   assert.equal((await fetch(base+'/api/loadouts?items=bad')).status,400)
   assert.equal((await fetch(base+'/api/loadouts?items='+Array(49).fill(id1+':1').join(','))).status,400)
-  assert.equal((await post('progress',{...progressReport,event:{...event,quests:null,level:null,dates:''}})).status,400)
-  assert.equal((await post('progress',{...progressReport,event:{...event,stats:{coupons:1000000001}}})).status,400)
+  assert.equal((await post('progress',{...progressReport,event:{...event,quests:null,level:null,start:0,end:0}})).status,400)
+  assert.equal((await post('progress',{...progressReport,captured:2,event:{...event,stats:{coupons:1000000001}}})).status,400)
   const progressFor=await (await post('roster',{room:'hangar',players:{31:'',32:''}})).json()
   assert.equal(progressFor[31].progress.score.locked,true)
   assert.equal(progressFor[32].progress,null)
@@ -125,7 +129,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   const directoryDelta=(cursor,clan='ONE')=>get('/api/presence?clan='+clan+'&since='+cursor)
   const beforeScore=await directoryDelta(0)
   const otherClan=await directoryDelta(0,'TWO')
-  const afterBattle={...progressReport,event:{...event,locked:false,quests:quests({...task,progress:{current_value:12}})}}
+  const afterBattle={...progressReport,captured:2,event:{...event,quests:quests({...task,progress:{current_value:12}})}}
   await post('progress',afterBattle)
   const scoreDelta=await directoryDelta(beforeScore.cursor)
   assert.deepEqual(scoreDelta.progress,Object.keys(first.scores))
@@ -134,10 +138,13 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   await post('progress',afterBattle)
   assert.deepEqual(await directoryDelta(scoreDelta.cursor),{cursor:scoreDelta.cursor,revision:beforeScore.revision})
   assert.equal(tasksOf(Object.values((await get(since)).scores)[0])[0].value,12)
+  const eventDelta=await get('/api/progress?clan=ONE&since='+first.event.revision)
+  assert.deepEqual(eventDelta.ids,[id1])
+  assert.equal(eventDelta.scores[id1].metrics.find(m=>m.role==='task').percent,60)
   const updated=await (await post('roster',rosterQuery)).json()
   assert.equal(tasksOf(updated[31].progress.score)[0].value,12)
   assert.equal(updated[31].revision,changes[31].revision)
-  await post('progress',{...progressReport,event:{...event,season:'Другой сезон',stage:'other:5',stats:{coupons:7},quests:quests({...task,condition_type:'GAIN_EXP_PROGRESSIVE',frequency:1})}})
+  await post('progress',{...progressReport,event:{...event,season:'NEW',stage:6,start:1700100000,stats:{coupons:7},quests:quests({...task,condition_type:'GAIN_EXP_PROGRESSIVE',frequency:1})}})
   assert.deepEqual((await directoryDelta(scoreDelta.cursor)).progress.sort(),[id1,id2].sort())
   assert.equal((await get('/api/progress?clan=ONE')).events.length,2)
   assert.equal((await get('/api/hangars?clan=ONE')).players.length,2)
@@ -194,9 +201,9 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const docs=await browser.newPage()
     await docs.route('**/ctm/**',r=>r.continue({url:r.request().url().replace('/ctm/','/')}))
     await docs.goto(base+'/ctm/swagger-ui/')
-    await docs.locator('[id$="list_clans"] .opblock-summary').click({timeout:4000})
+    await docs.locator('[id$="installer_info"] .opblock-summary').click({timeout:4000})
     await docs.locator('.try-out__btn').click()
-    const result=docs.waitForRequest(base+'/ctm/api/clans',{timeout:4000})
+    const result=docs.waitForRequest(base+'/ctm/api/mod',{timeout:4000})
     await docs.locator('button.execute').click()
     assert.equal((await (await result).response()).status(),200)
     await docs.close()
@@ -266,7 +273,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(await p.locator('.roomHeading option[value="train:4"]').count(),0)
     assert.equal(await p.locator('button.teamRow').count(),2)
     assert.equal(await p.locator('.roomHeading select').count(),0)
-    assert.equal((await post('progress',{...progressReport,player:'32',name:'Beta',event:{...event,locked:false,quests:quests({...task,progress:{current_value:0}})}})).status,200)
+    assert.equal((await post('progress',{...progressReport,player:'32',name:'Beta',event:{...event,season:'NEW',stage:6,start:1700100000,quests:quests({...task,progress:{current_value:0}})}})).status,200)
     const roster=[{player:'31',name:'Aster',ready:true,cd:1,group:'main'},{player:'32',name:'Beta',ready:false,cd:1,group:'reserve'},{player:'34',name:'Guest',ready:false,cd:null}]
     const card={cd:1,body:'test',ready:true,roster,rules:{levels:[10],blocked:[1],slot:[]},setup:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond'},{name:'Трофейная оптика',icon:'coatedOptics',variant:'trophyUp'},{name:'Система Т2',variant:'exp2',icon:'modernizedAimDrivesAimingStabilizer'}]}}
     assert.equal((await post('sync',{player:'31',room:{kind:'squad',id:'4'},seq:4,card})).status,200)
@@ -366,6 +373,10 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.match(await p.locator('.eventMark').getAttribute('title'),/Победы/)
     assert.equal(await p.locator('.taskBar progress').count(),1)
     assert.equal(await p.locator('.taskBar progress').getAttribute('value'),'0')
+    const changedPlayer=p.waitForRequest(r=>new URL(r.url()).searchParams.get('players')===id2,{timeout:6000})
+    assert.equal((await post('progress',{...progressReport,captured:2,player:'32',name:'Beta',event:{...event,season:'NEW',stage:6,start:1700100000,quests:quests({...task,progress:{current_value:1}})}})).status,200)
+    await changedPlayer
+    await p.waitForSelector('.taskBar progress[value="5"]',{timeout:4000})
     assert.equal(await p.locator('.rosterColumns.split').count(),0)
     await p.click('#reset')
     await p.route('**/api/events*',r=>r.abort())
@@ -596,14 +607,15 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   t.after(async()=>{await stop();fs.rmSync(dir,{recursive:true,force:true})})
   async function start(){
     child=spawn(path.resolve(process.env.CARDS_BIN||'target/release/clan-cards'+(process.platform==='win32'?'.exe':'')),[],{
-      windowsHide:true,env:{...process.env,CLAN_PORT:'0',CLAN_KEY:key,CLAN_DB:path.join(dir,'test.sqlite3'),CLAN_EVENTS_FILE:path.join(dir,'events.json')}})
+      windowsHide:true,env:{...process.env,CLAN_PORT:'0',CLAN_KEY:key,CLAN_DB:path.join(dir,'test.sqlite3'),CLAN_EVENTS_DIR:dir}})
     return (await once(child.stdout,'data'))[0].toString().match(/http:\/\/[^\s]+/)[0]
   }
-  const eventsFile=path.join(dir,'events.json')
-  const rules=JSON.parse(fs.readFileSync('config/events.json','utf8'))
+  const eventsFile=path.join(dir,'default.json')
+  const rules=JSON.parse(fs.readFileSync('config/events/default.json','utf8'))
   fs.writeFileSync(eventsFile,JSON.stringify(rules))
   let url=await start()
-  const send=(data,route='hangars')=>fetch(url+'v1/'+route,{method:'POST',headers:{authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({player:'12',name:'Tester',clan:'XX',version:'0.6.0',...data})})
+  let seq=0
+  const send=(data,route='hangars')=>fetch(url+'v1/'+route,{method:'POST',headers:{authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({player:'12',name:'Tester',clan:'XX',version:'0.6.0',...(route==='progress'?{captured:++seq}:{}),...data})})
   const tank={cd:1,name:'A',level:10,elite:true,type:'heavyTank',body:'test',crew:'3/3',state:'ready'}
   const encoded=(body,encoding)=>fetch(url+'v1/hangars',{method:'POST',
     headers:{authorization:'Bearer '+key,'Content-Type':'application/json','Content-Encoding':encoding},body})
@@ -638,8 +650,8 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.equal(fullResponse.players[0].tanks.length,2)
   assert.equal((await send({base,tanks:[]})).status,409)
   await send({room:{kind:'squad',id:'11'},card:{cd:1,body:'test',ready:true}},'sync')
-  assert.equal((await send({version:undefined,event:{title:'Season',season:'S',dates:'',locked:false,level:null,
-    stage:'S:1',quests:{quest_set:[{status:'ACTIVE',tasks:[{condition_type:'GAIN_WINS_PROGRESSIVE',target_value:5,progress:{current_value:2}}]}]}}},'progress')).status,200)
+  assert.equal((await send({version:undefined,event:{season:'S',start:1,end:0,level:null,
+    stage:1,quests:{quest_set:[{status:'ACTIVE',tasks:[{condition_type:'GAIN_WINS_PROGRESSIVE',target_value:5,progress:{current_value:2}}]}]}}},'progress')).status,200)
   const progress=async()=>await (await fetch(url+'api/progress?clan=XX')).json()
   const captured=await progress()
   const scoreOf=report=>Object.values(report.scores)[0]
@@ -659,13 +671,13 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   fs.writeFileSync(eventsFile,'{broken')
   url=await start()
   assert.deepEqual(await progress(),rebuilt)
-  const snapshot={player:'12',name:'Tester',clan:'XX',event:{stage:'S:1',title:'Renamed',season:'S',locked:false,dates:'',quests:{quest_set:[{status:'ACTIVE',points:0,tasks:[
+  const snapshot={player:'12',name:'Tester',clan:'XX',event:{stage:1,season:'S',start:1,end:0,quests:{quest_set:[{status:'ACTIVE',points:0,tasks:[
     {condition_type:'CUSTOM',target_value:2,progress:{new_counter:1}},
     {condition_type:'GAIN_WINS_PROGRESSIVE',target_value:5,progress:{new_counter:4}}
   ]}]}}}
   const submit=raw=>fetch(url+'v1/progress',{method:'POST',headers:{authorization:'Bearer '+key,'Content-Type':'application/x-ctm-zlib-base64'},body:zip(raw).toString('base64')})
   assert.equal((await submit(Buffer.alloc(32769))).status,413)
-  assert.equal((await submit(JSON.stringify(snapshot))).status,200)
+  assert.equal((await submit(JSON.stringify({...snapshot,captured:++seq}))).status,200)
   const renamed=await progress()
   assert.equal(renamed.event.id,captured.event.id)
   assert.deepEqual(tasksOf(scoreOf(renamed)).map(t=>[t.icon,t.value]),[['flag',4],['task',1]])
@@ -674,6 +686,22 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   const merged=scoreOf(await progress())
   assert.equal(indicator(merged,'coupons').value,9)
   assert.deepEqual(tasksOf(merged),tasksOf(scoreOf(renamed)))
+  const exercise=async(captured,tasks,stats,stage=7)=>{
+    const event={season:'EX',stage,start:stage*100,end:0,quests:{quest_set:[{status:'ACTIVE',tasks}]},stats}
+    assert.equal((await send({version:undefined,player:'222',name:'Player',clan:'EX',event,captured},'progress')).status,200)
+    return (await fetch(url+'api/progress?clan=EX')).json()
+  }
+  const objective=(id,current_value,frequency=0)=>({condition_type:'DUP',id,frequency,target_value:10,progress:{current_value}})
+  const initial=await exercise(10,[objective(1,8),objective(2,7),objective(3,9,1)],{coupons:6})
+  const reduced=await exercise(12,[objective(3,1,1),objective(1,3)],{coupon_balance:0})
+  const values=report=>Object.fromEntries(scoreOf(report).metrics.map(m=>[m.id,m.value]))
+  assert.deepEqual(values(reduced),{'DUP:1:1':8,'DUP:2:1':7,'DUP:3:1':1,coupons:0})
+  assert.notEqual(initial.event.revision,reduced.event.revision)
+  assert.deepEqual(await exercise(11,[objective(3,6,1)],{coupons:90}),reduced)
+  const historical=await exercise(13,[objective(1,2)],{},6)
+  assert.equal(historical.event.id,reduced.event.id)
+  assert.equal(historical.events.length,2)
+  assert.deepEqual(values(historical),values(reduced))
   const roster=async version=>(await (await fetch(url+'v1/roster',{method:'POST',headers:{authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({room:'hangar',players:{12:version}})})).json())[12]
   const before=await roster('')
   rules.metrics.tokens={source:'group',value:'points',role:'counter',label:'Tokens',icon:'task',order:2}
@@ -698,11 +726,11 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.equal(p.timing.finish,15)
   assert.equal((await send({base:check.base,tanks:[]})).status,200)
   assert.deepEqual(p.rooms,[])
-  for(const partial of [{dates:'',level:{value:5,goal:6}},{dates:'18.12 – 28.12',level:null}]){
-    const event={title:'Stage',season:'S',locked:true,stage:'partial'+partial.dates,...partial}
+  for(const {dates,...partial} of [{stage:2,start:2,end:0,dates:'',level:{value:5,goal:6}},{stage:3,start:1797552000,end:1798416000,dates:'18.12.2026 – 28.12.2026',level:null}]){
+    const event={season:'S',...partial}
     assert.equal((await send({version:undefined,event},'progress')).status,200)
     const result=await (await fetch(url+'api/progress?clan=XX')).json()
-    assert.equal(result.event.dates,partial.dates)
+    assert.equal(result.event.dates,dates)
     const [score]=Object.values(result.scores)
     assert.deepEqual(tasksOf(score),[])
     const reward=indicator(score,'rewards')

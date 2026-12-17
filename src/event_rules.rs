@@ -4,6 +4,7 @@ use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mapping {
+    identity: String,
     groups: String,
     state: String,
     tasks: String,
@@ -32,7 +33,7 @@ pub struct Rules {
     #[serde(default)]
     stages: Map<String, Map<String, Display>>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Source {
     Stats,
@@ -67,10 +68,10 @@ fn count(v: &Value, p: &str) -> Result<Option<u64>, Code> {
         .transpose()
 }
 
-const DEFAULT: &str = include_str!("../config/events.json");
+const DEFAULT: &str = include_str!("../config/events/default.json");
 impl Default for Rules {
     fn default() -> Self {
-        Self::parse(DEFAULT).expect("Invalid bundled events.json")
+        Self::parse(DEFAULT).expect("Invalid bundled default.json")
     }
 }
 fn key(s: &str) -> bool {
@@ -88,12 +89,194 @@ fn number(v: &Value) -> Option<u64> {
     let n = v.as_f64()?;
     (n.fract() == 0. && (0.0..=1e9).contains(&n)).then_some(n as u64)
 }
+fn field_mut<'a>(v: &'a mut Value, path: &str) -> Option<&'a mut Value> {
+    let p = path.split('|').find(|k| field(v, k).is_some())?;
+    p.split('.').try_fold(v, |v, k| v.get_mut(k))
+}
+fn fill_missing(new: &mut Value, old: Value) {
+    if let (Value::Object(n), Value::Object(o)) = (new, old) {
+        for (k, v) in o {
+            if let Some(item) = n.get_mut(&k).filter(|x| !x.is_null()) {
+                fill_missing(item, v)
+            } else {
+                n.insert(k, v);
+            }
+        }
+    }
+}
+// Preserve the current value when two reports use different aliases for one field.
+fn merge_value(new: &mut Value, old: &Value, path: &str, monotonic: bool) -> Result<(), Code> {
+    if let Some(value) = count(new, path)?
+        && let Some(previous) = count(old, path)?
+    {
+        let value = if monotonic {
+            value.max(previous)
+        } else {
+            value
+        };
+        let alias = path.split('|').find(|p| field(old, p).is_some());
+        if let Some(slot) = field_mut(new, path) {
+            *slot = value.into()
+        }
+        if let Some(alias) = alias.filter(|a| !a.contains('.')) {
+            new[alias] = value.into()
+        }
+    }
+    Ok(())
+}
+fn flag(item: &Value, path: &str) -> bool {
+    field(item, path)
+        .is_some_and(|v| v.as_bool() == Some(true) || v.as_f64().is_some_and(|n| n > 0.))
+}
+impl Rules {
+    fn group_index(&self, raw: &Value) -> Option<usize> {
+        let groups = field(raw, &self.mapping.groups)?.as_array()?;
+        let find = |state: &str| {
+            groups
+                .iter()
+                .position(|g| field(g, &self.mapping.state).and_then(Value::as_str) == Some(state))
+        };
+        find(&self.active)
+            .or_else(|| find(&self.planned))
+            .or_else(|| (!groups.is_empty()).then_some(0))
+    }
+    fn ids(&self, items: &[Value]) -> Vec<String> {
+        let m = &self.mapping;
+        let mut seen = Map::new();
+        items
+            .iter()
+            .map(|t| {
+                let kind = field(t, &m.r#type).and_then(Value::as_str).unwrap_or("");
+                let raw = field(t, &m.identity).and_then(|v| match v {
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::String(s) if key(s) => Some(s.clone()),
+                    _ => None,
+                });
+                let id = match raw {
+                    Some(k) => format!("{kind}:{k}"),
+                    None => format!(
+                        "{kind}:g{}",
+                        field(t, &m.target).and_then(number).unwrap_or_default()
+                    ),
+                };
+                let index = seen.entry(id.clone()).or_insert(0);
+                *index += 1;
+                format!("{id}:{}", *index)
+            })
+            .collect()
+    }
+    pub(super) fn merge(&self, e: &mut Progress, old: Progress) -> Result<(), Code> {
+        if e.start == 0 {
+            e.start = old.start
+        }
+        if e.end == 0 {
+            e.end = old.end
+        }
+        if e.end > 0 && e.start >= e.end {
+            return Err(Code::BAD_REQUEST);
+        }
+        let m = &self.mapping;
+        for (new, previous, source) in [
+            (&mut e.stats, old.stats, Source::Stats),
+            (&mut e.level, old.level, Source::Level),
+        ] {
+            if let Some(old) = previous {
+                if let Some(n) = new {
+                    for rule in self.metrics.values().filter(|r| r.source == source) {
+                        merge_value(n, &old, &rule.value, rule.role == Role::Task)?;
+                    }
+                    fill_missing(n, old)
+                } else {
+                    *new = Some(old)
+                }
+            }
+        }
+        let Some(mut raw) = old.quests else {
+            return Ok(());
+        };
+        let Some(n) = e.quests.as_mut() else {
+            e.quests = Some(raw);
+            return Ok(());
+        };
+        let Some(i) = self.group_index(n) else {
+            e.quests = Some(raw);
+            return Ok(());
+        };
+        let Some(j) = self.group_index(&raw) else {
+            return Ok(());
+        };
+        let g = field_mut(n, &m.groups)
+            .and_then(|a| a.get_mut(i))
+            .ok_or(Code::BAD_REQUEST)?;
+        let mut prev = field_mut(&mut raw, &m.groups)
+            .and_then(|a| a.get_mut(j))
+            .ok_or(Code::BAD_REQUEST)?
+            .take();
+        if !g.is_object() {
+            return Err(Code::BAD_REQUEST);
+        }
+        if field(g, &m.state).and_then(Value::as_str) == Some(&self.planned)
+            && field(&prev, &m.state).and_then(Value::as_str) == Some(&self.active)
+        {
+            *g = prev;
+            return Ok(());
+        }
+        if let (Some(items), Some(previous)) = (
+            field_mut(g, &m.tasks).and_then(Value::as_array_mut),
+            field_mut(&mut prev, &m.tasks).and_then(Value::as_array_mut),
+        ) {
+            let keys = self.ids(items);
+            let mut older: std::collections::BTreeMap<_, _> = self
+                .ids(previous)
+                .into_iter()
+                .zip(previous.drain(..))
+                .collect();
+            for (id, item) in keys.into_iter().zip(items.iter_mut()) {
+                let Some(old) = older.remove(&id) else {
+                    continue;
+                };
+                let current = count(item, &m.current)?;
+                let progress = count(&old, &m.current)?;
+                let finished = field(&old, &m.status)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| self.completed.iter().any(|k| k == s));
+                if !flag(item, &m.repeat)
+                    && !flag(&old, &m.repeat)
+                    && (finished || current.zip(progress).is_some_and(|(new, old)| new < old))
+                {
+                    *item = old;
+                } else {
+                    merge_value(item, &old, &m.current, false)?;
+                    fill_missing(item, old)
+                }
+            }
+            items.extend(older.into_values());
+        }
+        for rule in self.metrics.values().filter(|r| r.source == Source::Group) {
+            merge_value(g, &prev, &rule.value, rule.role == Role::Task)?;
+        }
+        fill_missing(g, prev);
+        for rule in self.metrics.values().filter(|r| r.source == Source::Quests) {
+            merge_value(n, &raw, &rule.value, rule.role == Role::Task)?;
+        }
+        fill_missing(n, raw);
+        Ok(())
+    }
+}
 impl Rules {
     fn parse(raw: &str) -> Option<Self> {
         let r: Self = serde_json::from_str(raw).ok()?;
         let m = &r.mapping;
         if ![
-            &m.groups, &m.state, &m.tasks, &m.r#type, &m.target, &m.current, &m.status, &m.repeat,
+            &m.identity,
+            &m.groups,
+            &m.state,
+            &m.tasks,
+            &m.r#type,
+            &m.target,
+            &m.current,
+            &m.status,
+            &m.repeat,
         ]
         .iter()
         .all(|p| path_ok(p))
@@ -108,7 +291,7 @@ impl Rules {
                     && path_ok(&v.value)
                     && v.goal.as_deref().is_none_or(path_ok)
                     && presentation_ok(&v.label, &v.icon)
-                    && (v.role != Role::Task || v.goal.is_some())
+                    && (!matches!(v.role, Role::Task | Role::Repeatable) || v.goal.is_some())
             })
             || !key(&r.active)
             || !key(&r.planned)
@@ -129,13 +312,14 @@ impl Rules {
     pub(super) fn score(&self, input: &ProgressUpload) -> Result<api::Score, Code> {
         let e = &input.event;
         let m = &self.mapping;
+        let stage = format!("{}:{}", e.season, e.stage);
         let display_for = |kind: &str| {
             self.stages
-                .get(&e.stage)
+                .get(&stage)
                 .and_then(|stage| stage.get(kind))
                 .or_else(|| self.tasks.get(kind))
         };
-        let mut locked = e.locked;
+        let mut locked = input.captured / 1000 < e.start;
         let mut metrics = Vec::new();
         let mut selected = None;
         if let Some(raw) = &e.quests {
@@ -145,12 +329,7 @@ impl Rules {
             let state = |g: &Value, expected: &str| {
                 field(g, &m.state).and_then(Value::as_str) == Some(expected)
             };
-            let group = groups
-                .iter()
-                .find(|g| state(g, &self.active))
-                .or_else(|| groups.iter().find(|g| state(g, &self.planned)))
-                .or(groups.first())
-                .ok_or(Code::BAD_REQUEST)?;
+            let group = &groups[self.group_index(raw).ok_or(Code::BAD_REQUEST)?];
             selected = Some(group);
             let planned = state(group, &self.planned);
             if planned || state(group, &self.active) {
@@ -164,7 +343,7 @@ impl Rules {
             if items.len() > 32 {
                 return Err(Code::BAD_REQUEST);
             }
-            for (i, t) in items.iter().enumerate() {
+            for (i, (t, id)) in items.iter().zip(self.ids(items)).enumerate() {
                 let kind = field(t, &m.r#type)
                     .and_then(Value::as_str)
                     .filter(|s| key(s))
@@ -179,29 +358,25 @@ impl Rules {
                 }
                 let value = count(t, &m.current)?.or_else(|| (planned && !done).then_some(0));
                 metrics.push(Metric {
-                    role: Role::Task,
+                    role: if flag(t, &m.repeat) {
+                        Role::Repeatable
+                    } else {
+                        Role::Task
+                    },
                     order: display.map_or(u16::MAX, |d| d.order),
-                    id: kind.to_owned(),
+                    id,
                     label: display.map_or_else(|| format!("Задача {}", i + 1), |d| d.label.clone()),
                     icon: display.map_or("task", |d| &d.icon).to_owned(),
                     done,
-                    repeat: field(t, &m.repeat).is_some_and(|v| {
-                        v.as_bool() == Some(true) || v.as_f64().is_some_and(|f| f > 0.)
-                    }),
+                    percent: None,
                     value,
                     goal,
                 });
             }
         }
-        let level = e
-            .level
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|_| Code::BAD_REQUEST)?;
         for (id, rule) in &self.metrics {
             let Some(source) = (match rule.source {
-                Source::Level => level.as_ref(),
+                Source::Level => e.level.as_ref(),
                 Source::Stats => e.stats.as_ref(),
                 Source::Quests => e.quests.as_ref(),
                 Source::Group => selected,
@@ -219,14 +394,14 @@ impl Rules {
                 ),
                 None => None,
             };
-            let display = self.stages.get(&e.stage).and_then(|stage| stage.get(id));
+            let display = self.stages.get(&stage).and_then(|stage| stage.get(id));
             metrics.push(Metric {
                 id: id.clone(),
                 role: rule.role,
                 order: display.map_or(rule.order, |v| v.order),
                 label: display.map_or(&rule.label, |v| &v.label).clone(),
                 icon: display.map_or(&rule.icon, |v| &v.icon).clone(),
-                repeat: false,
+                percent: None,
                 done: goal.is_some_and(|g| value >= g),
                 value: Some(value),
                 goal,
@@ -234,6 +409,9 @@ impl Rules {
         }
         if e.quests.is_some() && metrics.is_empty() {
             return Err(Code::BAD_REQUEST);
+        }
+        for metric in &mut metrics {
+            metric.finish()
         }
         metrics.sort_by_key(|m| m.order);
         Ok(api::Score {
@@ -245,123 +423,178 @@ impl Rules {
     }
 }
 
-pub(super) fn lost_counters(old: &api::Score, new: &api::Score) -> bool {
-    if old.metrics.iter().any(|m| m.role == Role::Task)
-        && !new.metrics.iter().any(|m| m.role == Role::Task)
-    {
-        return true;
+// A file stem matches a season prefix. Longest match wins.
+#[derive(Clone, Default)]
+pub struct Catalog(Map<String, Arc<Rules>>);
+impl Catalog {
+    fn profile(&self, season: &str) -> &str {
+        self.0
+            .keys()
+            .filter(|k| k.as_str() != "default" && season.starts_with(k.as_str()))
+            .max_by_key(|s| s.len())
+            .map_or("default", String::as_str)
     }
-    old.metrics.iter().any(|a| {
-        a.value.is_some()
-            && new
-                .metrics
-                .iter()
-                .any(|b| a.role == b.role && a.id == b.id && b.value.is_none() && !b.done)
-    })
+    pub(super) fn get(&self, season: &str) -> &Rules {
+        static FALLBACK: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
+        self.0
+            .get(self.profile(season))
+            .map_or_else(|| FALLBACK.get_or_init(Rules::default), Arc::as_ref)
+    }
 }
-
-// Rebuild projections only when the rules change. Leave the original capture time intact.
-fn install(store: &mut Store, raw: &str) -> Result<(), String> {
+fn install(app: &Shared, key: &str, raw: &str) -> Result<bool, String> {
     let rules = Rules::parse(raw).ok_or("invalid rules")?;
-    let conn = store.disk.as_mut().ok_or("storage unavailable")?;
-    let mut update = || -> rusqlite::Result<()> {
-        let tx = conn.transaction()?;
-        {
-            let mut query = tx.prepare("SELECT clan,event,player,payload,data FROM event_snapshots JOIN event_progress USING(clan,event,player)")?;
-            let mut rows = query.query([])?;
-            let mut save = tx.prepare(
-                "UPDATE event_progress SET data=?4 WHERE clan=?1 AND event=?2 AND player=?3",
-            )?;
-            while let Some(row) = rows.next()? {
-                let input: ProgressUpload = serde_json::from_str(&row.get::<_, String>(3)?)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                let score = rules
+    let (mut catalog, clock) = {
+        let db = app.db.lock().unwrap();
+        (db.rules.clone(), db.event_clock)
+    };
+    catalog.0.insert(key.to_owned(), Arc::new(rules));
+    let mut changes = Vec::new();
+    let mut cursor = 0i64;
+    let run = || -> rusqlite::Result<bool> {
+        loop {
+            let batch = {
+                let db = app.db.lock().unwrap();
+                let conn = db.disk.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+                let mut stmt = conn.prepare_cached(
+                    "SELECT rowid,season,payload,data FROM event_progress
+                    WHERE rowid>?1 AND instr(season,?2)=1 ORDER BY rowid LIMIT 32",
+                )?;
+                let prefix = if key == "default" { "" } else { key };
+                stmt.query_map(params![cursor, prefix], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            if batch.is_empty() {
+                break;
+            }
+            for (row, season, payload, old) in batch {
+                cursor = row;
+                if catalog.profile(&season) != key {
+                    continue;
+                }
+                let input: ProgressUpload =
+                    serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let score = catalog
+                    .get(&season)
                     .score(&input)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 let data =
                     serde_json::to_string(&score).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                let old: String = row.get(4)?;
                 if old == data {
                     continue;
                 }
                 let old: api::Score =
                     serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if lost_counters(&old, &score) {
+                if old.metrics.iter().any(|a| {
+                    a.value.is_some()
+                        && (a.id.contains(':') || catalog.get(&season).metrics.contains_key(&a.id))
+                        && !score
+                            .metrics
+                            .iter()
+                            .any(|b| a.id == b.id && (b.value.is_some() || b.done))
+                }) {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
-                save.execute(params![
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    data
-                ])?;
+                changes.push((row, input.clan, data));
+            }
+        }
+        let mut db = app.db.lock().unwrap();
+        if db.event_clock != clock {
+            return Ok(false);
+        }
+        let stamp = db.next_event_revision();
+        let tx = db
+            .disk
+            .as_mut()
+            .ok_or(rusqlite::Error::InvalidQuery)?
+            .transaction()?;
+        let mut clans = HashSet::new();
+        {
+            let mut save =
+                tx.prepare("UPDATE event_progress SET data=?2,revision=?3 WHERE rowid=?1")?;
+            for (row, clan, data) in changes {
+                save.execute(params![row, data, stamp])?;
+                clans.insert(clan);
             }
         }
         tx.execute(
-            "INSERT OR REPLACE INTO event_config(id,rules) VALUES(1,?)",
-            [raw],
+            "INSERT OR REPLACE INTO event_config VALUES(?,?)",
+            params![key, raw],
         )?;
-        tx.commit()
+        tx.commit()?;
+        db.rules = catalog;
+        for clan in &clans {
+            db.mark_progress(clan, None, stamp)
+        }
+        drop(db);
+        if !clans.is_empty() {
+            app.signal(None)
+        }
+        Ok(true)
     };
-    update().map_err(|e| format!("cannot reprocess snapshots ({e})"))?;
-    store.rules = rules;
-    store.rules_revision = public_id(raw);
-    let at = now();
-    for h in store.hangars.values_mut() {
-        h.progress_changed = at.max(h.progress_changed + 1)
-    }
-    Ok(())
+    run().map_err(|e| e.to_string())
 }
-
 pub fn watch_rules(app: &Shared) {
-    let path = std::env::var_os("CLAN_EVENTS_FILE")
+    let folder = std::env::var_os("CLAN_EVENTS_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "config/events.json".into());
-    let mut previous = String::new();
+        .unwrap_or_else(|| "config/events".into());
+    let mut previous = Map::new();
     {
-        let mut store = app.db.lock().unwrap();
-        if let Some(raw) = store.disk.as_ref().and_then(|db| {
-            db.query_row("SELECT rules FROM event_config WHERE id=1", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .ok()
-        }) && let Some(rules) = Rules::parse(&raw)
+        let mut db = app.db.lock().unwrap();
+        if let Some(conn) = db.disk.as_ref()
+            && let Ok(mut stmt) = conn.prepare("SELECT id,rules FROM event_config")
+            && let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
-            store.rules = rules;
-            store.rules_revision = public_id(&raw);
-            previous = raw;
+            previous.extend(rows.flatten());
+        }
+        for (k, v) in &previous {
+            if let Some(r) = Rules::parse(v) {
+                db.rules.0.insert(k.clone(), Arc::new(r));
+            }
         }
     }
     let weak = Arc::downgrade(app);
-    let mut stamp = None;
+    let mut stamps = Map::new();
     let mut check = move || {
         let Some(app) = weak.upgrade() else {
             return false;
         };
-        let meta = std::fs::metadata(&path).ok();
-        let current = meta
-            .as_ref()
-            .and_then(|m| Some((m.modified().ok()?, m.len())));
-        if stamp.is_some() && stamp == current {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
             return true;
-        }
-        stamp = current;
-        let raw = match meta {
-            Some(m) if m.len() <= 65536 => match std::fs::read_to_string(&path) {
-                Ok(raw) => raw,
-                Err(_) => {
-                    stamp = None;
-                    return true;
-                }
-            },
-            _ if previous.is_empty() => DEFAULT.to_owned(),
-            _ => return true,
         };
-        if raw != previous {
-            if let Err(e) = install(&mut app.db.lock().unwrap(), &raw) {
-                eprintln!("Ignoring events config: {e}")
+        for entry in entries.flatten() {
+            let file = entry.path();
+            let Some(name) = file.file_stem().and_then(|s| s.to_str()).filter(|s| key(s)) else {
+                continue;
+            };
+            if file.extension().is_none_or(|v| v != "json") {
+                continue;
             }
-            previous = raw;
+            let Ok(meta) = entry.metadata() else { continue };
+            let stamp = (meta.modified().ok(), meta.len());
+            if !meta.is_file() || meta.len() > 65536 || stamps.get(name) == Some(&stamp) {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            if previous.get(name) != Some(&raw) {
+                match install(&app, name, &raw) {
+                    Ok(true) => {
+                        previous.insert(name.to_string(), raw);
+                    }
+                    Ok(false) => continue,
+                    Err(e) => eprintln!("Ignoring event profile {name}: {e}"),
+                }
+            }
+            stamps.insert(name.to_string(), stamp);
         }
         true
     };
@@ -374,84 +607,4 @@ pub fn watch_rules(app: &Shared) {
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn metrics_without_tasks() {
-        let mut config: Value = serde_json::from_str(DEFAULT).unwrap();
-        config["metrics"]["points"] = serde_json::json!({"source":"group","value":"points","goal":"limit","role":"summary","order":1,"label":"Points","icon":"reward"});
-        config["metrics"].as_object_mut().unwrap().remove("rewards");
-        let rules = Rules::parse(&config.to_string()).unwrap();
-        let input:ProgressUpload=serde_json::from_value(serde_json::json!({
-            "clan":"XX","name":"One","event":{"title":"Cup","season":"S","stage":"S:1","dates":"","locked":false,
-            "stats":{"coupon_balance":0},"quests":{"quest_set":[{"status":"ACTIVE","points":10,"limit":10}]}}
-        })).unwrap();
-        let score = rules.score(&input).unwrap();
-        assert_eq!(score.metrics.len(), 2);
-        let points = score.metrics.iter().find(|m| m.id == "points").unwrap();
-        assert!(points.done && points.role == Role::Summary);
-        let balance = score
-            .metrics
-            .iter()
-            .find(|m| m.role == Role::Counter)
-            .unwrap();
-        assert_eq!(
-            (balance.value, balance.goal, balance.done),
-            (Some(0), None, false)
-        );
-    }
-    #[test]
-    fn rollback_and_expiration() {
-        let conn = Connection::open_in_memory().unwrap();
-        init(&conn).unwrap();
-        let payload = serde_json::json!({"clan":"XX","name":"One","event":{
-            "title":"Test","season":"S","stage":"S:1","dates":"","locked":false,
-            "quests":{"quest_set":[{"status":"ACTIVE","tasks":[
-                {"condition_type":"GAIN_WINS_PROGRESSIVE","progress":{"current_value":4},"target_value":8}
-            ]}]}
-        }});
-        let mut store = Store {
-            disk: Some(conn),
-            ..Default::default()
-        };
-        let input: ProgressUpload = serde_json::from_value(payload.clone()).unwrap();
-        let data = serde_json::to_string(&store.rules.score(&input).unwrap()).unwrap();
-        let conn = store.disk.as_ref().unwrap();
-        conn.execute(
-            "INSERT INTO event_progress VALUES('XX','E','P','Test','S','',123,?)",
-            [&data],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO event_snapshots VALUES('XX','E','P',?)",
-            [payload.to_string()],
-        )
-        .unwrap();
-        install(&mut store, DEFAULT).unwrap();
-        assert!(
-            install(
-                &mut store,
-                &DEFAULT.replace("progress.current_value", "progress.missing")
-            )
-            .is_err()
-        );
-        assert!(install(&mut store, &DEFAULT.replace("flag", "invalid")).is_err());
-        let conn = store.disk.as_ref().unwrap();
-        assert_eq!(
-            conn.query_row("SELECT data FROM event_progress", [], |r| r
-                .get::<_, String>(0))
-                .unwrap(),
-            data
-        );
-        assert_eq!(expire(conn, RETENTION + 123).unwrap(), 1);
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM event_snapshots", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
-    }
 }

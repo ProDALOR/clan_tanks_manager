@@ -527,8 +527,9 @@ class Panel(VehicleFilters):
         self.refresh()
 
     def task_indicator(self, task):
-        n,goal = task.get('value'),task.get('goal')
-        pct = 100 if task.get('done') else max(0,min(100,100*n//goal)) if n is not None and goal else -1
+        pct = task.get('percent')
+        if pct is None:
+            pct = -1
         icon = task.get('icon')
         if icon in TASK_ICONS:
             image = self.mod.game_image('icons/achievements/summary/kpi/small',TASK_ICONS[icon],14,14)
@@ -546,7 +547,7 @@ class Panel(VehicleFilters):
         # Four 54px task cells between the name and the rewards column.
         m = self.mod
         score = event.get('score') or {}
-        tasks = [t for t in score.get('metrics',()) if t.get('role')=='task']
+        tasks = [t for t in score.get('metrics',()) if t.get('role') in ('task','repeatable')]
         if not tasks:
             label = u'Нет данных' if not score else u'Нет задач'
             if score.get('locked'):
@@ -588,26 +589,26 @@ class Panel(VehicleFilters):
             date = re.match(ur'(\d\d\.\d\d)', event.get('dates') or '')
             header = u'Старт '+date.group(1) if date else u'До старта'
         metrics = score.get('metrics',())
-        extra = [t for t in metrics if t.get('role')!='task']
+        extra = [t for t in metrics if t.get('role') not in ('task','repeatable')]
         cells,widths = [m.font(header,m.ACCENT,13)],[140]
         for item in extra[:2]:
             cells.extend([self.task_indicator(item)[1],m.font(item['label']+u' '+self.metric_text(item,True),m.BRIGHT,13)])
             widths.extend([22,112])
         widths[0]+=134*max(0,2-len(extra))
         rows = [('tasks',(cells,widths,[]))]
-        tasks = extra[2:]+[t for t in metrics if t.get('role')=='task']
+        tasks = extra[2:]+[t for t in metrics if t.get('role') in ('task','repeatable')]
         for i in range(0,len(tasks),2):
             cells,widths,bars = [],[],[]
             for task in tasks[i:i+2]:
                 n,goal = task.get('value'),task.get('goal')
                 pct,image = self.task_indicator(task)
-                label = task.get('label','')
+                label = (u'↻ ' if task.get('role')=='repeatable' else u'')+task.get('label','')
                 if len(label)>11:
                     label = label[:10]+u'…'
                 counter = self.metric_text(task)
                 if pct==100:
                     counter = u'✓ '+(counter if goal and n is not None else u'Готово')
-                cells.extend([image,m.font(label,m.BRIGHT,12),m.font(counter,m.READY if pct==100 else m.WAITING if pct>0 else m.MUTED,12)])
+                cells.extend([image,m.font(label,m.MUTED if pct==100 else m.BRIGHT,12),m.font(counter,m.READY if pct==100 else m.WAITING if pct>0 else m.MUTED,12)])
                 widths.extend([22,86,96] if i+1<len(tasks) else [22,182,204])
                 bars.append(pct)
             rows.append(('progress',(cells,widths,bars)))
@@ -869,7 +870,7 @@ class Panel(VehicleFilters):
                 marked = value in self.children
                 event = self.progress.get(value,{})
                 summary = next((t for t in (event.get('score') or {}).get('metrics',()) if t.get('role')=='summary'),None)
-                meter = min(100,100*summary['value']//summary['goal']) if summary and summary.get('goal') else -1
+                meter = summary['percent'] if summary and summary.get('percent') is not None else -1
                 totals = self.metric_text(summary,True) if summary else u'—'
                 tasks,spans,bars = self.roster_progress(event)
                 waiting = m.game_image('icons/library','clock',12,12) if roles.get(value,{}).get('group')=='reserve' else u''

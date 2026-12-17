@@ -1,5 +1,6 @@
 {
   "mapping": {
+    "identity": "task_id|quest_id|id",
     "groups": "quest_set",
     "state": "status",
     "tasks": "tasks",

@@ -510,15 +510,15 @@ ranked = [dict(tanks[0],filled=6),dict(tanks[1],filled=6),dict(tanks[3],filled=4
           dict(tanks[5],filled=0),tanks[7],dict(tanks[9],filled=6)]
 assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,1001,1003,1005,1007,1000]
 root.poll()
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',progress=dict(title='Stage',score=dict(metrics=[dict(role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='task',label='Win',value=1,goal=5),
-    dict(role='task',label='Done',done=True),dict(role='task',label='Unknown')])))})))
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',progress=dict(title='Stage',score=dict(metrics=[dict(role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='task',label='Win',percent=20,value=1,goal=5),
+    dict(role='task',label='Done',done=True,percent=100),dict(role='task',label='Unknown')])))})))
 answer(0,tanks=tanks,revision='rev')
 assert root.versions['2']=='v0'
 assert root.rows[-1]['bars']==[20,100,-1]
 assert 'clock.png' in root.rows[-1]['cells'][2] and root.rows[1]['cells'][2]==''
 assert sum(root.rows[-1]['widths'])==516 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
 for n in (0,1,2,3,4,5,32):
-    cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[dict(role='task',label=u'Урон',value=1,goal=2)]*n)))
+    cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[dict(role='task',label=u'Урон',percent=50,value=1,goal=2)]*n)))
     assert len(cells)==len(widths) and sum(widths)==216 and bars==[50]*(n if n<=4 else 3)
 assert 'slot' not in messages[-1] and all(r['key'].startswith('v:') for r in panel.rows)
 assert '1/5' in root.rows[-1]['cells'][4]
@@ -666,7 +666,7 @@ cells,rects,slots,training=panel.summary(dict(setup=dict(
     shells=[dict(name='AP',icon='ARMOR_PIERCING',count=39)],
     battleBoosters=[dict(name='Cover',icon='naturalCover')],
     consumables=[dict(name='Repair',icon='repairkit')])),[])
-wins=dict(score=dict(metrics=[dict(role='task',icon='flag',label=u'Победы',value=3,goal=20)]))
+wins=dict(score=dict(metrics=[dict(role='task',icon='flag',label=u'Победы',percent=15,value=3,goal=20)]))
 assert 'missions/icons/icon_flag.png' in panel.roster_progress(wins)[0][0]
 assert 'missions/icons/icon_flag.png' in panel.event_rows(wins)[1][1][0][0]
 
@@ -701,7 +701,7 @@ cells,rects,slots,training=panel.summary(large_card,members)
 assert len(slots)==13 and height+26<=388
 check_kit_spacing(slots)
 assert all(x>=0 and x+w<=516 and y>=0 and y+h<=height for x,y,w,h in rects)
-answer(4,**{'2':dict(version='v1',revision='rev',progress=dict(dates='18.12.2026',score=dict(locked=True,metrics=[dict(role='summary',value=5,goal=6,label='Rewards')])))})
+answer(4,**{'2':dict(version='v1',revision='rev',progress=dict(dates='18.12.2026',score=dict(locked=True,metrics=[dict(role='summary',percent=83,value=5,goal=6,label='Rewards')])))})
 assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][3]
 assert len(requests)==5
 root.next_check=0
@@ -828,7 +828,7 @@ def check_frame(rows,wide=True):
 check_frame(contacts.rows)
 assert len(contacts.rows)==20
 last_player=contacts.rows[-1]['key'][2:]
-contacts.progress[last_player]=dict(score=dict(metrics=[dict(role='task',label='test',value=0,goal=60000)]*4))
+contacts.progress[last_player]=dict(score=dict(metrics=[dict(role='task',label='test',percent=0,value=0,goal=60000)]*4))
 contacts.action('click','tasks:'+last_player)
 assert contacts.rows[-1]['bars']==[0,0]
 check_frame(contacts.rows)
@@ -850,7 +850,7 @@ contacts.refresh()
 contacts.next_check=0
 contacts.poll()
 assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':''})
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,metrics=[dict(role='task',value=0,goal=60000)])))})))
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,metrics=[dict(role='task',percent=0,value=0,goal=60000)])))})))
 assert any('0/60000' in cell for r in contacts.rows for cell in r['cells'])
 check_frame(contacts.rows)
 directory.presence['players']={public:dict(room=dict(kind='squad',id='84'),rules=dict(levels=[10],slot=[1005],blocked=[]))}
@@ -908,7 +908,7 @@ directory.published.add('3')
 directory.request_presence()
 requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='C',progress=[public]))))
 assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':'before'})
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='after',revision='rev',progress=dict(score=dict(metrics=[dict(role='task',value=42,goal=60000)])))})))
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='after',revision='rev',progress=dict(score=dict(metrics=[dict(role='task',percent=0,value=42,goal=60000)])))})))
 assert any('42/60000' in cell for r in contacts.rows for cell in r['cells'])
 assert contacts.next_check>time.time()+50
 assert contacts.active()
@@ -972,7 +972,7 @@ try:
     settings=Obj(getSprintNumber=lambda:5,getVisibleStartDate=lambda:1700000000,getVisibleEndDate=lambda:1701000000)
     rewards=[Obj(getID=lambda:'reward') for i in range(6)]
     event=mod.clan_event(rewards,settings,helpers,1699999999)
-    assert event['locked'] and event['level']==dict(value=5,goal=6)
+    assert event['start']==1700000000 and event['stage']==5 and event['level']==dict(value=5,goal=6)
     assert not mod.clan_event(rewards,settings,helpers,1701000000)
     planned=dict(status='PLANNED', tasks=[dict(condition_type='GAIN_WINS_PROGRESSIVE',target_value=20)])
     active=dict(status='ACTIVE', tasks=[dict(condition_type='GAIN_EXP_PROGRESSIVE', target_value=5000,
@@ -997,13 +997,15 @@ try:
     rewards,balance,xp,unknown=score['metrics']
     assert rewards['role']=='summary' and rewards['value']==5 and rewards['goal']==6
     assert balance['value']==0 and balance['goal'] is None and not score['locked']
-    assert xp==dict(id='GAIN_EXP_PROGRESSIVE',role='task',order=10,icon='experience',label=u'Опыт',goal=5000,value=321,repeat=True,done=False)
+    assert xp==dict(id='GAIN_EXP_PROGRESSIVE:g5000:1',role='repeatable',order=10,icon='experience',label=u'Опыт',goal=5000,value=321,percent=6,done=False)
     assert unknown['icon']=='task' and unknown['value'] is None
     original_fetch=sys.modules['BigWorld'].fetchURL
     sent=[]
     sys.modules['BigWorld'].fetchURL=lambda *args:sent.append(args)
     mod.publish_progress(event)
     assert not sent
+    mod.publish_progress(event,mod._progress_stamp+1,True)
+    assert len(sent)==1
     sys.modules['BigWorld'].fetchURL=original_fetch
     endpoint = mod._base + '/api/hangars?clan=DEMO'
     public = json.load(urllib2.urlopen(endpoint))['players'][0]

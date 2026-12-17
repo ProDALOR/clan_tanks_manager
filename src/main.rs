@@ -248,8 +248,9 @@ impl FinishedRoom {
 
 #[derive(Default)]
 struct Store {
-    rules: progress::Rules,
-    rules_revision: String,
+    rules: progress::Catalog,
+    event_clock: u64,
+    event_changes: Map<String, u64>,
     finished: Map<RoomKey, FinishedRoom>,
     disk: Option<rusqlite::Connection>,
     hangars: Map<String, Hangar>,
@@ -276,7 +277,7 @@ fn expire_disk(conn: &rusqlite::Connection, cutoff: u64) -> rusqlite::Result<()>
 }
 impl Store {
     fn init_schema(conn: &mut rusqlite::Connection) -> rusqlite::Result<()> {
-        const SCHEMA: i64 = 2;
+        const SCHEMA: i64 = 3;
         conn.execute_batch("PRAGMA secure_delete=ON")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -305,8 +306,8 @@ impl Store {
             if version != SCHEMA
                 || hangars != "player,at,data"
                 || log != "player,revision,at,vehicles,skipped,timing"
-                || columns("event_progress")? != "clan,event,player,title,season,dates,at,data"
-                || columns("event_snapshots")? != "clan,event,player,payload"
+                || columns("event_progress")?
+                    != "clan,event,player,season,stage,starts,ends,at,captured,revision,data,payload"
                 || columns("event_config")? != "id,rules"
             {
                 eprintln!(
@@ -357,6 +358,13 @@ impl Store {
             }
         }
         store.revision = store.revision.max(now());
+        store.event_clock = conn
+            .query_row(
+                "SELECT COALESCE(MAX(revision),0) FROM event_progress",
+                [],
+                |row| row.get::<_, u64>(0),
+            )?
+            .max(now());
         store.disk = Some(conn);
         Ok(store)
     }
@@ -670,11 +678,24 @@ impl Store {
         let revision = scope
             .as_ref()
             .map_or(self.revision, |(ids, _)| self.visible_revision(ids));
-        let mut ids = scope
-            .map(|(ids, _)| ids.iter().map(|id| public_id(id)).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let mut progress = Map::new();
+        let mut ids = Vec::new();
+        if let Some((members, _)) = scope {
+            for id in members {
+                let key = public_id(&id);
+                if let Some(h) = self.hangars.get(&id) {
+                    progress.insert(key.clone(), h.progress_changed);
+                }
+                ids.push(key);
+            }
+        }
         ids.sort();
         api::Presence {
+            progress,
+            events: clan
+                .and_then(|tag| self.event_changes.get(tag))
+                .copied()
+                .unwrap_or_default(),
             revision,
             rooms,
             players,
@@ -851,25 +872,6 @@ async fn presence(
         rooms: (known.next() != Some(tags[1].as_str())).then_some(rooms),
         players: (known.next() != Some(tags[2].as_str())).then_some(players),
     }))
-}
-/// Кланы и количество игроков с опубликованными ангарами
-#[utoipa::path(get,path="/api/clans",tag="Сайт",operation_id="list_clans",
-responses((status=200,description="Успешный ответ",body=[api::Clan])))]
-async fn clans(State(app): State<Shared>) -> Json<Vec<api::Clan>> {
-    let db = app.db.lock().unwrap();
-    let mut counts = Map::new();
-    for h in db.hangars.values() {
-        *counts.entry(&h.clan).or_insert(0) += 1
-    }
-    Json(
-        counts
-            .into_iter()
-            .map(|(tag, count)| api::Clan {
-                tag: tag.clone(),
-                count,
-            })
-            .collect(),
-    )
 }
 /// Ангары игроков
 /// Передайте clan или all=1. При since объедините изменения по id и удалите отсутствующих в ids.
@@ -1961,9 +1963,15 @@ async fn serve(port: u16) {
                 match progress::expire(conn, at) {
                     Ok(0) => (),
                     Ok(_) => {
+                        let stamp = db.next_event_revision();
                         for h in db.hangars.values_mut() {
-                            h.progress_changed = at;
+                            h.progress_changed = stamp;
                         }
+                        for v in db.event_changes.values_mut() {
+                            *v = stamp
+                        }
+                        drop(db);
+                        cleanup.signal(None);
                     }
                     Err(error) => eprintln!("Event cleanup failed: {error}"),
                 }
@@ -1983,7 +1991,6 @@ async fn serve(port: u16) {
     // configuration, mod downloads and game uploads outside this middleware.
     let gzip = CompressionLayer::new().quality(CompressionLevel::Fastest);
     let public = OpenApiRouter::<Shared>::default()
-        .routes(routes!(clans))
         .routes(routes!(progress::list))
         .routes(routes!(list))
         .routes(routes!(presence))
@@ -2107,21 +2114,14 @@ mod tests {
                 "INSERT INTO hangars VALUES('2',0,x'02');
                 INSERT INTO sync_log VALUES('2',1,0,1,0,NULL);
                 INSERT INTO event_config VALUES(1,'old');
-                INSERT INTO event_progress VALUES('C','E','P','title','S','',9999999999999,'{}');
-                INSERT INTO event_snapshots VALUES('C','E','P','{}')",
+                INSERT INTO event_progress VALUES('C','E','P','S',1,1,2,9999999999999,2,3,'{}','{}')",
             )
             .unwrap();
             Store::init_schema(&mut db).unwrap();
             assert_eq!(count(&db, "hangars"), 1);
             db.pragma_update(None, "user_version", version).unwrap();
             Store::init_schema(&mut db).unwrap();
-            for table in [
-                "hangars",
-                "sync_log",
-                "event_progress",
-                "event_snapshots",
-                "event_config",
-            ] {
+            for table in ["hangars", "sync_log", "event_progress", "event_config"] {
                 assert_eq!(count(&db, table), 0);
             }
             assert_eq!(count(&db, "other"), 1);

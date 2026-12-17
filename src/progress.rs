@@ -1,26 +1,18 @@
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
-
 #[path = "event_rules.rs"]
 mod rules;
-pub use rules::{Rules, watch_rules};
+pub use rules::{Catalog, watch_rules};
 const RETENTION: u64 = 90 * 86400000;
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS event_progress (
-      clan TEXT NOT NULL, event TEXT NOT NULL, player TEXT NOT NULL,
-      title TEXT NOT NULL, season TEXT NOT NULL, dates TEXT NOT NULL,
-      at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(clan,event,player));
-      CREATE INDEX IF NOT EXISTS clan_latest ON event_progress(clan,at DESC,event);
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS event_progress(
+      clan TEXT NOT NULL,event TEXT NOT NULL,player TEXT NOT NULL,season TEXT NOT NULL,
+      stage INTEGER NOT NULL,starts INTEGER NOT NULL,ends INTEGER NOT NULL,
+      at INTEGER NOT NULL,captured INTEGER NOT NULL,revision INTEGER NOT NULL,
+      data TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(clan,event,player));
+      CREATE INDEX IF NOT EXISTS clan_latest ON event_progress(clan,starts DESC,stage DESC,event DESC);
       CREATE INDEX IF NOT EXISTS event_age ON event_progress(at);
-      CREATE TABLE IF NOT EXISTS event_snapshots (
-        clan TEXT NOT NULL,event TEXT NOT NULL,player TEXT NOT NULL,payload TEXT NOT NULL,
-        PRIMARY KEY(clan,event,player)) WITHOUT ROWID;
-      CREATE TRIGGER IF NOT EXISTS remove_snapshot AFTER DELETE ON event_progress BEGIN
-        DELETE FROM event_snapshots WHERE clan=OLD.clan AND event=OLD.event AND player=OLD.player;
-      END;
-      CREATE TABLE IF NOT EXISTS event_config(id INTEGER PRIMARY KEY,rules TEXT NOT NULL);",
-    )?;
+      CREATE TABLE IF NOT EXISTS event_config(id TEXT PRIMARY KEY,rules TEXT NOT NULL);")?;
     expire(conn, now()).map(|_| ())
 }
 pub fn expire(conn: &Connection, at: u64) -> rusqlite::Result<usize> {
@@ -29,7 +21,24 @@ pub fn expire(conn: &Connection, at: u64) -> rusqlite::Result<usize> {
         [at.saturating_sub(RETENTION)],
     )
 }
-
+impl Store {
+    pub(super) fn next_event_revision(&mut self) -> u64 {
+        self.event_clock = now().max(self.event_clock + 1);
+        self.event_clock
+    }
+    fn mark_progress(&mut self, clan: &str, player: Option<&str>, stamp: u64) {
+        self.event_changes.insert(clan.to_owned(), stamp);
+        if let Some(pid) = player {
+            if let Some(h) = self.hangars.get_mut(pid) {
+                h.progress_changed = stamp
+            }
+        } else {
+            for h in self.hangars.values_mut().filter(|h| h.clan == clan) {
+                h.progress_changed = stamp
+            }
+        }
+    }
+}
 #[derive(utoipa::ToSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metric {
@@ -38,33 +47,40 @@ pub struct Metric {
     id: String,
     icon: String,
     label: String,
-    repeat: bool,
     done: bool,
     value: Option<u64>,
     goal: Option<u64>,
+    percent: Option<u8>,
+}
+impl Metric {
+    fn finish(&mut self) {
+        self.percent = if self.done {
+            Some(100)
+        } else {
+            self.value
+                .zip(self.goal)
+                .map(|(v, g)| (100 * v / g).min(100) as u8)
+        };
+        self.done = self.percent == Some(100);
+    }
 }
 #[derive(utoipa::ToSchema, Deserialize, Serialize, PartialEq, Eq, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
 enum Role {
     Task,
+    Repeatable,
     Summary,
     Counter,
 }
 #[derive(utoipa::ToSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Level {
-    value: u64,
-    goal: u64,
-}
-#[derive(utoipa::ToSchema, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Progress {
-    title: String,
     season: String,
-    dates: String,
-    locked: bool,
-    level: Option<Level>,
-    stage: String,
+    stage: u32,
+    start: u64,
+    end: u64,
+    #[schema(value_type=Object)]
+    level: Option<serde_json::Value>,
     #[schema(value_type=Object)]
     quests: Option<serde_json::Value>,
     #[schema(value_type=Object)]
@@ -77,19 +93,42 @@ pub struct ProgressUpload {
     player: String,
     name: String,
     clan: String,
+    /// Время чтения в миллисекундах UTC, сохраняется при повторе запроса.
+    captured: u64,
     event: Progress,
 }
-
 fn db_err(_: rusqlite::Error) -> Code {
     Code::INTERNAL_SERVER_ERROR
 }
 fn valid(s: &str, n: usize) -> bool {
     text(s, n) && !s.trim().is_empty() && !s.contains('\n')
 }
-fn counter(value: u64, goal: u64) -> bool {
-    value <= 1_000_000_000 && (1..=1_000_000_000).contains(&goal)
+fn current(conn: &Connection, clan: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT event FROM event_progress WHERE clan=? ORDER BY starts DESC,stage DESC,event DESC LIMIT 1",[clan],|r|r.get(0)).optional()
 }
-
+fn title(stage: u32) -> String {
+    if stage == 0 {
+        "Клановое событие".into()
+    } else {
+        format!("Этап {stage}")
+    }
+}
+fn season(code: &str) -> String {
+    format!(
+        "Клановый сезон {}",
+        code.rsplit("progress_")
+            .next()
+            .unwrap_or(code)
+            .replace('_', " · ")
+    )
+}
+fn dates(conn: &Connection, start: u64, end: u64) -> rusqlite::Result<String> {
+    if start == 0 || end == 0 {
+        return Ok(String::new());
+    }
+    conn.prepare_cached("SELECT strftime('%d.%m.%Y',?1,'unixepoch') || ' – ' || strftime('%d.%m.%Y',?2,'unixepoch')")?
+        .query_row([start,end],|row|row.get(0))
+}
 /// Сохранить личную прогрессию
 /// JSON или zlib в Base64 с типом application/x-ctm-zlib-base64. Снимок игровых счётчиков, до 32 задач и 32 КиБ после распаковки. Пропущенные источники сохраняют предыдущее значение.
 #[utoipa::path(post,path="/v1/progress",tag="Мод",operation_id="progress_upload",
@@ -113,124 +152,126 @@ pub async fn upload(
 ) -> Reply<api::Saved> {
     let raw = decode_upload(&headers, &bytes, 32768)?;
     let mut input: ProgressUpload = serde_json::from_slice(&raw).map_err(|_| Code::BAD_REQUEST)?;
-    let ProgressUpload {
-        player: account,
-        name,
-        clan,
-        event: e,
-    } = &input;
-    if !numeric(account)
-        || !valid(name, 64)
-        || !valid(clan, 32)
-        || !valid(&e.title, 180)
-        || !valid(&e.season, 120)
-        || !valid(&e.stage, 120)
-        || !text(&e.dates, 96)
-        || e.level.as_ref().is_some_and(|l| !counter(l.value, l.goal))
-        || (e.quests.is_none() && e.level.is_none() && e.stats.is_none() && e.dates.is_empty())
+    let e = &input.event;
+    if !numeric(&input.player)
+        || !valid(&input.name, 64)
+        || !valid(&input.clan, 32)
+        || !valid(&e.season, 96)
+        || input.captured == 0
+        || input.captured > now() + 300000
+        || e.start > 253402300799
+        || e.end > 253402300799
+        || (e.end > 0 && e.start >= e.end)
+        || (e.stage == 0 && e.start == 0)
+        || [&e.level, &e.stats, &e.quests]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_object())
+        || (e.quests.is_none() && e.level.is_none() && e.stats.is_none() && e.start == 0)
     {
         return Err(Code::BAD_REQUEST);
     }
-    let id = public_id(&serde_json::to_string(&[clan, &e.stage]).map_err(|_| Code::BAD_REQUEST)?);
-    let account = account.clone();
+    let id = public_id(&format!(
+        "{}\n{}\n{}",
+        input.clan,
+        e.season,
+        if e.stage == 0 {
+            e.start
+        } else {
+            e.stage as u64
+        }
+    ));
+    let account = std::mem::take(&mut input.player);
     let player = public_id(&account);
-    let clan = clan.clone();
+    let clan = input.clan.clone();
     let mut db = app.db.lock().unwrap();
     if db
         .hangars
         .get(&account)
-        .is_some_and(|h| h.name != *name || h.clan != clan)
+        .is_some_and(|h| h.name != input.name || h.clan != clan)
     {
         return Err(Code::CONFLICT);
     }
     let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
-    let previous: Option<(String, String)> = conn.query_row(
-        "SELECT s.payload,p.data FROM event_snapshots s JOIN event_progress p USING(clan,event,player)
-         WHERE s.clan=? AND s.event=? AND s.player=?",
-        params![clan,id,player],
-        |r| Ok((r.get(0)?,r.get(1)?))
-    ).optional().map_err(db_err)?;
-    let same_header = if let Some((payload, _)) = &previous {
+    let rules = db.rules.get(&input.event.season);
+    let previous:Option<(String,String,u64)>=conn.prepare_cached("SELECT payload,data,captured FROM event_progress WHERE clan=? AND event=? AND player=?").map_err(db_err)?
+        .query_row(params![clan,id,player],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_err)?;
+    let mut same_header = false;
+    if let Some((payload, _, captured)) = &previous {
+        if input.captured <= *captured {
+            return Ok(Json(api::Saved { ok: true }));
+        }
         let old: ProgressUpload =
             serde_json::from_str(payload).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        let e = &mut input.event;
-        e.quests = e.quests.take().or(old.event.quests);
-        e.stats = e.stats.take().or(old.event.stats);
-        e.level = e.level.take().or(old.event.level);
-        e.title == old.event.title && e.season == old.event.season && e.dates == old.event.dates
-    } else {
-        let count: u64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM event_progress WHERE clan=?",
-                [&clan],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
-        if count >= 6400 {
-            return Err(Code::TOO_MANY_REQUESTS);
-        }
-        false
-    };
+        let bounds = (old.event.start, old.event.end);
+        rules.merge(&mut input.event, old.event)?;
+        same_header = bounds == (input.event.start, input.event.end);
+    } else if conn
+        .query_row(
+            "SELECT COUNT(*) FROM event_progress WHERE clan=?",
+            [&clan],
+            |r| r.get::<_, usize>(0),
+        )
+        .map_err(db_err)?
+        >= 6400
+    {
+        return Err(Code::TOO_MANY_REQUESTS);
+    }
+    let score = rules.score(&input)?;
+    let data = serde_json::to_string(&score).map_err(|_| Code::BAD_REQUEST)?;
     let payload = serde_json::to_string(&input).map_err(|_| Code::BAD_REQUEST)?;
     if payload.len() > 32768 {
         return Err(Code::PAYLOAD_TOO_LARGE);
     }
-    if previous.as_ref().is_some_and(|(old, _)| old == &payload) {
+    if same_header && previous.as_ref().is_some_and(|(_, old, _)| old == &data) {
+        conn.execute("UPDATE event_progress SET captured=?4,payload=?5 WHERE clan=?1 AND event=?2 AND player=?3",params![clan,id,player,input.captured,payload]).map_err(db_err)?;
+        db.next_event_revision();
         return Ok(Json(api::Saved { ok: true }));
     }
-    let score = db.rules.score(&input)?;
-    if let Some((_, data)) = &previous {
-        let old: api::Score =
-            serde_json::from_str(data).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        if rules::lost_counters(&old, &score) {
-            return Err(Code::CONFLICT);
-        }
-    }
-    let data = serde_json::to_string(&score).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-    if same_header && previous.as_ref().is_some_and(|(_, old)| old == &data) {
-        // Keep new source fields for future rules without invalidating unchanged rosters.
-        conn.execute(
-            "UPDATE event_snapshots SET payload=?4 WHERE clan=?1 AND event=?2 AND player=?3",
-            params![clan, id, player, payload],
-        )
-        .map_err(db_err)?;
-        return Ok(Json(api::Saved { ok: true }));
-    }
+    let before = current(conn, &clan).map_err(db_err)?;
+    let revision = now().max(db.event_clock + 1);
     let e = &input.event;
-    let at = now();
-    let latest: Option<(String, u64)> = conn
-        .query_row(
-            "SELECT event,at FROM event_progress WHERE clan=? ORDER BY at DESC,event LIMIT 1",
-            [&clan],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(db_err)?;
-    let stamp = latest.as_ref().map_or(at, |(_, last)| at.max(last + 1));
-    let tx = conn.unchecked_transaction().map_err(db_err)?;
-    tx.execute(
-        "INSERT OR REPLACE INTO event_progress VALUES (?,?,?,?,?,?,?,?)",
-        params![clan, id, player, e.title, e.season, e.dates, stamp, data],
+    conn.execute(
+        "INSERT OR REPLACE INTO event_progress VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![
+            clan,
+            id,
+            player,
+            e.season,
+            e.stage,
+            e.start,
+            e.end,
+            now(),
+            input.captured,
+            revision,
+            data,
+            payload
+        ],
     )
     .map_err(db_err)?;
-    tx.execute(
-        "INSERT OR REPLACE INTO event_snapshots VALUES(?,?,?,?)",
-        params![clan, id, player, payload],
-    )
-    .map_err(db_err)?;
-    tx.commit().map_err(db_err)?;
-    if latest.is_some_and(|(event, _)| event != id) {
-        for h in db.hangars.values_mut().filter(|h| h.clan == clan) {
-            h.progress_changed = stamp;
+    let active = current(conn, &clan).map_err(db_err)?;
+    db.event_clock = revision;
+    let mut audience = db.audience(&account);
+    if active != before {
+        db.mark_progress(&clan, None, revision);
+        for (pid, h) in &db.hangars {
+            if h.clan == clan {
+                audience.extend(db.audience(pid))
+            }
         }
-    } else if let Some(h) = db.hangars.get_mut(&account) {
-        h.progress_changed = stamp;
+    } else if active.as_ref() == Some(&id) {
+        db.mark_progress(&clan, Some(&account), revision)
+    } else {
+        db.event_changes.insert(clan.clone(), revision);
     }
+    audience.insert(clan);
+    drop(db);
+    app.signal(Some(&audience));
     Ok(Json(api::Saved { ok: true }))
 }
 
 /// Прогресс игроков клана
-/// Для проверки изменений передайте event и since. При unchanged=true сохраните прежние результаты.
+/// Передайте since с версией этапа. Без event сервер выбирает последний этап. При наличии ids сохраните прежние результаты перечисленных игроков и примените изменения из scores. Для команды передайте players вместо event и since. При unchanged=true сохраните прежние результаты.
 #[utoipa::path(get,path="/api/progress",tag="Сайт",operation_id="progress_list",
 params(api::ProgressQuery),
 responses((status=200,description="Успешный ответ",body=api::Events),
@@ -247,24 +288,48 @@ pub async fn list(
     }
     let db = app.db.lock().unwrap();
     let conn = db.disk.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
+    if let Some(players) = q.players {
+        let requested: HashSet<_> = players.split(',').collect();
+        if requested.len() > 128
+            || requested
+                .iter()
+                .any(|id| id.len() != 16 || !id.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(Code::BAD_REQUEST);
+        }
+        let mut team = Map::new();
+        for pid in db.scope(clan).0 {
+            let id = public_id(&pid);
+            if requested.contains(id.as_str())
+                && let Some(h) = db.hangars.get(&pid)
+                && let Some(status) = latest(conn, &h.clan, &pid)
+            {
+                team.insert(id, status);
+            }
+        }
+        return Ok(Json(api::Events {
+            team: Some(team),
+            ..Default::default()
+        }));
+    }
     let mut stmt = conn
-        .prepare(
-            "SELECT event,title,season,dates,MAX(at),COUNT(*) FROM event_progress
-      WHERE clan=? GROUP BY event ORDER BY MAX(at) DESC,event LIMIT 64",
+        .prepare_cached(
+            "SELECT event,season,stage,starts,ends,MAX(revision),COUNT(*) FROM event_progress
+        WHERE clan=? GROUP BY event ORDER BY starts DESC,stage DESC,event DESC LIMIT 64",
         )
         .map_err(db_err)?;
     let events = stmt
         .query_map([clan], |r| {
             Ok(api::EventInfo {
                 id: r.get(0)?,
-                title: r.get(1)?,
-                season: r.get(2)?,
-                dates: r.get(3)?,
+                season: season(&r.get::<_, String>(1)?),
+                title: title(r.get(2)?),
+                dates: dates(conn, r.get(3)?, r.get(4)?)?,
                 revision: format!(
                     "{}-{}-{}",
-                    r.get::<_, u64>(4)?,
                     r.get::<_, u64>(5)?,
-                    db.rules_revision
+                    r.get::<_, u64>(6)?,
+                    r.get::<_, String>(0)?
                 ),
             })
         })
@@ -279,52 +344,62 @@ pub async fn list(
     else {
         return Ok(Json(api::Events::default()));
     };
-    let id = event.id.as_str();
-    if q.event.as_deref() == Some(id) && q.since.as_ref() == Some(&event.revision) {
+    if q.since.as_ref() == Some(&event.revision)
+        && q.event.as_ref().is_none_or(|id| id == &event.id)
+    {
         return Ok(Json(api::Events {
             events,
             unchanged: Some(true),
             ..Default::default()
         }));
     }
-    let mut stmt=conn.prepare("SELECT player,at,data FROM event_progress WHERE clan=? AND event=? ORDER BY at DESC LIMIT 500").map_err(db_err)?;
-    let mut rows = stmt.query(params![clan, id]).map_err(db_err)?;
+    let after = q
+        .since
+        .as_deref()
+        .and_then(|v| v.split_once('-'))
+        .filter(|(_, suffix)| {
+            event
+                .revision
+                .split_once('-')
+                .is_some_and(|(_, current)| *suffix == current)
+        })
+        .and_then(|(v, _)| v.parse::<u64>().ok())
+        .unwrap_or_default();
+    let mut stmt=conn.prepare_cached("SELECT player,at,CASE WHEN revision>?3 THEN data END FROM event_progress WHERE clan=?1 AND event=?2 ORDER BY at DESC LIMIT 500").map_err(db_err)?;
+    let mut rows = stmt.query(params![clan, event.id, after]).map_err(db_err)?;
     let mut scores = Map::new();
+    let mut ids = Vec::new();
     while let Some(row) = rows.next().map_err(db_err)? {
-        let value: String = row.get(2).map_err(db_err)?;
-        let mut data: api::Score =
-            serde_json::from_str(&value).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        data.at = row.get(1).map_err(db_err)?;
-        scores.insert(row.get(0).map_err(db_err)?, data);
+        let id: String = row.get(0).map_err(db_err)?;
+        if let Some(value) = row.get::<_, Option<String>>(2).map_err(db_err)? {
+            let mut score: api::Score =
+                serde_json::from_str(&value).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+            score.at = row.get(1).map_err(db_err)?;
+            scores.insert(id.clone(), score);
+        }
+        ids.push(id);
     }
     Ok(Json(api::Events {
         events,
         event: Some(event),
         scores: Some(scores),
-        unchanged: None,
+        ids: (after > 0).then_some(ids),
+        ..Default::default()
     }))
 }
-
-// Match the website's most recently updated event, even for a guest from another clan.
-// Missing or invalid progress must never prevent loading a garage.
 pub fn latest(conn: &Connection, clan: &str, player: &str) -> Option<api::EventStatus> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT title,at,data,dates FROM event_progress
- WHERE clan=?1 AND player=?2 AND event=(
- SELECT event FROM event_progress WHERE clan=?1 ORDER BY at DESC,event LIMIT 1)",
-        )
-        .ok()?;
-    let (title, at, data, dates): (String, u64, String, String) = stmt
-        .query_row(params![clan, public_id(player)], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    let mut stmt=conn.prepare_cached("SELECT stage,at,data,starts,ends,season FROM event_progress
+      WHERE clan=?1 AND player=?2 AND event=(SELECT event FROM event_progress WHERE clan=?1 ORDER BY starts DESC,stage DESC,event DESC LIMIT 1)").ok()?;
+    stmt.query_row(params![clan, public_id(player)], |row| {
+        let mut score: api::Score = serde_json::from_str(&row.get::<_, String>(2)?)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        score.at = row.get(1)?;
+        Ok(api::EventStatus {
+            score,
+            title: title(row.get(0)?),
+            dates: dates(conn, row.get(3)?, row.get(4)?)?,
+            season: season(&row.get::<_, String>(5)?),
         })
-        .ok()?;
-    let mut score: api::Score = serde_json::from_str(&data).ok()?;
-    score.at = at;
-    Some(api::EventStatus {
-        title,
-        score,
-        dates,
     })
+    .ok()
 }

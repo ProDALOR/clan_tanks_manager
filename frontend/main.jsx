@@ -1,5 +1,5 @@
 import {get,useDirectory} from './directory'
-import Progress,{TeamEvents,TaskIcon} from './progress'
+import Progress,{useTeamEvents,TaskIcon} from './progress'
 import {InstallButton} from './installer'
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -380,7 +380,7 @@ function ClassTotals({team}){
   return <span className="classTotals">{[...types].map(([type,title])=>counts.has(type)&&
     <span key={type} title={title} aria-label={title+' '+counts.get(type)}><Glyph type={type}/>{counts.get(type)}</span>)}</span>
 }
-function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
+function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open}){
   if(offline)room={...room,people:room.people.map(p=>({...p,ready:null,stale:true,setup:null}))}
   const [peek,setPeek]=useState(null)
   const [pinned,pin]=useState(null)
@@ -388,27 +388,23 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
   const [category,show]=useState('all')
   const [filters,setFilters]=useState(blank)
   const [expanded,expand]=useState(()=>new Map())
-  const [events,publish]=useState({})
+  const events=useTeamEvents(clan,room.people,demo,refresh,live)
   const searching=Object.values(filters).some(Boolean)
-  const {options,clans}=useMemo(()=>{
-    const options=new Map(), clans=new Map()
+  const options=useMemo(()=>{
+    const options=new Map()
     for(const p of room.people){
-      if(p.clan){
-        if(!clans.has(p.clan))clans.set(p.clan,[])
-        clans.get(p.clan).push(p)
-      }
       const allowed=p.tanks.filter(t=>!restriction(p,t))
       const matching=matchingVehicles({...p,tanks:allowed},filters)
       options.set(p.id,matching)
     }
-    return {options,clans}
+    return options
   },[room.people,filters])
   const groups=[['all','Все',()=>true],['yes','Готовы',p=>!observer(p)&&p.ready===true],['no','Не готовы',p=>!observer(p)&&p.ready===false],
     ['issues','Проблемы',hasProblem]]
   const match=groups.find(g=>g[0]===category)[2]
   const byVehicle=filters.type||filters.state||filters.tier||filters.nation
   const candidates=room.people.filter(p=>!searching||options.get(p.id).length||(!byVehicle&&norm(p.name).includes(norm(filters.query))))
-  const rank=p=>sort?progressRank(events[p.clan]?.[p.id],sort):0
+  const rank=p=>sort?progressRank(events[p.id],sort):0
   const rows=candidates.filter(match).sort((a,b)=>
     rank(a)-rank(b)||(a.seen?.slot??64)-(b.seen?.slot??64)||Number(!!b.seen?.commander)-Number(!!a.seen?.commander))
   const entries=rows.map(p=>{
@@ -445,7 +441,7 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
     return ()=>{window.removeEventListener('keydown',escape);window.removeEventListener('scroll',dismiss,true)}
   },[])
   return <section className="team">
-    {[...clans].map(([clan,players])=><TeamEvents key={clan} clan={clan} players={players} refresh={refresh} demo={demo} publish={publish}/>)}
+
     <div className="teamHead">
       <button className="backTeams" onClick={()=>enter('rooms')} aria-label="Все команды" title="Все команды"><Icon name="left"/></button>
       <RoomHeading room={room} catalog={catalog} enter={enter}/>
@@ -465,7 +461,7 @@ function RoomBoard({clan,room,catalog,enter,offline,refresh,open}){
     <div className={'rosterColumns'+(columns.length>1?' split':'')}>
       {columns.map(([key,title,team])=><section className={'teamList '+key} aria-label={title} key={key}>
         <h2>{title} <b>{team.length}</b>{key!=='observer'&&<><ClassTotals team={team}/><small>Готовы {team.filter(({p})=>p.ready===true).length} / {team.length}</small></>}</h2>
-        {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.clan]?.[entry.p.id]||events[entry.p.clan]?.fallback}
+        {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.id]||events.fallback}
           pin={pin} setPeek={setPeek} open={open} cache={cache} more={()=>changeList(entry.p.id,entry.vehicles.length+24)}
           toggle={()=>changeList(entry.p.id,entry.opened?0:24)}/>)}
       </section>)}
@@ -607,7 +603,7 @@ function RoomList({rooms,enter}){
 function App({clan}){
   const [view,setView]=useState(currentView)
   const rosterOnly=view==='progress'||view==='rooms'
-  const {rows,rooms,connection,refresh}=useDirectory(clan,rosterOnly,demo,sample,roomKey)
+  const {rows,rooms,connection,refresh,live}=useDirectory(clan,rosterOnly,demo,sample,roomKey)
   const [paging,page]=useState(null)
   const offline=!demo&&!['На связи','Обновление каждые 5 с'].includes(connection)
   const [progressRefresh,refreshProgress]=useState(0)
@@ -687,7 +683,7 @@ function App({clan}){
   </PortalHeader>
   <main className={'wrap '+(room?'inRoom ':'')+(offline?'offline':'')}>
     {offline&&rows.length>0&&<div className="syncWarning">Показаны последние данные. Готовность могла измениться.</div>}
-    {view==='progress'?<Progress clan={clan} players={clanRows} demo={demo} refresh={progressRefresh}/>:offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:room?<RoomBoard clan={clan} offline={offline} key={room.key} room={room} catalog={catalog} enter={enter} refresh={progressRefresh} open={setModal}/>:view!=='players'?<RoomList rooms={catalog} enter={enter}/>:<>
+    {view==='progress'?<Progress clan={clan} players={clanRows} demo={demo} live={live} refresh={progressRefresh}/>:offline&&!rows.length?<div id="empty">Ожидаем данные сервера…</div>:room?<RoomBoard clan={clan} offline={offline} key={room.key} room={room} catalog={catalog} enter={enter} live={live} refresh={progressRefresh} open={setModal}/>:view!=='players'?<RoomList rooms={catalog} enter={enter}/>:<>
     <VehicleFilters people={clanRows} filters={filters} filter={filter} reset={reset}/>
     {!chosen?<div id="empty">{rows.length?'Нет совпадений. ':'Ожидаем данные ангара. '}<button id="clear" onClick={reset}>Сбросить фильтры</button></div>:
     <section id="board">

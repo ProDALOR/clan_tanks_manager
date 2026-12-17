@@ -39,7 +39,7 @@ _start_timer = _batch_timer = None
 _events = []
 _last_upload = None
 _compress_upload = True
-VERSION = '0.6.64'
+VERSION = '0.7.0'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -524,7 +524,7 @@ def upload_body(data, encoded=None):
         meta = dict(data)
         tanks = meta.pop('tanks')
         raw = compact_json(meta)[:-1] + ',"tanks":[' + ','.join(encoded[t['cd']] for t in tanks) + ']}'
-    return pack_upload(raw)
+    return raw
 
 
 def pack_upload(raw):
@@ -538,6 +538,22 @@ def pack_upload(raw):
         except ImportError:
             pass
     return raw, False
+
+
+def post_snapshot(route, raw, callback, timeout):
+    import BigWorld
+    epoch = _epoch
+    payload, compressed = pack_upload(raw)
+    headers = [('Authorization','Bearer '+str(_config['key'])),
+               ('Content-Type','application/x-ctm-zlib-base64' if compressed else 'application/json')]
+    def received(response):
+        global _compress_upload
+        if compressed and getattr(response,'responseCode',None) in (400,415) and epoch==_epoch and allowed():
+            _compress_upload = False
+            post_snapshot(route,raw,callback,timeout)
+            return
+        callback(response)
+    BigWorld.fetchURL(str(_base+route),received,headers,timeout,'POST',payload)
 
 
 def send_hangar(owner, cards, full=False, encoded=None, manual=False):
@@ -557,23 +573,12 @@ def send_hangar(owner, cards, full=False, encoded=None, manual=False):
         _, base, old = _last_upload
         data.update(base=base, removed=list(set(old) - set(current)),
                     tanks=[c for c in cards if old.get(c['cd']) != c])
-    headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
-
-    body, compressed = upload_body(data, encoded)
-    if compressed:
-        headers[-1] = ('Content-Type', 'application/x-ctm-zlib-base64')
-
     def received(response):
-        global _last_upload, _compress_upload
+        global _last_upload
         code = getattr(response, 'responseCode', '?')
         if code == 200:
             _export_due[owner] = max(_export_due.get(owner, 0), started + 300.0)
         if epoch != _epoch or not allowed():
-            return
-        # A proxy can reject a binary body. Keep the same API and disable compression for this session.
-        if compressed and code in (400, 415):
-            _compress_upload = False
-            send_hangar(owner, cards, full, encoded, manual)
             return
         if code == 409 and 'base' in data:
             _last_upload = None
@@ -587,7 +592,7 @@ def send_hangar(owner, cards, full=False, encoded=None, manual=False):
                     _last_upload = (owner, base, current)
             except Exception:
                 pass
-            sync_progress()
+            sync_progress(force=manual)
             finish_export(manual, u'Clan Tanks Manager • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
         else:
             if _publishing and (not isinstance(code, (int, long)) or code <= 0 or code >= 500 or code in (408, 429)):
@@ -595,7 +600,7 @@ def send_hangar(owner, cards, full=False, encoded=None, manual=False):
                 schedule_export(30.0)
             else:
                 finish_export(manual, u'Clan Tanks Manager • Сбой отправки (HTTP %s). Повторить — F9' % code)
-    BigWorld.fetchURL(_base + '/v1/hangars', received, headers, 20.0, 'POST', body)
+    post_snapshot('/v1/hangars',upload_body(data,encoded),received,20.0)
 
 
 def schedule_export(delay):
@@ -2153,9 +2158,8 @@ def server_base(url):
 
 # The native stronghold widget reads these same quest and token caches.
 _progress_sent = None
-
-
 _progress_request = None
+_progress_stamp = 0
 
 
 # Only send counters and enum codes from quest lists. Never forward the account response.
@@ -2172,6 +2176,9 @@ def quest_fields(data, depth=0):
             continue
         if not depth and not re.search('quest|task|mission|objective|group',key,re.I):
             continue
+        if depth==4 and key in ('id','task_id','quest_id') and (type(value) in (int,long) or isinstance(value,basestring) and re.match(r'^[A-Za-z0-9_]{1,64}\Z',value)):
+            result[key]=value
+            continue
         if re.search('account|player|token|secret|auth|cookie|session|password|email|profile|reward|description|condition_text|nickname|(^|_)id$',key,re.I):
             continue
         if isinstance(value,(list,dict)):
@@ -2185,20 +2192,21 @@ def quest_fields(data, depth=0):
     return result
 
 
-def request_progress(event, source):
+def request_progress(event, source, force=False):
     import BigWorld
-    global _progress_request
+    global _progress_request, _progress_stamp
     epoch, player = _epoch, account_id()
-    if _progress_request and _progress_request[0] == epoch and time.time()-_progress_request[1] < 12:
+    if not force and _progress_request and _progress_request[0] == epoch and time.time()-_progress_request[1] < 12:
         return
     token = _progress_request = (epoch, time.time())
+    captured = _progress_stamp = max(_progress_stamp+1,long(token[1]*1000))
     pending = set(('quests', 'stats'))
 
     def finish():
         if token is not _progress_request or epoch != _epoch or not allowed() or not _publishing or account_id() != player:
             return
         pending.clear()
-        publish_progress(event)
+        publish_progress(event,captured,force)
 
     def receive(key, data, status, *unused):
         if token is not _progress_request or key not in pending or epoch != _epoch:
@@ -2241,21 +2249,17 @@ def clan_event(quests, settings, helpers, now):
         return
     if end and now>=end:
         return
-    dates = u''
-    if start and end:
-        dates = u' – '.join(time.strftime('%d.%m.%Y',time.gmtime(t)) for t in (start,end))
-    title = u'Этап '+clean(number) if number else u'Клановое событие'
-    season = u'Клановый сезон '+clean(helpers.CLAN_SEASON_PROGRESS_PREFIX.rsplit('progress_',1)[-1]).replace('_',u' · ')
     rewards = [q for q in quests if helpers.isClanSeasonProgressQuest(q.getID())]
     level = None
     if rewards:
         value = helpers.getClanSeasonProgressLevel()
         if isinstance(value,(int,long)) and 0<=value<=len(rewards):
             level = dict(value=value,goal=len(rewards))
-    return dict(season=season, title=title, dates=dates, locked=bool(start and now<start), level=level, stage=clean(helpers.CLAN_SEASON_PROGRESS_PREFIX)+u':' + clean(number or start))
+    return dict(season=clean(helpers.CLAN_SEASON_PROGRESS_PREFIX),stage=int(number or 0),
+                start=start,end=end,level=level)
 
 
-def sync_progress(attempt=0):
+def sync_progress(attempt=0,force=False):
     if _progress_wait == _epoch or not _publishing or not allowed() or not _base:
         return
     try:
@@ -2275,11 +2279,11 @@ def sync_progress(attempt=0):
             if event:
                 requester = dependency.instance(IWebController).getWebRequester()
                 if requester is not None:
-                    request_progress(event, requester.data_source)
+                    request_progress(event,requester.data_source,force)
                     return
         if not attempt:
             epoch = _epoch
-            BigWorld.callback(8.0,lambda:sync_progress(1) if epoch==_epoch else None)
+            BigWorld.callback(8.0,lambda:sync_progress(1,force) if epoch==_epoch else None)
     except Exception:
         pass
 
@@ -2289,43 +2293,39 @@ def account_id():
     return str(account_helpers.getAccountDatabaseID())
 
 
-def publish_progress(data):
+def publish_progress(data,captured=None,force=False):
     import BigWorld
+    import hashlib
     from gui.clans.clan_cache import g_clanCache
-    global _progress_sent
-    if not (data.get('quests') or data.get('stats') or data.get('level') or data.get('dates')):
-        return
     clan = clean(g_clanCache.clanAbbrev or '').strip('[]')
-    if not clan:
+    if not clan or not (data.get('quests') or data.get('stats') or data.get('level') or data.get('start')):
         return
     try:
-        body = json.dumps(dict(player=account_id(), clan=clan, name=clean(BigWorld.player().name), event=data),
-                          ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':')).encode('utf8')
+        body = json.dumps(dict(player=account_id(),clan=clan,name=clean(BigWorld.player().name),event=data),
+                          ensure_ascii=False,allow_nan=False,sort_keys=True,separators=(',',':')).encode('utf8')
     except (TypeError, ValueError, UnicodeError):
         return
-    if len(body) > 32768 or (_progress_sent and _progress_sent[0] == body):
+    digest = hashlib.sha256(body).digest()
+    if not force and _progress_sent==digest:
+        return
+    stamp = captured or long(time.time()*1000)
+    payload = body[:-1]+',"captured":'+str(stamp)+'}'
+    if len(payload)>32768:
         return
     epoch = _epoch
-    attempts = [0]
-    payload, compressed = pack_upload(body)
-    def send():
-        if epoch==_epoch and _publishing and allowed() and not (_progress_sent and _progress_sent[1]>=started):
-            attempts[0]+=1
-            BigWorld.fetchURL(str(_base+'/v1/progress'),received,headers,8.0,'POST',body if headers[-1][1]=='application/json' else payload)
-    started = time.time()
-    def received(response):
-        global _progress_sent
-        code = getattr(response, 'responseCode', None)
-        if epoch == _epoch and code == 200:
-            _progress_sent = (body,time.time())
-        elif epoch==_epoch and code==415 and headers[-1][1]!='application/json':
-            headers[-1] = ('Content-Type', 'application/json')
-            send()
-        elif epoch==_epoch and attempts[0]<3 and (not code or code<0 or code>=500 or code in (408,429)):
-            BigWorld.callback(2.0*attempts[0],send)
-    headers = [('Authorization', 'Bearer ' + str(_config['key'])), ('Content-Type', 'application/json')]
-    if compressed:
-        headers[-1] = ('Content-Type', 'application/x-ctm-zlib-base64')
+    def send(attempt=1):
+        if epoch!=_epoch or not _publishing or not allowed() or stamp<_progress_stamp:
+            return
+        def received(response):
+            global _progress_sent
+            if epoch!=_epoch or stamp<_progress_stamp:
+                return
+            code = getattr(response,'responseCode',None)
+            if code==200:
+                _progress_sent=digest
+            elif attempt<3 and (not code or code<0 or code>=500 or code in (408,429)):
+                BigWorld.callback(2.0*attempt,lambda:send(attempt+1))
+        post_snapshot('/v1/progress',payload,received,8.0)
     send()
 
 

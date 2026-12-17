@@ -516,11 +516,11 @@ a.nav__link:hover{color:#f1f3f5;background:rgba(186,230,253,.08);text-shadow:0 0
 .evScroll thead button span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;max-width:180px}
 .evScroll thead b{color:#7b8594}.evScroll th:not([aria-sort=none]) button b,.evScroll thead button:hover{color:var(--accent)}
 .evScroll tbody tr:hover>*{background:#212630}
-.evState{display:block;font-size:12px;margin-top:3px}.evState.done,.evGauge.finished span,.evGauge.finished b{color:var(--green)}
+.evState{display:block;font-size:12px;margin-top:3px}.evState.done,.evGauge.finished span{color:var(--dim)}.evGauge.finished b{color:var(--green)}
 .evGauge span{display:block;white-space:nowrap;font-weight:600}.evGauge small{color:#aab3c0;font-size:12px;font-weight:400}.evGauge b{margin-left:7px}
 .evGauge>div{background:#333a46;border-radius:4px;height:4px;overflow:hidden;margin-top:7px}
 .evGauge i{display:block;background:var(--accent);height:100%;border-radius:4px}
-.evGauge.finished i{background:var(--green)}.evGauge.locked span{color:var(--dim)}.evGauge.locked i{background:#8993a2}
+.evGauge.locked span{color:var(--dim)}.evGauge.locked i{background:#8993a2}
 .evGuide{padding:7px 10px;line-height:1.5;gap:5px 16px}.evGuide summary{cursor:pointer;color:var(--accent)}
 .evGuide details[open]{flex-basis:100%}.evGuide p{margin:6px 0;overflow-wrap:anywhere}
 .evScroll>p,.evBoard>p{padding:8px 20px}
@@ -649,7 +649,7 @@ a.nav__link:hover{color:#f1f3f5;background:rgba(186,230,253,.08);text-shadow:0 0
 .taskBar progress::-webkit-progress-bar{background:transparent}
 .taskBar progress::-webkit-progress-value{background:var(--fill);border-radius:3px}
 .taskBar progress::-moz-progress-bar{background:var(--fill);border-radius:3px}
-.taskBar.complete b{color:var(--green)}
+.taskBar.complete>div>span{color:var(--dim)}
 .unknownBar{background:repeating-linear-gradient(110deg,#3b4048 0 3px,#282d36 3px 6px)}
 .taskSummary.paused{filter:grayscale(1);opacity:.75}
 .alternatives{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(201px,100%),1fr));gap:5px;padding:4px 7px 7px;background:#14181e}
@@ -784,7 +784,7 @@ a.nav__link:hover{color:#f1f3f5;background:rgba(186,230,253,.08);text-shadow:0 0
 .classTotals i,.classTotals svg{display:block;width:12px;height:15px;color:#acb6c4}
 .teamList h2{flex-wrap:wrap}
 .taskBar.complete>div{margin:0}
-.taskBar.complete b{font-size:14px}
+.taskBar.complete b{font-size:14px;color:var(--green)}
 @media(max-width:760px){
  #tier{flex:auto}
  #tier button{min-width:24px;padding:0 3px}

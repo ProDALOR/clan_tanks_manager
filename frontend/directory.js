@@ -103,7 +103,9 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
             const room=rooms[index]
             rooms[index]={...room,roster:{...room.roster,[id]:member}}
           }
-          streamState={revision:msg.revision,now:msg.now,ids:msg.ids||streamState.ids,rooms,players}
+          const progress=msg.progress||msg.ids?{...streamState.progress,...msg.progress}:streamState.progress
+          if(msg.ids&&progress)for(const id of Object.keys(progress))if(!msg.ids.includes(id))delete progress[id]
+          streamState={revision:msg.revision,now:msg.now,ids:msg.ids||streamState.ids,rooms,players,progress,events:msg.events??streamState.events}
         }
         if(latest&&streamState?.now<latest.now)return
         latest=streamState
@@ -176,5 +178,5 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
     }
     return {rows,rooms:[...rooms.values()].sort((a,b)=>a.key.localeCompare(b.key))}
   },[players,live,clock])
-  return {...directory,connection,refresh:()=>{if(demo)setPlayers(sample());else{setConnection('Подключение…');setReload(n=>n+1)}}}
+  return {...directory,connection,live,refresh:()=>{if(demo)setPlayers(sample());else{setConnection('Подключение…');setReload(n=>n+1)}}}
 }
