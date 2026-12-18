@@ -23,12 +23,9 @@ scripts/**
 !scripts/build.py
 !client/
 client/**
-!client/mod_clan_cards.py
+!client/*.py
 !client/tooltip/
 !client/tooltip/*.png
-!client/ctm_models.py
-
-!client/ctm_roster.py
 !client/scaleform/
 !client/scaleform/*.hx
 !client/scaleform/build.hxml
