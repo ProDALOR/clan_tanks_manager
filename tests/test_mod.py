@@ -1289,6 +1289,7 @@ try:
     pending=parent.children['2']=ctm_roster.Panel(mod,fort,parent,'2')
     pending.window_name='ctmRoster_pending'
     ctm_roster._pending[pending.window_name]=pending
+    sys.modules['BigWorld'].player=lambda:Obj(name='Player_2',arenaUniqueID=9876543210123456L)
     mod.battle_start()
     assert disposed==['player','roster'] and not ctm_roster._pending
     assert ctm_roster._launcher is None
@@ -1304,14 +1305,45 @@ try:
     mod.milestone('hangar')
     queue.pop()[1]()
     assert len(messages)==3 and messages[-1]['room']=='hangar'
-    assert 250<queue[0][0]<=253 and len(queue)==3
-    assert queue[1][0]==5.0 and mod._progress_wait==mod._epoch
+    assert 250<queue[0][0]<=253 and len(queue)==2
+    assert mod._pending_battles==['9876543210123456']
     checks=[]
+    reads=[]
     saved_sync=mod.sync_progress
-    mod.sync_progress=lambda:checks.append(mod._progress_wait)
+    game_api=Obj(_request_data=lambda cb,path,**kwargs:reads.append(path))
+    def check_result():
+        checks.append(mod._result_due)
+        mod.request_progress({},game_api)
+    mod.sync_progress=check_result
+    mod.result_message(1,{'savedData':123},None)
+    assert len(queue)==2 and not checks
+    mod.result_message(2,{'message':{'savedData':9876543210123456L}},None)
+    assert len(queue)==3 and 4.9<queue[-1][0]<=5
+    mod.posted_result(Obj(arenaUniqueID=9876543210123456L),None,None)
+    mod.avatar_result(True,dict(arenaUniqueID=9876543210123456L))
+    assert len(queue)==3 and not checks
+    refresh=queue[-1][1]
+    # Simulate the periodic hangar upload completing on either side of the timer.
+    mod.request_progress({},game_api)
+    assert not reads
+    refresh()
+    refresh()
+    mod.request_progress({},game_api)
+    assert sorted(reads)==['/wgshevents/account/stats','/wgshevents/personal_progress/quests']
+    assert checks==[None] and not mod._pending_battles
+    # In-battle delivery starts the countdown even before the hangar is ready.
+    mod.battle_start()
+    queue[:]=[]
+    mod.avatar_result(True,dict(arenaUniqueID=9876543210123456L))
+    assert not queue and mod._result_due
+    mod._result_due-=3
+    mod.milestone('hangar')
+    queue.pop()[1]()
+    assert 1.8<queue[1][0]<=2.0
     queue[1][1]()
+    assert checks==[None,None]
     mod.sync_progress=saved_sync
-    assert checks==[None]
+    sys.modules['BigWorld'].player=lambda:Obj(name='Player_2')
     mod.post_sync(dict(kind='squad', id='4'),'2',dict(cd=1,body='x'),lambda response:None)
     assert messages[-1]['visit']>messages[0]['visit']
     sys.modules['BigWorld'].callback = lambda delay, f: delays.append(delay)

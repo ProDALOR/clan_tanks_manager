@@ -1,4 +1,4 @@
-import updater from '../Update-ClanCards.ps1'
+import {archiveGameVersion} from './installer.json'
 import React,{useEffect,useRef,useState} from 'react'
 import {zipSync,strToU8} from 'fflate'
 
@@ -127,13 +127,14 @@ function Installer({direct,close}){
       const config=strToU8(JSON.stringify(settings,null,2))
       if(target)tell(await install(target,name,data,config,personal))
       else{
-        const zip=zipSync({[name]:data,'Update-ClanCards.ps1':strToU8(updater),['mods/configs/'+configName]:config},{level:1})
+        if(!/^\d+(?:\.\d+){2,3}$/.test(archiveGameVersion))throw Error('Проверьте версию игры в настройках ZIP.')
+        const zip=zipSync({['mods/'+archiveGameVersion+'/'+name]:data,['mods/configs/'+configName]:config},{level:1})
         const a=document.createElement('a')
         a.href=URL.createObjectURL(new Blob([zip],{type:'application/zip'}))
         a.download='ClanTanksManager-'+info.version+(personal?'-sync':'-read-only')+'.zip'
         a.click()
         setTimeout(()=>URL.revokeObjectURL(a.href),30000)
-        tell((personal?'Архив содержит ключ. Не передавайте его другим. ':'Архив для просмотра. ')+'Распакуйте ZIP в отдельную папку. Запустите Update-ClanCards.ps1 через PowerShell и укажите папку игры. Скрипт сохранит существующие настройки.')
+        tell((personal?'Архив содержит ключ. Не передавайте его другим. ':'Архив для просмотра. ')+'Скопируйте папку mods из ZIP в папку игры. При обновлении сохраните свой clan_cards.json. Если версия игры отличается, переименуйте папку '+archiveGameVersion+' внутри mods перед копированием.')
       }
     }catch(e){
       if(e.name!=='AbortError')fail(e instanceof DOMException?'Нет доступа к папке или файл занят. Закройте игру либо скачайте ZIP.':e.message)
@@ -146,7 +147,7 @@ function Installer({direct,close}){
       <h2 id="installTitle">Установка мода</h2>
       {!info&&!error&&<p>Проверяем версию…</p>}
       {info&&!message&&<>
-        <p>Закройте «Мир танков». Версия игры определится автоматически. {direct?'Выберите папку игры или скачайте архив для ручной установки.':'Скачайте архив для ручной установки.'}</p>
+        <p>Закройте «Мир танков». {direct?'При выборе папки версия определится автоматически. ':''}ZIP для версии {archiveGameVersion}.</p>
         <div className="siteTarget">{site}</div>
         {!valid&&<p>Укажите HTTPS-адрес в CLAN_SITE_URL на сервере.</p>}
         <p className="installNote">{personal?'Синхронизация включена. После входа в игру ваш ангар и данные команды будут видны всем посетителям сайта.':'На сервере доступен только просмотр. При прямой установке существующие настройки сохранятся.'}</p>

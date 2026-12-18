@@ -848,9 +848,10 @@ test('Mod installer, public configuration and browser ZIP',async t=>{
   const game='2.14.3.8'
   const pkg='clan.cards_'+info.version+'.mtmod'
   const files=await readZip()
-  assert.deepEqual(Object.keys(files).sort(),[pkg,cfg,'Update-ClanCards.ps1'].sort())
+  const archived='mods/'+require('../frontend/installer.json').archiveGameVersion+'/'+pkg
+  assert.deepEqual(Object.keys(files).sort(),[archived,cfg].sort())
   checkConfig(JSON.parse(new TextDecoder().decode(files[cfg])))
-  assert.deepEqual(Buffer.from(files[pkg]),require('node:fs').readFileSync('dist/'+path.basename(pkg)))
+  assert.deepEqual(Buffer.from(files[archived]),require('node:fs').readFileSync('dist/'+path.basename(pkg)))
   await p.getByRole('button',{name:'Назад',exact:true}).click()
   await p.evaluate(async game=>{
     const root=await navigator.storage.getDirectory()

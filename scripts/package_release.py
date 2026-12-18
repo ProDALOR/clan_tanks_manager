@@ -1,4 +1,5 @@
 from pathlib import Path
+from archive_layout import archive_path
 import os
 import re
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -11,7 +12,7 @@ with ZipFile(Path('dist') / mod) as z:
     assert z.testzip() is None
     assert z.read('res/scripts/client/gui/mods/mod_clan_cards.pyc')[:4] == bytes.fromhex('03f30d0a')
 with ZipFile(archive, 'w', ZIP_DEFLATED) as z:
-    z.write(Path('dist') / mod, mod)
+    z.write(Path('dist') / mod, archive_path(mod))
     z.write(Path('dist') / mod, 'server/dist/' + mod)
     z.write('client/config.example.json', 'mods/configs/clan_cards.json')
     z.write('README.md')

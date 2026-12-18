@@ -35,7 +35,7 @@ if ($game) {Write-Output 'Waiting for game to close'; Wait-Process -InputObject 
 $version=Get-CtmGameVersion $GameDir
 $mods=Join-Path $GameDir "mods\$version"
 $source=$null
-foreach ($dir in $PSScriptRoot,(Join-Path $PSScriptRoot 'dist')) {
+foreach ($dir in $PSScriptRoot,(Join-Path $PSScriptRoot 'dist'),(Join-Path $PSScriptRoot 'server\dist')) {
     if (!(Test-Path -LiteralPath $dir -PathType Container)) {continue}
     $file=Get-ChildItem -LiteralPath $dir -File -Filter 'clan.cards_*.mtmod' |
         Where-Object {$_.Name -match '^clan\.cards_\d+\.\d+\.\d+\.mtmod$'} |

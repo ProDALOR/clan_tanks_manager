@@ -33,7 +33,10 @@ _last_sent = 0
 _running = False
 _epoch = 0
 _after_battle = False
-_progress_wait = None
+_pending_battles = []
+_result_fallback = 0
+_result_events = []
+_result_due = _result_timer = None
 _space = None
 _start_timer = _batch_timer = None
 _events = []
@@ -616,7 +619,10 @@ def send_hangar(owner, cards, full=False, encoded=None, manual=False):
                     _last_upload = (owner, base, current)
             except Exception:
                 pass
-            sync_progress(force=manual)
+            # A due garage export can finish before a delayed battle result.
+            # Keep the regular five-minute refresh as a fallback for missed events.
+            if manual or not _pending_battles or time.time() >= _result_fallback:
+                sync_progress(force=manual)
             finish_export(manual, u'Clan Tanks Manager • Проверено машин — %d, отправлено — %d' % (len(cards), len(data['tanks'])))
         else:
             if _publishing and (not isinstance(code, (int, long)) or code <= 0 or code >= 500 or code in (408, 429)):
@@ -2060,9 +2066,105 @@ def listen(event, handler):
     _events.append((event, handler))
 
 
+def schedule_result():
+    global _result_timer
+    import BigWorld
+    if _result_due is None or not _publishing or not allowed():
+        return
+    if _result_timer is not None:
+        BigWorld.cancelCallback(_result_timer)
+    epoch, due = _epoch, _result_due
+
+    def refresh():
+        global _result_due, _result_timer
+        if epoch != _epoch or due != _result_due:
+            return
+        _result_timer = None
+        if not allowed():
+            return
+        _result_due = None
+        sync_progress()
+
+    _result_timer = BigWorld.callback(max(0.0, due-time.time()), refresh)
+
+
+def battle_result(arena_id):
+    global _result_due, _progress_request
+    try:
+        # Only consume battles entered in this session, once per arena. The same
+        # result may arrive via the avatar, the service channel and the report.
+        if not isinstance(arena_id, (int, long, basestring)) or not _pending_battles:
+            return
+        arena_id = str(arena_id)
+        if arena_id not in _pending_battles:
+            return
+        _pending_battles.remove(arena_id)
+        # Drop stale responses and bypass the previous read's 12-second cooldown.
+        _progress_request = None
+        _result_due = time.time() + 5.0
+        schedule_result()
+    except Exception:
+        pass
+
+
+def avatar_result(active, results, *args):
+    if active and isinstance(results, dict):
+        battle_result(results.get('arenaUniqueID'))
+
+
+def posted_result(info, *args):
+    battle_result(getattr(info, 'arenaUniqueID', None))
+
+
+def result_message(client_id, formatted, *args):
+    if _pending_battles and isinstance(formatted, dict):
+        message = formatted.get('message', formatted)
+        if isinstance(message, dict):
+            battle_result(message.get('savedData'))
+
+
+def listen_results(*args):
+    # Lobby services reset their events when the account leaves the lobby.
+    if not _pending_battles:
+        return
+    subscribed = set(handler for _,handler in _result_events)
+    if posted_result not in subscribed:
+        try:
+            from helpers import dependency
+            from skeletons.gui.battle_results import IBattleResultsService
+            event = dependency.instance(IBattleResultsService).onResultPosted
+            event += posted_result
+            _result_events.append((event, posted_result))
+        except Exception:
+            pass
+    if result_message not in subscribed:
+        try:
+            from messenger.proto.events import g_messengerEvents
+            event = g_messengerEvents.serviceChannel.onServerMessageReceived
+            event += result_message
+            _result_events.append((event, result_message))
+        except Exception:
+            pass
+
+
+def stop_results():
+    while _result_events:
+        event, handler = _result_events.pop()
+        try:
+            event -= handler
+        except Exception:
+            pass
+
+
 def battle_start(*args, **kwargs):
     global _room_signal, _visit, _after_battle
     _after_battle = True
+    if _publishing:
+        import BigWorld
+        arena_id = getattr(BigWorld.player(), 'arenaUniqueID', None)
+        if arena_id and str(arena_id) not in _pending_battles:
+            _pending_battles.append(str(arena_id))
+            del _pending_battles[:-32]
     signal, _room_signal = _room_signal, None
     try:
         if signal and time.time() - signal[2] < 25:
@@ -2076,7 +2178,9 @@ def battle_start(*args, **kwargs):
 
 
 def disconnected(*args, **kwargs):
-    global _room_signal, _visit, _after_battle
+    global _room_signal, _visit, _after_battle, _result_due
+    _result_due = None
+    _pending_battles[:] = []
     _after_battle = False
     _room_signal, _visit = None, 0
     pause()
@@ -2099,6 +2203,8 @@ def init():
         listen(g_playerEvents.onAvatarBecomePlayer, battle_start)
         listen(g_playerEvents.onDisconnected, disconnected)
         listen(g_playerEvents.onArenaJoinFailure, arena_failed)
+        listen(g_playerEvents.onAccountBecomePlayer, listen_results)
+        listen(g_playerEvents.onBattleResultsReceived, avatar_result)
     except Exception:
         pass
 
@@ -2135,7 +2241,7 @@ def model_ready(*args, **kwargs):
 
 def activate(epoch):
     import BigWorld
-    global _running, _start_timer, _selection_timer, _after_battle, _progress_wait
+    global _running, _start_timer, _selection_timer, _after_battle, _result_fallback
     if epoch != _epoch:
         return
     _start_timer = None
@@ -2150,16 +2256,14 @@ def activate(epoch):
     if not _config:
         return
     if _publishing:
-        # A concurrent garage upload must not read the previous battle's counters.
-        def read_event():
-            global _progress_wait
-            if epoch == _epoch:
-                _progress_wait = None
-                sync_progress()
-        if _after_battle:
-            _progress_wait = epoch
+        listen_results()
+        if _after_battle and _pending_battles:
+            _result_fallback = time.time() + 300.0
         schedule_export(remaining_delay())
-        BigWorld.callback(5.0 if _after_battle else 4.0, read_event)
+        if _result_due is not None:
+            schedule_result()
+        elif not _after_battle and not _pending_battles:
+            BigWorld.callback(4.0, lambda: sync_progress() if epoch == _epoch else None)
     _after_battle = False
     if _publishing or _config.get('enabled') is True:
         _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
@@ -2230,6 +2334,8 @@ def request_progress(event, source, force=False):
     import BigWorld
     global _progress_request, _progress_stamp
     epoch, player = _epoch, account_id()
+    if _result_due is not None:
+        return
     if not force and _progress_request and _progress_request[0] == epoch and time.time()-_progress_request[1] < 12:
         return
     token = _progress_request = (epoch, time.time())
@@ -2294,7 +2400,7 @@ def clan_event(quests, settings, helpers, now):
 
 
 def sync_progress(attempt=0,force=False):
-    if _progress_wait == _epoch or not _publishing or not allowed() or not _base:
+    if _result_due is not None or not _publishing or not allowed() or not _base:
         return
     try:
         import BigWorld
@@ -2348,7 +2454,7 @@ def publish_progress(data,captured=None,force=False):
         return
     epoch = _epoch
     def send(attempt=1):
-        if epoch!=_epoch or not _publishing or not allowed() or stamp<_progress_stamp:
+        if _result_due is not None or epoch!=_epoch or not _publishing or not allowed() or stamp<_progress_stamp:
             return
         def received(response):
             global _progress_sent
@@ -2431,7 +2537,13 @@ def pause(*args, **kwargs):
     global _running, _epoch, _space, _exporting, _active, _last_selection
     global _start_timer, _batch_timer, _timer, _selection_timer, _room_timer
     import BigWorld
+    global _result_timer
     _epoch += 1
+    if not kwargs.get('keep_launcher'):
+        stop_results()
+    if _result_timer is not None:
+        BigWorld.cancelCallback(_result_timer)
+        _result_timer = None
     _horizontal.stop()
     if _directory:
         _directory.close()
