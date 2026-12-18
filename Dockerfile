@@ -17,6 +17,7 @@ FROM ${IMAGE_REGISTRY}/node:22-alpine AS ui
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
+COPY Update-ClanCards.ps1 ./
 COPY frontend/ frontend/
 COPY web/index.html web/style.css web/hero.png web/
 RUN npm run build

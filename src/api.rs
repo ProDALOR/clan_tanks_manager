@@ -299,7 +299,6 @@ pub struct Events {
 #[derive(Serialize, ToSchema)]
 pub struct ModInfo {
     pub version: String,
-    pub game: String,
     pub site: String,
     pub available: bool,
     pub sync: bool,

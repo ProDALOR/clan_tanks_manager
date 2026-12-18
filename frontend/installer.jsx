@@ -1,3 +1,4 @@
+import updater from '../Update-ClanCards.ps1'
 import React,{useEffect,useRef,useState} from 'react'
 import {zipSync,strToU8} from 'fflate'
 
@@ -15,14 +16,38 @@ async function write(dir,name,data){
   catch(e){await stream.abort().catch(()=>{});throw e}
   if(!same(data,await bytes(file)))throw Error('Не удалось проверить файл '+name)
 }
-async function destination(root,game){
-  let mods,folder
-  try{
-    if(!await existing(root,'Tanki.exe')&&!await existing(await root.getDirectoryHandle('win64'),'Tanki.exe'))throw Error()
-    mods=await root.getDirectoryHandle('mods')
-    folder=await mods.getDirectoryHandle(game)
-  }catch{throw Error('Выберите корневую папку игры с Tanki.exe и mods/'+game+'. Проверьте версию клиента.')}
-  return {mods,folder}
+async function clientVersion(root){
+  for(const name of ['paths.xml','version.xml']){
+    const file=await existing(root,name)
+    if(!file)continue
+    const xml=new DOMParser().parseFromString(await (await file.getFile()).text(),'application/xml')
+    if(xml.querySelector('parsererror'))continue
+    if(name==='paths.xml'){
+      const versions=new Set()
+      for(const path of xml.querySelectorAll('Paths > Path')){
+        const match=path.textContent.trim().replaceAll('\\','/').match(/^(?:\.\/)?mods\/(\d+(?:\.\d+){2,3})\/?$/i)
+        if(match)versions.add(match[1])
+      }
+      if(versions.size===1)return [...versions][0]
+    }else{
+      const match=xml.querySelector('version')?.textContent.trim().match(/^(?:v\.?\s*)?(\d+(?:\.\d+){2,3})(?=\s|#|$)/i)
+      if(match)return match[1]
+    }
+  }
+}
+async function destination(root){
+  let version=await clientVersion(root),mods
+  try{mods=await root.getDirectoryHandle('mods',{create:!!version})}
+  catch(e){if(e.name!=='NotFoundError')throw e}
+  if(!version&&mods){
+    for await(const entry of mods.values()){
+      if(entry.kind!=='directory'||!/^\d+(?:\.\d+){2,3}$/.test(entry.name))continue
+      if(version)throw Error('В mods несколько версий. Проверьте paths.xml и version.xml в папке игры.')
+      version=entry.name
+    }
+  }
+  if(!version)throw Error('Не удалось определить версию. Выберите корневую папку игры с paths.xml или version.xml.')
+  return {mods,folder:await mods.getDirectoryHandle(version,{create:true})}
 }
 async function install({mods,folder},name,data,config,personal){
   const previous=[]
@@ -74,7 +99,7 @@ function Installer({direct,close}){
     ref.current.showModal()
     const c=new AbortController()
     fetch('./api/mod',{cache:'no-store',signal:c.signal}).then(r=>r.json()).then(data=>{
-      if(!data.available||!/^\d+\.\d+\.\d+$/.test(data.version)||!/^\d+(\.\d+)+$/.test(data.game))throw Error()
+      if(!data.available||!/^\d+\.\d+\.\d+$/.test(data.version))throw Error()
       setInfo(data)
     }).catch(()=>{if(!c.signal.aborted)fail('Файл мода на этом сервере недоступен. Обратитесь к администратору сайта.')})
     return ()=>c.abort()
@@ -85,7 +110,7 @@ function Installer({direct,close}){
   async function run(toFolder){
     tell('');fail('');wait(true)
     try{
-      const target=toFolder?await destination(await window.showDirectoryPicker({mode:'readwrite'}),info.game):null
+      const target=toFolder?await destination(await window.showDirectoryPicker({mode:'readwrite'})):null
       const opts={cache:'no-store',redirect:'error'}
       let settings={enabled:false,publishHangar:false,key:'',url:site+'/v1/sync'}
       if(personal){
@@ -102,13 +127,13 @@ function Installer({direct,close}){
       const config=strToU8(JSON.stringify(settings,null,2))
       if(target)tell(await install(target,name,data,config,personal))
       else{
-        const zip=zipSync({['mods/'+info.game+'/'+name]:data,['mods/configs/'+configName]:config},{level:1})
+        const zip=zipSync({[name]:data,'Update-ClanCards.ps1':strToU8(updater),['mods/configs/'+configName]:config},{level:1})
         const a=document.createElement('a')
         a.href=URL.createObjectURL(new Blob([zip],{type:'application/zip'}))
         a.download='ClanTanksManager-'+info.version+(personal?'-sync':'-read-only')+'.zip'
         a.click()
         setTimeout(()=>URL.revokeObjectURL(a.href),30000)
-        tell((personal?'Архив содержит ключ. Не передавайте его другим. ':'Архив для просмотра. ')+'Распакуйте ZIP в папку игры. При обновлении уберите старый .mtmod и сохраните нужные настройки.')
+        tell((personal?'Архив содержит ключ. Не передавайте его другим. ':'Архив для просмотра. ')+'Распакуйте ZIP в отдельную папку. Запустите Update-ClanCards.ps1 через PowerShell и укажите папку игры. Скрипт сохранит существующие настройки.')
       }
     }catch(e){
       if(e.name!=='AbortError')fail(e instanceof DOMException?'Нет доступа к папке или файл занят. Закройте игру либо скачайте ZIP.':e.message)
@@ -121,7 +146,7 @@ function Installer({direct,close}){
       <h2 id="installTitle">Установка мода</h2>
       {!info&&!error&&<p>Проверяем версию…</p>}
       {info&&!message&&<>
-        <p>Закройте «Мир танков» {info.game}. {direct?'Выберите папку игры или скачайте архив для ручной установки.':'Скачайте архив для ручной установки.'}</p>
+        <p>Закройте «Мир танков». Версия игры определится автоматически. {direct?'Выберите папку игры или скачайте архив для ручной установки.':'Скачайте архив для ручной установки.'}</p>
         <div className="siteTarget">{site}</div>
         {!valid&&<p>Укажите HTTPS-адрес в CLAN_SITE_URL на сервере.</p>}
         <p className="installNote">{personal?'Синхронизация включена. После входа в игру ваш ангар и данные команды будут видны всем посетителям сайта.':'На сервере доступен только просмотр. При прямой установке существующие настройки сохранятся.'}</p>

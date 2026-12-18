@@ -16,7 +16,7 @@ function notify(change){
   for(const client of clients)client.write('data: '+change+'\n\n')
 }
 const build=await context({
-  entryPoints:['frontend/main.jsx'],bundle:true,write:false,sourcemap:'inline',
+  entryPoints:['frontend/main.jsx'],loader:{'.ps1':'text'},bundle:true,write:false,sourcemap:'inline',
   define:{CTM_DEMO:'false','process.env.NODE_ENV':'"development"'},
   plugins:[{name:'reload',setup(ctx){
     ctx.onEnd(result=>{

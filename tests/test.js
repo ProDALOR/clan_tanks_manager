@@ -817,20 +817,25 @@ test('Mod installer, public configuration and browser ZIP',async t=>{
     return require('fflate').unzipSync(require('node:fs').readFileSync(await download.path()))
   }
   const cfg='mods/configs/clan_cards.json'
-  const pkg='mods/'+info.game+'/clan.cards_'+info.version+'.mtmod'
+  assert.equal(info.game,undefined)
+  const game='2.14.3.8'
+  const pkg='clan.cards_'+info.version+'.mtmod'
   const files=await readZip()
-  assert.deepEqual(Object.keys(files).sort(),[pkg,cfg].sort())
+  assert.deepEqual(Object.keys(files).sort(),[pkg,cfg,'Update-ClanCards.ps1'].sort())
   checkConfig(JSON.parse(new TextDecoder().decode(files[cfg])))
   assert.deepEqual(Buffer.from(files[pkg]),require('node:fs').readFileSync('dist/'+path.basename(pkg)))
   await p.getByRole('button',{name:'Назад',exact:true}).click()
   await p.evaluate(async game=>{
     const root=await navigator.storage.getDirectory()
-    await root.getFileHandle('Tanki.exe',{create:true})
+    const out=await (await root.getFileHandle('paths.xml',{create:true})).createWritable()
+    await out.write('<root><Paths><Path>./res_mods/8.0.0.0</Path><Path mask="*.mtmod">./mods/'+game+'</Path></Paths></root>')
+    await out.close()
     const mods=await root.getDirectoryHandle('mods',{create:true})
+    await mods.getDirectoryHandle('9.9.9.9',{create:true})
     const dir=await mods.getDirectoryHandle(game,{create:true})
     await dir.getFileHandle('clan.cards_0.6.1.mtmod',{create:true})
     window.showDirectoryPicker=async()=>root
-  },info.game)
+  },game)
   p.on('dialog',d=>d.accept())
   await p.getByRole('button',{name:'Выбрать папку игры'}).click()
   await p.waitForFunction(()=>document.querySelector('.installer [role=status]').innerText.includes('установлен'))
@@ -841,9 +846,36 @@ test('Mod installer, public configuration and browser ZIP',async t=>{
     for await(const f of dir.values())files.push(f.name)
     const handle=await (await mods.getDirectoryHandle('configs')).getFileHandle('clan_cards.json')
     return {files,settings:JSON.parse(await (await handle.getFile()).text())}
-  },info.game)
+  },game)
   checkConfig(check.settings)
   assert.ok(check.files.includes(path.basename(pkg)))
   assert.ok(check.files.some(f=>f.startsWith('clan.cards_0.6.1.mtmod.')&&f.endsWith('.bak')))
   assert.ok(!check.files.includes('clan.cards_0.6.1.mtmod'))
+  const back=p.getByRole('button',{name:'Назад',exact:true})
+  const choose=p.getByRole('button',{name:'Выбрать папку игры'})
+  await back.click()
+  await p.evaluate(async()=>{
+    const root=await navigator.storage.getDirectory()
+    await root.removeEntry('paths.xml')
+  })
+  await choose.click()
+  await p.locator('.installer [role=alert]').filter({hasText:'несколько версий'}).waitFor()
+  await p.evaluate(async()=>{
+    const root=await (await navigator.storage.getDirectory()).getDirectoryHandle('World_of_tanks_RU',{create:true})
+    const out=await (await root.getFileHandle('version.xml',{create:true})).createWritable()
+    await out.write('<version.xml><version> v.3.2.1.0 #123 </version></version.xml>')
+    await out.close()
+    window.showDirectoryPicker=async()=>root
+  })
+  await choose.click()
+  await back.waitFor()
+  await p.evaluate(async pkg=>{
+    const root=await window.showDirectoryPicker()
+    const mods=await root.getDirectoryHandle('mods')
+    await (await mods.getDirectoryHandle('3.2.1.0')).getFileHandle(pkg)
+    await root.removeEntry('version.xml')
+  },pkg)
+  await back.click()
+  await choose.click()
+  await back.waitFor()
 })

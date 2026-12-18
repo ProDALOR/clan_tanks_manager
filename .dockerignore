@@ -1,5 +1,6 @@
 **
 !Dockerfile
+!Update-ClanCards.ps1
 !Cargo.toml
 !Cargo.lock
 !package.json

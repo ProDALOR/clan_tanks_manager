@@ -3,7 +3,6 @@ use axum::body::Bytes;
 use hmac::{Hmac, Mac};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const GAME: &str = "1.47.0.0";
 
 pub struct Installer {
     file: Option<Bytes>,
@@ -90,7 +89,6 @@ pub async fn info(State(app): State<Shared>) -> impl IntoResponse {
         [("cache-control", "no-store")],
         Json(api::ModInfo {
             version: VERSION.into(),
-            game: GAME.into(),
             site: i.site.clone(),
             available: i.file.is_some(),
             sync: i.signing.is_some(),

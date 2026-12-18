@@ -10,7 +10,6 @@ from zipfile import ZipFile, ZIP_DEFLATED
 root = Path(__file__).resolve().parents[1]
 dist = root / 'dist'
 version = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"', (root / 'Cargo.toml').read_text()).group(1)
-game = '1.47.0.0'
 mod = dist / f'clan.cards_{version}.mtmod'
 archive = dist / f'ClanTanksManager-Mod-{version}.zip'
 example = root / 'client/config.example.json'
@@ -32,7 +31,8 @@ with ZipFile(mod) as package:
     assert package.read('res/scripts/client/gui/mods/mod_clan_cards.pyc')[:4] == bytes.fromhex('03f30d0a')
 assert not json.loads(example.read_text(encoding='utf-8-sig'))['key']
 with ZipFile(archive, 'w', ZIP_DEFLATED) as output:
-    output.write(mod, f'mods/{game}/{mod.name}')
+    output.write(mod, mod.name)
+    output.write(root / 'Update-ClanCards.ps1', 'Update-ClanCards.ps1')
     output.write(example, 'mods/configs/clan_cards.example.json')
     output.write(root / 'README.md', 'README.md')
 with ZipFile(archive) as output:
