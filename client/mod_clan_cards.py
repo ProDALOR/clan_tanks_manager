@@ -1019,10 +1019,10 @@ class Room(object):
     def special_hover(self, pid):
         if self is not _active or self.kind != 'special':
             return
-        self.hovered = pid if pid in self.names else None
+        # A visible Flash row can precede the first complete roster.
+        self.hovered = pid if pid and pid.isdigit() else None
         self.tooltip_state = ()
         if self.hovered:
-            self.lookup_card(pid)
             self.refresh_tooltips()
 
     def wake(self):
@@ -1313,9 +1313,13 @@ class Room(object):
             if pid and _roster_ui:
                 state = self.state(pid) if pid in self.names else None
                 if state != self.tooltip_state:
+                    first = not self.tooltip_state
                     card = self.read(pid, persistent=True) if state else None
-                    if _roster_ui.special_tip(pid, u'\n'.join(card) if card else u''):
+                    html = u'\n'.join(card) if card else (u'Загрузка данных…' if first else u'')
+                    if _roster_ui.special_tip(pid, html):
                         self.tooltip_state = state
+                        if first and state:
+                            self.lookup_card(pid)
             return
         renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
         if not renderer or not hasattr(self.view, renderer):
@@ -1373,6 +1377,25 @@ def unit_vehicle_changed(original):
     return on_change
 
 
+def existing_special():
+    # Login can restore a battle session before HANGAR_READY installs our hooks.
+    # Only inspect the live window layer, never open or refresh the game window.
+    global _active
+    if _active or not _roster_ui:
+        return
+    try:
+        from frameworks.wulf import WindowLayer
+        from gui.Scaleform.framework.managers.containers import VIEW_SEARCH_CRITERIA
+        from gui.Scaleform.genConsts.PREBATTLE_ALIASES import PREBATTLE_ALIASES
+        view = _roster_ui.app().containerManager.getView(WindowLayer.WINDOW, criteria={
+            VIEW_SEARCH_CRITERIA.VIEW_ALIAS: PREBATTLE_ALIASES.BATTLE_SESSION_ROOM_WINDOW_PY})
+        if view is not None:
+            _active = Room(view, 'special')
+            _active.tick()
+    except Exception:
+        pass
+
+
 def bind(cls, kind):
     def enter(original):
         def populate(view, *args, **kwargs):
@@ -1381,6 +1404,9 @@ def bind(cls, kind):
             if _space is None:
                 return result
             try:
+                if _active and _active.view is view:
+                    _active.wake()
+                    return result
                 if (_active and kind == 'fort' and _active.kind == kind and
                         getattr(_active.view, 'prbEntity', None) is view.prbEntity):
                     _active.view = view
@@ -2147,6 +2173,8 @@ def activate(epoch):
                 BigWorld.callback(0.25, retry_launcher)
         if _active:
             _active.wake()
+        else:
+            existing_special()
         try:
             watch_squads()
             existing_squad()

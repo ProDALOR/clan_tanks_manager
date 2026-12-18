@@ -242,7 +242,11 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         del view._ctm_order
         tips=[]
         mod._roster_ui=Obj(special_tip=lambda pid,html:tips.append((pid,html)) or True)
+        first=b.names.pop('1')
         b.special_hover('1')
+        assert tips.pop()==('1',u'Загрузка данных…')
+        b.names['1']=first
+        b.refresh_tooltips()
         b.refresh_tooltips()
         assert len(tips)==1 and 'rammer.png' in tips[0][1]
         previous_name=b.names['1']
@@ -556,8 +560,38 @@ ctm_roster.show_launcher(mod.toggle_clan)
 assert len(views)==1 and views[0].startswith('ctmLauncher_') and settings[0][3]==13
 launcher=settings[0][1]()
 launcher.getUniqueName=lambda:views[0]
-launcher._populate()
-launcher.flashObject=Obj(as_acceptKeys=lambda:False)
+# A session restored by login predates both the room hooks and the launcher.
+def check_early_session():
+    modules={'gui.Scaleform.genConsts':Obj(__path__=[]),
+             'gui.Scaleform.framework.managers.containers':Obj(VIEW_SEARCH_CRITERIA=Obj(VIEW_ALIAS='alias')),
+             'gui.Scaleform.genConsts.PREBATTLE_ALIASES':Obj(PREBATTLE_ALIASES=Obj(BATTLE_SESSION_ROOM_WINDOW_PY='special'))}
+    saved={k:sys.modules.get(k) for k in modules}
+    previous=mod._active,mod._roster_ui,ctm_roster.app,mod.Room.tick
+    events=[]
+    try:
+        sys.modules.update(modules)
+        mod._active=None
+        mod._roster_ui=ctm_roster
+        def get_view(layer,criteria):
+            events.append((layer,criteria))
+            return view
+        ctm_roster.app=lambda:Obj(containerManager=Obj(getView=get_view))
+        mod.Room.tick=lambda room:ctm_roster.special_listener(room.special_hover)
+        mod.existing_special()
+        restored=mod._active
+        mod.existing_special()
+        assert restored is mod._active and restored.view is view and restored.kind=='special'
+        launcher.flashObject=Obj(as_specialEnabled=events.append,as_acceptKeys=lambda:False)
+        launcher._populate()
+        assert events==[(7,{'alias':'special'}),True],events
+        restored.close()
+        assert events[-1] is False and ctm_roster._special_listener is None
+    finally:
+        mod._active,mod._roster_ui,ctm_roster.app,mod.Room.tick=previous
+        for k,v in saved.items():
+            if v is None:sys.modules.pop(k,None)
+            else:sys.modules[k]=v
+check_early_session()
 mod._roster_ui=ctm_roster
 sys.modules['Keys']=Obj(KEY_F6=6,KEY_F9=9)
 prior_export=mod.export_hangar

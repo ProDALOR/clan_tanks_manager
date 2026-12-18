@@ -25,6 +25,7 @@ extern class LobbyView extends flash.display.MovieClip {
 class CtmLauncher extends LobbyView {
     public var ctmOpen:haxe.Constraints.Function;
     public var ctmHover:haxe.Constraints.Function;
+    private var specialEnabled:Bool=false;
     private var hovered:DisplayObject;
     private var account:String;
     private var button:Sprite;
@@ -32,15 +33,22 @@ class CtmLauncher extends LobbyView {
     // BattleSession uses TeamMemberRenderer.showToolTips, which never reads fullName.
     // Observe only its own roll events. Never change the native row or consume input.
     public function as_specialEnabled(enabled:Bool):Void {
+        specialEnabled=enabled;
         if(host==null)return;
-        if(enabled)host.addEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
-        else {
+        if(enabled){
+            host.addEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
+            // The pointer may already be inside a row when the launcher attaches.
+            host.addEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
+        }else {
+            host.removeEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
             host.removeEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
             leaveMember(null);
         }
     }
 
     private function enterMember(e:MouseEvent):Void {
+        if(host==null || !specialEnabled)return;
+        host.removeEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
         try {
             var row:DisplayObject=cast e.target;
             while(row!=null && row!=host){
@@ -248,6 +256,7 @@ class CtmLauncher extends LobbyView {
     private function attach(e:Event):Void {
         if(host!=null || stage==null) return;
         host=stage;
+        if(specialEnabled)as_specialEnabled(true);
         check.addEventListener(flash.events.TimerEvent.TIMER,checkBar);
         host.addEventListener(Event.RESIZE,schedule);
         addEventListener(Event.REMOVED_FROM_STAGE,detachStage);
@@ -269,7 +278,9 @@ class CtmLauncher extends LobbyView {
         host.removeEventListener(Event.RESIZE,schedule);
         host.removeEventListener(Event.ADDED_TO_STAGE,findBar,true);
         check.removeEventListener(flash.events.TimerEvent.TIMER,checkBar);
+        var resume=specialEnabled;
         as_specialEnabled(false);
+        specialEnabled=resume;
         host=null;
         detachButton();
     }
