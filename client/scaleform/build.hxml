@@ -8,6 +8,7 @@ CtmRoster
 --next
 -cp client/scaleform
 CtmLauncher
+-D ctm_launcher
 --swf dist/ctm-launcher.swf
 --swf-version 11.4
 -D swf-header=58:26:24:161616

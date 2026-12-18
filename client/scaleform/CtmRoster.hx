@@ -632,15 +632,22 @@ class CtmRoster extends AbstractWindowView {
     private function place(data:Dynamic):Void {
         if(window==null || stage==null) return;
         placed=true;
-        var pos=PanelPlacement.choose(stage.stageWidth,stage.stageHeight,windowWidth(),
-            panelHeight+CHROME,data.anchor,data.rowOffset,data.occupied);
-        window.x=pos.x;
-        window.y=pos.y;
         if(directory && data.position.length==2){
             window.x=data.position[0];
             window.y=data.position[1];
-            keepOnScreen();
+        }else{
+            try {
+                var pos=PanelPlacement.choose(stage.stageWidth,stage.stageHeight,windowWidth(),
+                    panelHeight+CHROME,data.anchor,data.rowOffset,data.occupied);
+                window.x=pos.x;
+                window.y=pos.y;
+            }catch(_:Dynamic){
+                // A failed placement must not abort window creation and disposal.
+                window.x=(stage.stageWidth-windowWidth())/2;
+                window.y=(stage.stageHeight-panelHeight-CHROME)/2;
+            }
         }
+        keepOnScreen();
         var host=stage;
         host.addEventListener(flash.events.Event.RESIZE,keepOnScreen);
         host.addEventListener(MouseEvent.MOUSE_UP,report);

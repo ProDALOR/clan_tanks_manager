@@ -3,6 +3,11 @@ import flash.text.TextField;
 import flash.text.TextFormat;
 
 // Both the roster and hover preview keep child 0 for their background.
+#if ctm_launcher
+@:native("CtmBarCells")
+#else
+@:native("CtmListCells")
+#end
 class RosterCells {
     public static function field(parent:Sprite,x:Int,y:Int,w:Int,size:Int):TextField {
         var f = new TextField();

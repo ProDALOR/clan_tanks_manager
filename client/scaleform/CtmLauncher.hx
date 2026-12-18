@@ -25,40 +25,54 @@ extern class LobbyView extends flash.display.MovieClip {
 class CtmLauncher extends LobbyView {
     public var ctmOpen:haxe.Constraints.Function;
     public var ctmHover:haxe.Constraints.Function;
-    private var specialEnabled:Bool=false;
+    private var previewMode:String="";
     private var hovered:DisplayObject;
     private var account:String;
+    private var slotRow:Bool=false;
     private var button:Sprite;
 
-    // BattleSession uses TeamMemberRenderer.showToolTips, which never reads fullName.
-    // Observe only its own roll events. Never change the native row or consume input.
-    public function as_specialEnabled(enabled:Bool):Void {
-        specialEnabled=enabled;
+    // Read only the active room's native rows. Wulf reports its own hover lifecycle.
+    public function as_previewMode(mode:String):Void {
+        previewMode=mode;
         if(host==null)return;
-        if(enabled){
+        host.removeEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
+        host.removeEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
+        leaveMember(null);
+        if(mode=="special" || mode=="train" || mode=="fort"){
             host.addEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
-            // The pointer may already be inside a row when the launcher attaches.
             host.addEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
-        }else {
-            host.removeEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
-            host.removeEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
-            leaveMember(null);
+        }
+    }
+
+    private function memberRow(name:String):Bool {
+        var sep=name.lastIndexOf("::");
+        if(sep>=0)name=name.substr(sep+2);
+        return switch(previewMode){
+            case "special": name=="TeamMemberRendererUI" || name=="TeamMemberRenderer";
+            case "train": name=="DragPlayerRenderer" || name=="EpicBattleTrainingPlayerItemRenderer" ||
+                name=="EpicBattleTrainingPlayerItemRendererOther" || name=="TrainingPlayerItemRenderer";
+            case "fort": name=="ClanBattleSortieSlotUI" || name=="SortieSimpleSlotUI" ||
+                name=="SlotRendererUI" || name=="CandidateListItemRendererUI" || name=="LegionariesCandidateItemRndUI" ||
+                name=="CandidateItemRenderer" || name=="LegionariesCandidateItemRenderer";
+            default: false;
         }
     }
 
     private function enterMember(e:MouseEvent):Void {
-        if(host==null || !specialEnabled)return;
+        if(host==null || previewMode=="")return;
         host.removeEventListener(MouseEvent.MOUSE_MOVE,enterMember,true);
         try {
             var row:DisplayObject=cast e.target;
+            var name:String="";
             while(row!=null && row!=host){
                 if(row==hovered)return;
-                var name:String=untyped __global__["flash.utils.getQualifiedClassName"](row);
-                if(name=="TeamMemberRendererUI" || name=="net.wg.gui.prebattle.controls::TeamMemberRenderer")break;
+                name=untyped __global__["flash.utils.getQualifiedClassName"](row);
+                if(memberRow(name))break;
                 row=row.parent;
             }
             if(row==null || row==host)return;
-            leaveMember(null);
+            leaveMember(e);
+            slotRow=previewMode=="fort" && name.indexOf("Candidate")<0;
             hovered=row;
             row.addEventListener(MouseEvent.ROLL_OUT,leaveMember);
             row.addEventListener(Event.REMOVED_FROM_STAGE,leaveMember);
@@ -69,7 +83,11 @@ class CtmLauncher extends LobbyView {
 
     private function memberId():String {
         if(hovered==null || hovered.stage==null)return "";
-        var data:Dynamic=untyped hovered.data;
+        var data:Dynamic;
+        if(slotRow){
+            var slot:Dynamic=untyped hovered.slotData;
+            data=slot==null ? null : slot.player;
+        }else data=untyped hovered.data;
         return data==null || data.dbID==null ? "" : Std.string(data.dbID);
     }
 
@@ -97,7 +115,7 @@ class CtmLauncher extends LobbyView {
     private static inline var PREVIEW_WIDTH=532;
 
     private function placePreview():Void {
-        if(preview==null || hovered==null || host==null)return;
+        if(preview==null || host==null)return;
         var sw:Float=host.stageWidth;
         var sh:Float=host.stageHeight;
         // Some client builds expose a smaller logical viewport at high UI scale.
@@ -107,8 +125,8 @@ class CtmLauncher extends LobbyView {
             if(app.appHeight>10 && app.appHeight<sh)sh=app.appHeight;
         }catch(_:Dynamic){}
         if(sw<=10 || sh<=10)return;
-        var b=hovered.getBounds(host);
-        var pos=PanelPlacement.preview(sw,sh,PREVIEW_WIDTH,previewHeight,b.left,b.top,b.right,b.bottom);
+        var b=hovered==null ? new flash.geom.Rectangle(host.mouseX,host.mouseY-6,1,16) : hovered.getBounds(host);
+        var pos=PanelPlacement.preview(sw,sh,PREVIEW_WIDTH,previewHeight,host.mouseX,b.top,b.bottom);
         preview.scaleX=preview.scaleY=pos.scale;
         preview.x=pos.x;
         preview.y=pos.y;
@@ -120,50 +138,42 @@ class CtmLauncher extends LobbyView {
         preview=null;
     }
 
-    public function as_specialTip(pid:String,html:String,kit:Dynamic):Void {
+    public function as_preview(pid:String,html:String,kit:Dynamic):Void {
+        if(host==null || previewMode=="")return;
         try {
-            if(pid!=account || pid!=memberId())return;
+            var wulf=previewMode=="squad" || previewMode=="comp7";
+            if(!wulf && (pid!=account || pid!=memberId()))return;
             clearPreview();
-            var app:Dynamic=untyped __global__["App"];
-            if(kit==null || host==null){
-                if(html=="")app.toolTipMgr.hide();
-                else app.toolTipMgr.show(html);
-                return;
+            if(html=="")return;
+            var tip=new Sprite();
+            tip.mouseEnabled=tip.mouseChildren=false;
+            var lines=html.split("\n");
+            RosterCells.field(tip,8,4,516,14).htmlText=lines[0];
+            var h=30;
+            if(lines.length>1){
+                RosterCells.field(tip,8,27,516,13).htmlText=lines[1];
+                h+=20;
             }
-            try {
-                var tip=new Sprite();
-                tip.mouseEnabled=tip.mouseChildren=false;
-                var title=RosterCells.field(tip,8,4,516,14);
-                var lines=html.split("\n");
-                title.htmlText=lines[0];
-                var top=30;
-                if(kit.excluded==true){
-                    RosterCells.field(tip,8,27,516,13).htmlText=lines[1];
-                    top+=20;
-                }
+            if(kit!=null){
                 var body=new Sprite();
                 body.mouseEnabled=body.mouseChildren=false;
                 body.addChild(new Sprite());
                 body.x=8;
-                body.y=top;
+                body.y=h;
                 tip.addChild(body);
                 RosterCells.layout(body,kit);
-                var w=PREVIEW_WIDTH;
-                var h:Int=kit.height+top+6;
-                tip.graphics.lineStyle(1,0x514b38);
-                tip.graphics.beginFill(0x0d0c08,0.98);
-                tip.graphics.drawRect(0,0,w,h);
-                tip.graphics.endFill();
-                app.toolTipMgr.hide();
-                preview=tip;
-                previewHeight=h;
-                placePreview();
-                host.addChild(tip);
-            } catch(_:Dynamic){
-                clearPreview();
-                app.toolTipMgr.show(html);
+                h+=Std.int(kit.height)+6;
             }
-        }catch(_:Dynamic){}
+            tip.graphics.lineStyle(1,0x514b38);
+            tip.graphics.beginFill(0x0d0c08,0.98);
+            tip.graphics.drawRect(0,0,PREVIEW_WIDTH,h);
+            tip.graphics.endFill();
+            preview=tip;
+            previewHeight=h;
+            placePreview();
+            if(!wulf)untyped __global__["App"].toolTipMgr.hide();
+            host.addChild(tip);
+        }catch(_:Dynamic){clearPreview();}
     }
 
     public function new() {
@@ -330,7 +340,7 @@ class CtmLauncher extends LobbyView {
     private function attach(e:Event):Void {
         if(host!=null || stage==null) return;
         host=stage;
-        if(specialEnabled)as_specialEnabled(true);
+        if(previewMode!="")as_previewMode(previewMode);
         check.addEventListener(flash.events.TimerEvent.TIMER,checkBar);
         host.addEventListener(Event.RESIZE,schedule);
         addEventListener(Event.REMOVED_FROM_STAGE,detachStage);
@@ -352,9 +362,9 @@ class CtmLauncher extends LobbyView {
         host.removeEventListener(Event.RESIZE,schedule);
         host.removeEventListener(Event.ADDED_TO_STAGE,findBar,true);
         check.removeEventListener(flash.events.TimerEvent.TIMER,checkBar);
-        var resume=specialEnabled;
-        as_specialEnabled(false);
-        specialEnabled=resume;
+        var resume=previewMode;
+        as_previewMode("");
+        previewMode=resume;
         host=null;
         detachButton();
     }

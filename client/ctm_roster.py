@@ -47,19 +47,28 @@ def accepting_keys():
     return _launcher is None or bool(_launcher.flashObject.as_acceptKeys())
 
 
-_special_listener = None
+_preview_room = None
 
-def special_listener(callback):
-    global _special_listener
-    if callback == _special_listener:
+def preview_room(room):
+    global _preview_room
+    if room is _preview_room:
         return
     if _launcher:
         try:
-            _launcher.flashObject.as_specialEnabled(bool(callback))
+            _launcher.flashObject.as_previewMode(room.kind if room else '')
         except Exception:
-            if callback:
+            if room:
                 return
-    _special_listener = callback
+    _preview_room = room
+
+
+def close_preview(room):
+    if room is _preview_room:
+        preview_room(None)
+
+
+def preview_ready(room):
+    return _launcher is not None and _preview_room is room
 
 
 def kit_summary(m, card, members):
@@ -97,10 +106,10 @@ def kit_summary(m, card, members):
                 x += label_width
     return cells,rects,slots,filled
 
-def special_preview(m,state):
+def preview_grid(m,state):
     if not state:
         return None
-    _,_,_,_,setup,excluded,_,crew = state
+    _,_,_,_,setup,_,_,crew = state
     if not (setup or crew):
         return None
     members = list(m.crew_members(crew or []))
@@ -109,13 +118,13 @@ def special_preview(m,state):
         cells.append(m.font(u'Нет данных об экипаже',m.MUTED,12))
         rects.append([0,KIT_STRIP,ROW_WIDTH,CREW_ROW])
     return dict(cells=cells,rects=rects,slots=slots,filled=filled,
-                height=KIT_STRIP+CREW_ROW*max(1,len(members)),left=-1,bars=[],signal=0,excluded=excluded)
+                height=KIT_STRIP+CREW_ROW*max(1,len(members)),left=-1,bars=[],signal=0)
 
 
-def special_tip(pid, html, m, state):
-    if _launcher and _special_listener:
+def show_preview(room,pid,html,m,state):
+    if preview_ready(room):
         try:
-            _launcher.flashObject.as_specialTip(pid, html.encode('utf-8'),special_preview(m,state))
+            _launcher.flashObject.as_preview(pid,html.encode('utf-8'),preview_grid(m,state))
             return True
         except Exception:
             pass
@@ -153,13 +162,13 @@ def show_launcher(callback):
                         self.destroy()
                         return
                     _launcher = self
-                    if _special_listener:
-                        self.flashObject.as_specialEnabled(True)
+                    if _preview_room:
+                        self.flashObject.as_previewMode(_preview_room.kind)
 
                 def ctmHover(self, pid):
-                    if self is _launcher and _special_listener:
+                    if self is _launcher and _preview_room and _preview_room.kind in ('train','fort','special'):
                         try:
-                            _special_listener(str(pid))
+                            _preview_room.hover(str(pid))
                         except Exception:
                             pass
 
@@ -198,7 +207,7 @@ def reload_icons():
 
 
 def hide_launcher():
-    special_listener(None)
+    preview_room(None)
     global _launcher, _launcher_callback, _launcher_pending
     view = _launcher
     _launcher = _launcher_callback = None

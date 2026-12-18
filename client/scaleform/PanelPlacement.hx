@@ -1,4 +1,10 @@
 // Coordinates are in the lobby's logical pixels, before interface scaling.
+// Scaleform shares class names across movies, but full DCE keeps different methods.
+#if ctm_launcher
+@:native("CtmBarPlacement")
+#else
+@:native("CtmListPlacement")
+#end
 class PanelPlacement {
     // Reserve the scroll track within a fixed margin on both sides.
     public static inline var TRACK=8;
@@ -29,20 +35,19 @@ class PanelPlacement {
     }
 
     public static function preview(sw:Float,sh:Float,w:Float,h:Float,
-                                   left:Float,top:Float,right:Float,bottom:Float) {
+                                   mouseX:Float,top:Float,bottom:Float) {
         var gap=5;
         var scale=Math.min(1,Math.min((sw-2*gap)/w,(sh-2*gap)/h));
         w*=scale;
         h*=scale;
-        // Anchor to the row rather than the cursor, including while data arrives.
-        var x=right>=w+gap ? right-w : left;
+        var cursorGap=12;
+        var fitsRight=sw-mouseX>=w+cursorGap+gap;
+        var fitsLeft=mouseX>=w+cursorGap+gap;
+        var useRight=fitsRight || (!fitsLeft && sw-mouseX>=mouseX);
+        var x=useRight ? mouseX+cursorGap : mouseX-cursorGap-w;
         var below=sh-bottom;
         var y=bottom+gap;
         if(below<h+2*gap && top>below)y=top-gap-h;
-        if(Math.max(top,below)<h+2*gap){
-            if(left>=w+2*gap)x=left-gap-w;
-            else if(sw-right>=w+2*gap)x=right+gap;
-        }
         return {x:Math.max(gap,Math.min(x,sw-w-gap)),
                 y:Math.max(gap,Math.min(y,sh-h-gap)),scale:scale};
     }

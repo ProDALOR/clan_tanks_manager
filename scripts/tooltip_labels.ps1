@@ -30,7 +30,6 @@ function New-TooltipLabel($key, $text, $width, $height, $size, $color, $badge=$f
 @{commander='Командир';gunner='Наводчик';driver='Механик-водитель';radioman='Радист';loader='Заряжающий'}.GetEnumerator() | ForEach-Object {
     New-TooltipLabel $_.Key $_.Value 116 28 12 '#EDF1F7'
 }
-New-TooltipLabel blank '' 4 4 10 '#FFFFFF'
 New-TooltipLabel bond 'БОН' 34 42 11 '#BE8CFF' $true
 New-TooltipLabel trophy 'ТР' 34 42 13 '#FFA3CE' $true
 New-TooltipLabel trophyUp 'ТР+' 34 42 12 '#FF79C1' $true

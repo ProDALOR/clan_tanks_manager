@@ -189,10 +189,6 @@ def ready_style(ready):
     return u'Нет данных', MUTED
 
 
-def complex_text(card):
-    return (u'{HEADER}%s{/HEADER}{BODY}%s{/BODY}' % card).encode('utf8')
-
-
 def quick_header(name, ready):
     state, color = ready_style(ready)
     return font(name, '#E9E2C7', 14) + u'   ' + font(state, color, 12)
@@ -252,39 +248,6 @@ def kit_slots(setup, width, gap, icon_size):
                 icon = directive_image(code,size) if group=='battleBoosters' else game_image('icons/artefact',code,size,size)
             yield (x,w,icon,size_px,(name or u'—')[:3],variant if variant in VARIANTS else None,
                    item.get('count') if ammo else None)
-
-
-def centered(content, size, width):
-    pad = max(0,width-size)
-    return ((tile('blank',pad//2,1) if pad>1 else u'') + content +
-            (tile('blank',(pad+1)//2,1) if pad else u''))
-
-
-def setup_rows(setup):
-    # The native tooltip accepts inline HTML only. Keep counters in a second band.
-    strip,counts = [],[]
-    has_counts = False
-    end = 0
-    for x,w,icon,size,name,badge,amount in kit_slots(setup,374,10,30):
-        if x>end:
-            strip.append(tile('blank',x-end,1))
-            counts.append(tile('blank',x-end,1))
-        end = x+w
-        strip.append(centered(icon or (font(name,MUTED,11)+tile('blank',1,1)),size if icon else len(name)*7+1,w))
-        if amount is not None:
-            has_counts = True
-            # GFx adds a gutter to inline images. Match the upper band's three
-            # images per slot, including empty slots, to keep the counters aligned.
-            digits = str(amount)
-            counts.append(centered(stat_value(digits)+tile('blank',1,1),len(digits)*7+1,w))
-        elif badge:
-            has_counts = True
-            counts.append(centered(tile(badge,21,17),21,w))
-        else:
-            counts.append(centered(tile('blank',w-4,1),w-4,w))
-    yield u''.join(strip)
-    if has_counts:
-        yield u''.join(counts)
 
 
 _perk_icons = None
@@ -356,30 +319,6 @@ def crew_members(rows):
         yield role, str(int(level)) if level is not None else '', perks
 
 
-def crew_rows(rows):
-    members = list(crew_members(rows))
-    columns = max([7]+[len(perks) for _,_,perks in members])
-    width = 294//columns
-    icons = perk_icons(21) if any(perks for _,_,perks in members) else {}
-    for role,level,perks in members:
-        parts = [centered(game_image('icons/tankmen/roles/30x30',role,18,18),18,34),
-                 tile('blank',9,1)]
-        for name,progress in perks:
-            icon = icons.get(name)
-            if icon:
-                parts.append(centered(icon,21,width))
-            else:
-                label = name[:min(5,(width-4)//5)]
-                parts.append(centered(font(label,MUTED,10)+tile('blank',1,1),len(label)*5+1,width))
-            if progress!='100%':
-                parts.append(stat_value(progress))
-        if not perks:
-            parts.append(centered(font(u'—',WAITING if level is None else MUTED,12)+tile('blank',1,1),11,width))
-        if level and level!='100':
-            parts.append(u'  '+font(u'Роль '+level+u'%',MUTED,11))
-        yield u''.join(parts)
-
-
 def vehicle_title(card, model):
     vehicle = model.get('vehicle') or (card.get('body') if usable_card(card) else None)
     if not vehicle:
@@ -388,21 +327,6 @@ def vehicle_title(card, model):
     tier = LEVELS[level] if isinstance(level,(int,long)) and 0<level<len(LEVELS) else u''
     info = u' · '.join(x for x in (tier,CLASSES.get(model.get('type'))) if x)
     return font(vehicle,BRIGHT,16)+(u'  '+font(info,ACCENT,13) if info else u'')
-
-
-def quick_text(card, age=None):
-    lines = []
-    if card.get('excluded'):
-        lines.append(font(u'Не подходит по условиям команды',WAITING,13))
-    if card.get('setup'):
-        lines.extend(setup_rows(card['setup']))
-    elif not card.get('crew'):
-        lines.append(font(card.get('body',u''),MUTED,13))
-    if card.get('crew'):
-        lines.extend(crew_rows(card['crew']))
-    if age is not None:
-        lines.append(font(u'Обновлено %d с назад'%age,MUTED,11))
-    return u'\n'.join(lines)
 
 
 def post_sync(room, player, card, callback, battle=False):
@@ -1024,15 +948,24 @@ class Room(object):
         self.retry_after = 0
         self.roster_missing = None
         self.hovered = None
+        self.preview_owner = None
+        self.preview_suffix = u''
 
-    def special_hover(self, pid):
-        if self is not _active or self.kind != 'special':
+    def hover(self, pid, owner=None, suffix=u''):
+        if self is not _active or not _roster_ui:
             return
-        # A visible Flash row can precede the first complete roster.
-        self.hovered = pid if pid and pid.isdigit() else None
+        if not pid:
+            if owner is self.preview_owner:
+                if owner is not None:
+                    _roster_ui.show_preview(self,'',u'',None,None)
+                self.hovered = self.preview_owner = None
+                self.tooltip_state = ()
+            return
+        if not pid.isdigit() or (self.kind!='special' and self.names and pid not in self.names):
+            return
+        self.hovered, self.preview_owner, self.preview_suffix = pid, owner, suffix
         self.tooltip_state = ()
-        if self.hovered:
-            self.refresh_tooltips()
+        self.refresh_tooltips()
 
     def wake(self):
         import BigWorld
@@ -1047,8 +980,8 @@ class Room(object):
         import BigWorld
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
-        if self.kind == 'special' and _roster_ui:
-            _roster_ui.special_listener(None)
+        if _roster_ui:
+            _roster_ui.close_preview(self)
         if self.room:
             self.request(None, lambda response: None)
 
@@ -1070,8 +1003,8 @@ class Room(object):
                     return
             roles = {}
             room, names = roster(self.view, self.kind, roles)
-            if self.kind == 'special' and _roster_ui:
-                _roster_ui.special_listener(self.special_hover)
+            if _roster_ui:
+                _roster_ui.preview_room(self)
             if not room or self.player not in names:
                 # A roster can be empty for a frame when the game rebuilds slots.
                 self.last = None
@@ -1338,53 +1271,35 @@ class Room(object):
         return (name, cd, ready, message, None, False, False, None)
 
     def refresh_tooltips(self):
-        if self is not _active:
+        pid = self.hovered
+        if not pid or self is not _active or not _roster_ui:
             return
-        if self.kind == 'special':
-            pid = self.hovered
-            if pid and _roster_ui:
-                state = self.state(pid) if pid in self.names else None
-                if state != self.tooltip_state:
-                    first = not self.tooltip_state
-                    card = self.read(pid, persistent=True) if state else None
-                    html = u'\n'.join(card) if card else (u'Загрузка данных…' if first else u'')
-                    import sys
-                    if _roster_ui.special_tip(pid, html, sys.modules[__name__], state):
-                        self.tooltip_state = state
-                        if state and (first or (state[4] and state[7] is None)):
-                            self.lookup_card(pid,hover=True)
-            return
-        renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
-        if not renderer or not hasattr(self.view, renderer):
-            return
-        state = {pid: self.state(pid) for pid in self.names}
+        state = self.state(pid) if pid in self.names else None
         if state == self.tooltip_state:
             return
-        self.tooltip_state = state
-        try:
-            if self.kind == 'train':
-                entity = self.view.prbEntity
-                self.view._showRosters(entity, entity.getRosters())
-            else:
-                self.view._updateMembersData()
-        except Exception:
-            pass
+        first = self.tooltip_state == ()
+        text = preview_title(pid,state,self.preview_suffix) if state else (u'Загрузка данных…' if first else u'')
+        import sys
+        if _roster_ui.show_preview(self,pid,text,sys.modules[__name__],state):
+            self.tooltip_state = state
+            if state and (first or not state[4] or state[7] is None):
+                self.lookup_card(pid,hover=True)
 
-    def read(self, pid, full_name=None, persistent=False):
-        if pid not in self.names:
-            return
-        if not persistent:
-            self.lookup_card(pid,hover=True)
-        name, cd, ready, body, setup, excluded, snapshot, crew = self.state(pid)
-        fresh = not snapshot and (setup or crew)
-        age = int(time.time()-self.cards[pid][0]) if fresh else None
-        rows = visible_members({pid: (name, cd, ready)})
-        card = dict(cd=cd, body=body, setup=setup, excluded=excluded, crew=crew)
-        vehicle = vehicle_title(card,rows[0] if rows else {})
-        header = quick_header(full_name or name, ready)
-        if vehicle:
-            header += u'   '+font(u'|','#918975',12)+u'   '+vehicle
-        return header, quick_text(card, age=None if persistent else age)
+
+def preview_title(pid,state,suffix=u''):
+    name,cd,ready,body,setup,excluded,_,crew = state
+    rows = visible_members({pid:(name,cd,ready)})
+    vehicle = vehicle_title(dict(cd=cd,body=body,setup=setup,crew=crew),rows[0] if rows else {})
+    title = quick_header(name,ready)
+    if vehicle:
+        title += u'   '+font(u'|','#918975',12)+u'   '+vehicle
+    if suffix:
+        title += u'   '+font(suffix,MUTED,12)
+    if not (setup or crew):
+        return title+u'\n'+font(body or u'Нет данных',MUTED,13)
+    if excluded:
+        title += u'\n'+font(u'Не подходит по условиям команды',WAITING,13)
+    return title
 
 
 def hook(cls, name, wrap):
@@ -1484,23 +1399,6 @@ def over_garage():
 HOVER_MARK = 'CTM'
 
 
-def tooltip_row(room, row):
-    # Work on a copy: the game also uses the original user data in chat and menus.
-    if not isinstance(row, dict):
-        return row
-    pid = str(row.get('dbID'))
-    if pid not in room.names:
-        return row
-    name, cd, ready = room.names[pid]
-    if row.get('userName') and clean(row['userName']) != name:
-        return row
-    card = room.read(pid, clean(row.get('fullName') or name), persistent=True)
-    if not card:
-        return row
-    header, body = card
-    return dict(row, fullName=(header + u'\n' + body).encode('utf-8'))
-
-
 def special_order(original):
     def send(view, team, assigned, rosters):
         result = original(view, team, assigned, rosters)
@@ -1513,53 +1411,6 @@ def special_order(original):
             pass
         return result
     return send
-
-
-def account_tooltips(original):
-    # TrainingPlayerItemRendererBase calls the local Flash show(fullName)
-    # directly, bypassing both Python tooltip creation callbacks.
-    def make(view, *args, **kwargs):
-        result = original(view, *args, **kwargs)
-        room = _active
-        if room and room.view is view and room.kind == 'train':
-            try:
-                if isinstance(result,list):
-                    return [tooltip_row(room,row) for row in result]
-                return dict(result, listData=[tooltip_row(room, row) for row in result['listData']])
-            except Exception:
-                pass
-        return result
-    return make
-
-
-def fort_tooltips(original):
-    def send(view, hasRestrictions, slots):
-        room = _active
-        if room and room.kind == 'fort' and room.view is view:
-            try:
-                slots = [dict(slot, player=tooltip_row(room, slot['player']))
-                         if slot.get('player') else slot for slot in slots]
-            except Exception:
-                pass
-        return original(view, hasRestrictions, slots)
-    return send
-
-
-def squad_card(room, slot):
-    player = slot.player
-    data = player.commonData
-    pid = str(player.getAccID())
-    if pid not in room.names:
-        pid = lookup(clean(data.getName()), room.names)
-    if pid not in room.names:
-        return None
-    name = room.names[pid][0]
-    tag = clean(data.getClanTag() or '').strip('[]')
-    title, body = room.read(pid, name + (u' [%s]' % tag if tag else u''))
-    rating = data.getRating()
-    if rating and rating != HOVER_MARK:
-        body += u'    ' + font(u'WTR %s' % rating, MUTED, 12)
-    return complex_text((title, body))
 
 
 def horizontal_slot(slots, origin, size, point):
@@ -1589,7 +1440,7 @@ class HorizontalHover(object):
         owner, self.owner, self.target = self.owner, None, None
         if owner is not None:
             try:
-                owner.destroy()
+                owner.hide()
             except Exception:
                 pass
 
@@ -1662,32 +1513,82 @@ class HorizontalHover(object):
                 self.clear()
             return
         self.misses = 0
-        pid = str(slot.player.getAccID())
-        if pid not in room.names:
-            pid = lookup(clean(slot.player.commonData.getName()), room.names)
-        if pid not in room.names:
+        target = squad_member(room,slot)
+        if not target or not _roster_ui or not _roster_ui.preview_ready(room):
             self.clear()
             return
-        target = (pid, room.state(pid))
-        if self.target == target:
-            return
-        if lobby_busy():
-            self.clear()
-            return
-        text = squad_card(room, slot)
-        if not text:
+        if self.target == target and self.owner.room is room and room.preview_owner is self.owner:
             return
         self.clear()
-        self.owner = squad_tip_window(text,window)
-        self.target = target
+        if not lobby_busy():
+            self.owner = SquadPreview(room,target)
+            self.owner.show()
+            self.target = target
 
 
-def squad_tip_window(text,parent):
-    from gui.impl import backport
-    info = backport.createTooltipData(tooltip=text,isSpecial=False,specialAlias=None,specialArgs=())
-    tip = backport.BackportTooltipWindow(info,parent)
-    tip.load()
-    return tip
+def squad_member(room,slot):
+    player = slot.player
+    data = player.commonData
+    pid = str(player.getAccID())
+    if pid not in room.names:
+        pid = lookup(clean(data.getName()),room.names)
+    if pid not in room.names:
+        return None
+    rating = data.getRating()
+    return pid, u'WTR %s'%clean(rating) if rating and rating!=HOVER_MARK else u''
+
+
+class SquadPreview(object):
+    def __init__(self,room,target):
+        self.room = room
+        self.pid,self.suffix = target
+
+    def show(self):
+        if self.room is _active and self.pid in self.room.names:
+            self.room.hover(self.pid,self,self.suffix)
+
+    def hide(self):
+        self.room.hover('',self)
+
+
+_squad_content = None
+
+def squad_tip_window(owner,parent):
+    # Wulf owns dismissal. Its transparent backport layout only forwards visibility.
+    global _squad_content
+    from frameworks.wulf import Window, WindowSettings, WindowFlags, ViewModel, ViewSettings
+    from gui.impl.pub import ViewImpl
+    from gui.impl.gen import R
+    if _squad_content is None:
+        class PreviewContent(ViewImpl):
+            __slots__ = ('_owner',)
+
+            def __init__(self,preview):
+                self._owner = preview
+                settings = ViewSettings(R.views.common.tooltip_window.backport_tooltip_content.BackportTooltipContent())
+                settings.model = ViewModel()
+                super(PreviewContent,self).__init__(settings)
+
+            def _onShown(self):
+                super(PreviewContent,self)._onShown()
+                try:
+                    self._owner.show()
+                except Exception:
+                    pass
+
+            def _onHidden(self):
+                try:
+                    self._owner.hide()
+                finally:
+                    super(PreviewContent,self)._onHidden()
+        _squad_content = PreviewContent
+    settings = WindowSettings()
+    settings.flags = WindowFlags.TOOLTIP
+    settings.content = _squad_content(owner)
+    settings.parent = parent
+    window = Window(settings)
+    window.load()
+    return window
 
 
 _horizontal = HorizontalHover()
@@ -1779,11 +1680,11 @@ def squad_tooltip(original):
                 from gui.impl.gen import R
                 rating_tip = event.contentID == R.views.lobby.platoon.WTRTooltip()
                 slot = squad_target(view, event, rating_tip)
-                if slot is not None:
-                    text = squad_card(room, slot)
-                    if text:
+                if slot is not None and _roster_ui and _roster_ui.preview_ready(room):
+                    target = squad_member(room,slot)
+                    if target:
                         _horizontal.clear()
-                        return squad_tip_window(text,view.getParentWindow())
+                        return squad_tip_window(SquadPreview(room,target),view.getParentWindow())
             except Exception:
                 pass
         return original(view, event)
@@ -2579,14 +2480,10 @@ def configure():
         except ImportError:
             pass
         bind(TrainingRoomBase, 'train')
-        if hasattr(TrainingRoomBase, '_makeAccountsData'):
-            hook(TrainingRoomBase, '_makeAccountsData', account_tooltips)
         if hasattr(BattleSessionWindow, 'as_setRosterListS'):
             hook(BattleSessionWindow, 'as_setRosterListS', special_order)
         bind(BattleSessionWindow, 'special')
         bind(StrongholdBattleRoom, 'fort')
-        if hasattr(StrongholdBattleRoom, 'as_setMembersS'):
-            hook(StrongholdBattleRoom, 'as_setMembersS', fort_tooltips)
         try:
             from gui.impl.lobby.platoon.view.platoon_members_view import SquadMembersView
             hook(SquadMembersView, 'createToolTip', squad_tooltip)

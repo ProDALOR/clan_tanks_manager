@@ -7,6 +7,20 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'client'))
 import ctm_rooms
 import mod_clan_cards as mod
+import ctm_roster
+
+
+def grid_text(card):
+    cells,_,_,_ = ctm_roster.kit_summary(mod,card,list(mod.crew_members(card.get('crew') or [])))
+    return u''.join(cells)
+
+
+def read(room,pid):
+    room.lookup_card(pid,hover=True)
+    state = room.state(pid)
+    preview = ctm_roster.preview_grid(mod,state)
+    return mod.preview_title(pid,state),state[3]+(u''.join(preview['cells']) if preview else u'')
+
 
 
 for base in ('http://127.0.0.1:8787', 'https://example.org', 'https://example.org/ctm'):
@@ -39,29 +53,28 @@ devices = [Obj(userName='Test', isTrophy=False, isDeluxe=True),
            Obj(userName='Test', isTrophy=False)]
 kit = mod.compact_setup(Obj(optDevices=Obj(installed=devices)))
 assert [d.get('variant') for d in kit['optDevices']] == ['bond', 'trophy', 'trophyUp', 'exp3', None]
-equipment = mod.quick_text(dict(body='test', setup=kit))
-assert all('ctm/' + key + '.png' in equipment for key in ('bond','trophy','trophyUp','blank'))
-assert 'ctm/exp3.png' in mod.quick_text(dict(setup=dict(optDevices=kit['optDevices'][3:])))
+equipment = grid_text(dict(body='test', setup=kit))
+assert all('ctm/' + key + '.png' in equipment for key in ('bond','trophy','trophyUp'))
+assert 'ctm/exp3.png' in grid_text(dict(setup=dict(optDevices=kit['optDevices'][3:])))
 assert 'ctm/optDevices.png' not in equipment
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
-assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
+assert 'shell/big/ARMOR_PIERCING.png' in grid_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
 assert mod.READY in mod.quick_header('Player', True)
 assert mod.WAITING in mod.quick_header('Player', False)
 assert mod.MUTED in mod.quick_header('Player', None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
 preview_card = dict(body=u'ИС-7',crew=[dict(filled=True)]*5, setup=dict(shells=[mod.item_info(shell)]))
-preview = mod.quick_text(preview_card)+mod.vehicle_title(preview_card,dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
+preview = grid_text(preview_card)+mod.vehicle_title(preview_card,dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
 assert all(x in preview for x in (u'ИС-7', u'X · Тяжёлый', mod.font('10', mod.WAITING, 13), mod.ACCENT))
 assert '180x135/' not in preview and u'Экипаж' not in preview
-shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
+shells = grid_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
     dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
 assert mod.font('250', mod.WAITING, 13) in shells and 'Empty' not in shells and u'Пусто' not in shells
-ammo = mod.quick_text(dict(body=u'Танк', setup=dict(shells=[
+ammo = grid_text(dict(body=u'Танк', setup=dict(shells=[
     dict(icon='ARMOR_PIERCING', count=n) for n in (39, 9, 100)])))
 assert 'ctm/digit' not in ammo
-strip,counts=ammo.splitlines()
-assert strip.count('<img')==counts.count('<img')
+assert ammo.count('ARMOR_PIERCING.png')==3
 for count in ('39', '9', '100'):
     assert mod.font(count, mod.WAITING, 13) in ammo
 skills = dict(repair=Obj(userString=u'Ремонт', icon='repair.png'),
@@ -73,12 +86,12 @@ sys.modules['ResMgr'] = Obj(isFile=lambda path: path.endswith(('medium/repair.pn
 def person(role,level=100,skills=()):
     return dict(filled=True,roleUserName=role,roleLevel=level,skills=[dict(userName=n,level=v) for n,v in skills])
 commander=person(u'Командир',100,[(u'Ремонт',100),(u'Навык',89)])
-crew_preview = mod.quick_text(dict(body=u'Танк',crew=[commander,person(u'Механик-водитель',92)]))
+crew_preview = grid_text(dict(body=u'Танк',crew=[commander,person(u'Механик-водитель',92)]))
 assert 'medium/repair.png' in crew_preview and '100%' not in crew_preview
-assert all(x in crew_preview for x in ('roles/30x30/commander.png', 'roles/30x30/driver.png', u'Навык', '89%', '92%'))
+assert all(x in crew_preview for x in ('roles/30x30/commander.png', 'roles/30x30/driver.png', u'На', '89%'))
 assert u'Без навыков' not in crew_preview
 short=dict(commander,skills=commander['skills'][-1:])
-aligned=list(mod.crew_rows([commander,short]))
+aligned=[grid_text(dict(crew=[member])) for member in [commander,short]]
 assert all('89%' in row for row in aligned)
 assert aligned[0].count('<img')>aligned[1].count('<img')
 mixed = [dict(name=k,userName=k,level=v) for k,v in [
@@ -224,29 +237,27 @@ def join(i, mode):
     sys.modules['account_helpers'] = Obj(getAccountDatabaseID=lambda: i)
     mod._active = m = mod.Room(view, mode)
     m.tick()
-    assert not m.warned and m.read(str(i))
+    assert not m.warned and read(m,str(i))
     return m
 
 
 for mode in ('train', 'special', 'fort','comp7','squad'):
     a = join(1, mode)
     b = join(2, mode)
-    assert b.read('1')
-    text = mod.complex_text(b.read('1')).decode('utf8')
-    assert not hasattr(mod,'player_tooltip') and not hasattr(mod,'tooltip')
-    assert all(x in text for x in (u'Готов', 'roles/30x30/commander.png', u'Тест', u'rammer.png'))
-    assert u'Навык' in b.read('1')[1] and u'89%' in text
-    assert not hasattr(b, 'open')
-    assert u'Обновлено' in text
-    if mode == 'fort':
-        source = [dict(player=dict(dbID=i, userName=n, fullName=n)) for i,n in sorted(names.items())]
-        source.append(dict(player=None))
-        send = mod.fort_tooltips(lambda view, restricted, slots: slots)
-        rendered = send(view, True, source)
-        assert all('roles/30x30/commander.png' in slot['player']['fullName'].decode('utf8') for slot in rendered[:2])
-        assert 'rammer.png' in rendered[0]['player']['fullName']
-        assert source[0]['player']['fullName'] == 'Player' and rendered[-1]['player'] is None
-        assert send(Obj(), True, source) is source
+    title,body = read(b,'1')
+    assert all(x in title+body for x in (u'Готов','roles/30x30/commander.png','rammer.png','89%'))
+    events=[]
+    def receive_preview(pid,html,kit):
+        events.append((html.decode('utf8')+u''.join(kit['cells'] if kit else [])) if html else None)
+    mod._roster_ui=ctm_roster
+    ctm_roster._launcher=Obj(flashObject=Obj(as_previewMode=lambda kind:None,as_preview=receive_preview))
+    ctm_roster.preview_room(b)
+    if mode in ('fort','train','special'):
+        b.hover('1')
+        b.refresh_tooltips()
+        assert len(events)==1 and 'rammer.png' in events[0] and 'commander.png' in events[0]
+        b.hover('')
+        events[:]=[]
     if mode == 'special':
         send=mod.special_order(lambda v,t,a,rows:rows)
         raw=[dict(dbID=2),dict(dbID=1)]
@@ -259,63 +270,43 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         mod.roster(view,mode,positions)
         assert positions['2']['group']=='reserve' and positions['2']['slot']==1
         del view._ctm_order
-        tips=[]
-        mod._roster_ui=Obj(special_tip=lambda pid,html,m,state:tips.append((pid,html)) or True)
         first=b.names.pop('1')
-        b.special_hover('1')
-        assert tips.pop()==('1',u'Загрузка данных…')
+        b.hover('1')
+        assert events.pop()==u'Загрузка данных…'
         b.names['1']=first
         b.refresh_tooltips()
         b.refresh_tooltips()
-        assert len(tips)==1 and 'rammer.png' in tips[0][1]
-        previous_name=b.names['1']
+        assert len(events)==1 and 'rammer.png' in events[0]
         b.names['1']=('Player',None,False)
         b.refresh_tooltips()
-        assert len(tips)==2 and u'Танк не выбран' in tips[-1][1]
-        b.names['1']=previous_name
+        assert len(events)==2 and u'Танк не выбран' in events[-1]
+        b.names['1']=first
         b.refresh_tooltips()
-        assert len(tips)==3 and 'rammer.png' in tips[-1][1]
-        b.special_hover('')
+        assert len(events)==3 and 'rammer.png' in events[-1]
+        b.hover('')
         b.refresh_tooltips()
-        assert len(tips)==3
-        mod._roster_ui=None
-    if mode == 'train':
-        def training_rows(view):
-            return dict(listData=[dict(dbID=1, userName='Player', fullName='Player [CLAN]'),
-                                  dict(dbID=2, userName='Player_2', fullName='Player_2'),
-                                  dict(dbID=999, userName='Guest', fullName='Guest')])
-        make_rows = mod.account_tooltips(training_rows)
-        own = make_rows(view)['listData']
-        assert 'Player [CLAN]' in own[0]['fullName'] and own[0]['userName'] == 'Player'
-        assert 'rammer.png' in own[0]['fullName'] and '<img' in own[0]['fullName']
-        assert u'Навык' in own[0]['fullName'].decode('utf8')
-        assert 'roles/30x30/commander.png' in own[1]['fullName'].decode('utf8')
-        assert own[2]['fullName'] == 'Guest'
-        refreshed = []
-        view._showRosters = lambda *a: refreshed.append(make_rows(view))
-        b.refresh_tooltips()
-        b.refresh_tooltips()
-        assert len(refreshed) == 1
-        # A local update and the normalized server response must not dismiss hover.
-        before = b.cards[b.player]
-        echo = json.loads(json.dumps(before[1]))
-        echo['age'] = 0
-        echo['excluded'] = False
-        for device in echo['setup']['optDevices']:
-            device['count'] = None
-        peer = dict(b.cards['1'][1], age=0)
-        b.receive(b.room, b.sent, Obj(responseCode=200, body=json.dumps({'1':peer, b.player:echo})))
-        assert b.cards[b.player] is before and len(refreshed) == 1
-        del view._showRosters
+        assert len(events)==3
     if mode in ('squad', 'comp7'):
-        # The Wulf view owns both hover and dismissal. No DialogsInterface or HTTP call.
-        loaded = []
-        def tooltip_window(info, parent):
-            assert not info.isSpecial and parent is view
-            return Obj(load=lambda: loaded.append(info), text=info.tooltip.decode('utf8'))
-        sys.modules['gui.impl'] = Obj(__path__=[], backport=Obj(
-            createTooltipData=Obj, BackportTooltipWindow=tooltip_window))
+        loaded=[]
+        class Content(object):
+            def __init__(self,settings): pass
+            def _onShown(self): pass
+            def _onHidden(self): pass
+        class Window(object):
+            def __init__(self,settings):
+                assert settings.parent is view
+                self.content=settings.content
+            def load(self):
+                loaded.append(self)
+                self.content._onShown()
+                self.text=events[-1]
+        sys.modules['frameworks']=Obj(__path__=[])
+        sys.modules['frameworks.wulf']=Obj(Window=Window,WindowFlags=Obj(TOOLTIP=1),WindowSettings=Obj,
+            ViewModel=Obj,ViewSettings=lambda layout:Obj())
+        sys.modules['gui.impl']=Obj(__path__=[])
+        sys.modules['gui.impl.pub']=Obj(ViewImpl=Content)
         sys.modules['gui.impl.gen'] = Obj(R=Obj(views=Obj(
+            common=Obj(tooltip_window=Obj(backport_tooltip_content=Obj(BackportTooltipContent=lambda:1))),
             lobby=Obj(platoon=Obj(WTRTooltip=lambda: 51)))))
         common = Obj(getClanTag=lambda: 'CLAN', getRating=lambda: 8100, getName=lambda: 'Player')
         slot = Obj(getSlotId=lambda: 3, getIsEmpty=lambda: False,
@@ -352,16 +343,12 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         sys.modules['helpers.gui_utils'] = Obj(getMouseScreenPosition=lambda:mouse.position)
         sys.modules['GUI'] = Obj(mcursor=lambda:mouse, screenResolution=lambda:(2560,1440))
         events = []
-        def own_tip(info,parent):
-            assert parent is win
-            return Obj(load=lambda:events.append(info.tooltip),destroy=lambda:events.append(None))
-        sys.modules['gui.impl'].backport.BackportTooltipWindow=own_tip
         win = Obj(globalPosition=(870,480),size=(820,485),isFocused=True,isHidden=lambda:False)
         panel.getParentWindow = lambda:win
         model.getSlots = lambda:slots
         mod._horizontal.poll()
         mod._horizontal.poll()
-        assert len(events)==1 and 'Player [CLAN]' in events[0] and 'rammer.png' in events[0]
+        assert len(events)==1 and 'Player' in events[0] and 'rammer.png' in events[0]
         # Brief slot refresh and a changed setup must not hide/recreate the window.
         model.getSlots = lambda:[]
         mod._horizontal.poll()
@@ -370,8 +357,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         old=b.cards['1']
         b.cards['1']=(old[0],dict(old[1],excluded=True))
         mod._horizontal.poll()
-        mod._horizontal.poll()
-        assert len(events)==3 and events[1] is None and u'Не подходит' in events[-1].decode('utf8')
+        b.refresh_tooltips()
+        assert len(events)==2 and u'Не подходит' in events[-1]
         b.cards['1']=old
         mouse.position = (0.85, 0)
         mod._horizontal.poll()
@@ -381,14 +368,13 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         model.getSlots = lambda:[slot]
         sys.modules['helpers'].dependency = previous
         del sys.modules['GUI'], sys.modules['helpers.gui_utils']
-        sys.modules['gui.impl'].backport.BackportTooltipWindow=tooltip_window
         create = mod.squad_tooltip(lambda *args: 'original')
         panel.getParentWindow = lambda: view
         event = Obj(contentID=51, getArgument={'slotId':'3.0'}.get)
         hover = create(panel, event).text
-        assert len(loaded) == 1 and hover.startswith('{HEADER}<font') and 'Player [CLAN]' in hover
-        assert 'roles/30x30/commander.png' in hover and u'Тест' in hover and '<img' in hover and 'rammer.png' in hover
-        assert 'WTR 8100' in hover and u'Навык' in hover and u'Модуль' not in hover
+        assert len(loaded) == 1 and hover.startswith('<font') and 'Player' in hover
+        assert 'roles/30x30/commander.png' in hover and '<img' in hover and 'rammer.png' in hover
+        assert 'WTR 8100' in hover and '89%' in hover and u'Модуль' not in hover
         populate = mod.enable_squad_hover(lambda *args: 7)
         common.setRating = lambda x: setattr(common, 'getRating', lambda: x)
         assert populate(panel, '1', True, {}, {}, slot) == 7
@@ -412,10 +398,17 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert create(panel, Obj(contentID=51, getArgument={'slotId':4}.get)) == 'original'
         slot.getIsEmpty = lambda: True
         assert create(panel, event) == 'original' and len(loaded) == 5
-    assert u'Не готов' in b.read('2')[0]
+        loaded[0].content._onHidden()
+        assert b.hovered==b.player
+        loaded[-1].content._onHidden()
+        assert b.hovered is None and events[-1] is None
+    ctm_roster.preview_room(None)
+    ctm_roster._launcher=None
+    mod._roster_ui=None
+    assert u'Не готов' in read(b,'2')[0]
     players[2].isReady = True
     b.tick()
-    assert u'Не готов' not in b.read('2')[0]
+    assert u'Не готов' not in read(b,'2')[0]
     players[2].isReady = False
     stamp, card = b.cards['1']
     # Missing or partial responses must not discard a recent matching setup.
@@ -432,19 +425,16 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     b.cards['1'][1]['_crew_at']=stamp-26
     assert b.state('1')[-1] is None
     b.cards['1'] = (stamp-26, card)
-    if mode == 'train':
-        assert u'Загрузка' in make_rows(view)['listData'][0]['fullName'].decode('utf8')
-    assert u'Навык' not in b.read('1')[1]
-    assert u'Загрузка' in b.read('1')[1]
+    assert '89%' not in read(b,'1')[1]
+    assert u'Загрузка' in read(b,'1')[1]
     b.waiting['1'] = (b.waiting['1'][0], 0)
-    assert u'Комплектация не передана' in b.read('1')[1]
-    assert 'rammer.png' not in b.read('1')[1]
-    assert u'Комплектация не передана' in b.read('1', persistent=True)[1]
+    assert u'Комплектация не передана' in read(b,'1')[1]
+    assert 'rammer.png' not in read(b,'1')[1]
     b.receive(b.room,b.sent,Obj(responseCode=200,body=json.dumps({'1':dict(card,age=0)})))
-    assert 'rammer.png' in b.read('1')[1]
+    assert 'rammer.png' in read(b,'1')[1]
     tank.intCD += 1
     b.tick()
-    assert u'Навык' not in b.read('1')[1]
+    assert '89%' not in read(b,'1')[1]
     a.close()
     b.retry_after = 0
     b.tick()
@@ -459,12 +449,12 @@ room.sent = time.time()
 room.names = {'1':('Player', 788, True)}
 requests = []
 sys.modules['BigWorld'].fetchURL = lambda *args: requests.append(args)
-assert u'Загрузка' in room.read('1')[1]
-room.read('1')
+assert u'Загрузка' in read(room,'1')[1]
+read(room,'1')
 assert len(requests)==1 and requests[0][0].endswith('/v1/roster')
 assert json.loads(requests[0][-1]) == dict(cards={'1':788},room=room.room)
 room.names['1'] = ('Player', 789, True)
-room.read('1')
+read(room,'1')
 def answer(index, **kw):
     query=json.loads(requests[index][-1])
     if 'cards' in query:
@@ -475,25 +465,25 @@ def answer(index, **kw):
 answer(0,cd=788,age=0,body='Late\nold',snapshot=True)
 assert not room.snapshots and not room.cards
 answer(1,cd=789,age=80000,body='Garage\ninfo',snapshot=True,setup=card['setup'])
-header, content = room.read('1')
+header, content = read(room,'1')
 assert u'Снимок ангара' not in header and 'rammer.png' in content and len(requests)==2
 room.receive(room.room,room.sent,Obj(responseCode=200,body=json.dumps({'1':dict(card,cd=789,age=0)})))
-header, content = room.read('1')
-assert u'Снимок ангара' not in header and u'Навык' in content and len(requests)==2
+header, content = read(room,'1')
+assert u'Снимок ангара' not in header and '89%' in content and len(requests)==2
 room.cards.clear()
 room.names['1'] = ('Player', None, True)
-room.read('1')
+read(room,'1')
 assert len(requests)==3 and requests[-1][0].endswith('/v1/roster')
 answer(2,cd=789,age=0,body='Current\ninfo',setup=card['setup'])
-assert 'rammer.png' in room.read('1')[1]
+assert 'rammer.png' in read(room,'1')[1]
 room.names['1'] = ('Player', 790, True)
-room.read('1')
+read(room,'1')
 requests[-1][1](Obj(responseCode=404))
 assert requests[-1][0].endswith('/v1/roster')
 room.lookups['1',790]=(790,time.time()-5)
-room.read('1')
+read(room,'1')
 answer(-1,cd=790,age=0,body='Retry',snapshot=True,setup=card['setup'])
-assert u'Снимок ангара' not in room.read('1')[0] and room.state('1')[6]
+assert u'Снимок ангара' not in read(room,'1')[0] and room.state('1')[6]
 room.lookups.clear()  # Start a new hover burst after the previous four requests.
 room.names['1'] = ('Player', 792, True)
 live_setup=dict(optDevices=[dict(icon='rammer')])
@@ -501,15 +491,15 @@ room.cards['1']=(time.time(),dict(cd=792,body='Tank',setup=live_setup))
 before=len(requests)
 room.lookup_card('1')
 assert len(requests)==before
-room.read('1')
-room.read('1')
+read(room,'1')
+read(room,'1')
 assert len(requests)==before+1 and json.loads(requests[-1][-1])==dict(room='hangar',cards={'1':792})
 answer(-1,cd=792,age=900,body='Tank',snapshot=True,crew=[commander],setup={})
 assert room.state('1')[7]==[commander] and room.state('1')[4]==live_setup
-room.read('1')
+read(room,'1')
 assert len(requests)==before+1
 room.names['1'] = ('Player', 791, True)
-room.read('1')
+read(room,'1')
 mod._active = None
 answer(-1,cd=791,body='Late\ninfo')
 assert ('1',791) not in room.snapshots
@@ -620,16 +610,16 @@ def check_early_session():
             events.append((layer,criteria))
             return view
         ctm_roster.app=lambda:Obj(containerManager=Obj(getView=get_view))
-        mod.Room.tick=lambda room:ctm_roster.special_listener(room.special_hover)
+        mod.Room.tick=lambda room:ctm_roster.preview_room(room)
         mod.existing_special()
         restored=mod._active
         mod.existing_special()
         assert restored is mod._active and restored.view is view and restored.kind=='special'
-        launcher.flashObject=Obj(as_specialEnabled=events.append,as_acceptKeys=lambda:False)
+        launcher.flashObject=Obj(as_previewMode=events.append,as_acceptKeys=lambda:False)
         launcher._populate()
-        assert events==[(7,{'alias':'special'}),True],events
+        assert events==[(7,{'alias':'special'}),'special'],events
         restored.close()
-        assert events[-1] is False and ctm_roster._special_listener is None
+        assert events[-1]=='' and ctm_roster._preview_room is None
     finally:
         mod._active,mod._roster_ui,ctm_roster.app,mod.Room.tick=previous
         for k,v in saved.items():
@@ -903,7 +893,7 @@ for variant in mod.VARIANTS:
             x,w=positions[i]
             assert boxes[k]==[x,1,w,40]
 large_card=dict(body='Demo',crew=[person(u'Заряжающий',100,[(u'Ремонт',100)]*12)]*8,setup=dict(shells=[dict(name='AP',icon='ARMOR_PIERCING',count=25)]*6))
-preview_grid=ctm_roster.special_preview(mod,('Test',1,True,'Tank',large_card['setup'],False,False,large_card['crew']))
+preview_grid=ctm_roster.preview_grid(mod,('Test',1,True,'Tank',large_card['setup'],False,False,large_card['crew']))
 height,members=panel.kit_data(large_card)
 cells,rects,slots,filled=ctm_roster.kit_summary(mod,large_card,members)
 assert preview_grid['height']==height and preview_grid['cells']==cells and preview_grid['rects']==rects

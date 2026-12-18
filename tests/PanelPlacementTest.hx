@@ -1,19 +1,27 @@
 class PanelPlacementTest {
     static function main(){
         for(sw in [420,947,1366,1920])for(sh in [220,696,1080]){
-            for(x in [0,sw-245])for(y in [0,Std.int(sh/2),sh-20]){
-                var p=PanelPlacement.preview(sw,sh,532,296,x,y,x+245,y+20);
+            for(x in 0...sw+1)for(y in [0,Std.int(sh/2),sh-20]){
+                var p=PanelPlacement.preview(sw,sh,532,296,x,y,y+20);
                 if(p.scale<=0 || p.scale>1 || p.x<5 || p.y<5 ||
                    p.x+532*p.scale>sw-4.99 || p.y+296*p.scale>sh-4.99)
                     throw "preview outside viewport";
             }
         }
-        if(PanelPlacement.preview(1894,1392,532,158,585,447,829,467).x+532>829)
-            throw "scaled stage must preserve right edge";
-        var tip=PanelPlacement.preview(947,696,532,158,585,447,829,467);
-        if(tip.x+532>829 || tip.y<467)throw "right row preview";
-        if(PanelPlacement.preview(947,696,532,260,585,447,829,467).y+260>=447)
-            throw "tall preview must open above row";
+        // Prefer the right even if both sides have room. Switch only at the edge.
+        for(screen in [947,1366,1920]){
+            var lastRight=screen-532-12-5;
+            if(PanelPlacement.preview(screen,696,532,158,lastRight,447,467).x!=lastRight+12)
+                throw "right cursor gap";
+            var x=screen-25;
+            var tip=PanelPlacement.preview(screen,696,532,158,x,447,467);
+            if(tip.x+532!=x-12 || tip.y<467)throw "left cursor gap";
+            if(PanelPlacement.preview(screen,696,532,260,x,447,467).y+260>=447)
+                throw "tall preview must open above row";
+        }
+        if(PanelPlacement.preview(947,696,532,158,430,447,467).x!=410 ||
+           PanelPlacement.preview(947,696,532,158,500,447,467).x!=5)
+            throw "clamp on the roomier side when neither side fits";
         for(scale in [1.0,1.25,1.5,2.0]){
             var x=PanelPlacement.launcherLeft(0,148/scale,140/scale,298/scale,440/scale);
             if(Math.abs(x*scale-448)>scale/2) throw "launcher spacing at scale "+scale;

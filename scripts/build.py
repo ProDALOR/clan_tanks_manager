@@ -26,6 +26,10 @@ def panel_movie(file_name, symbol, required):
     if swf[:3] != 'CWS':
         raise ValueError('Expected compressed Haxe SWF')
     raw = zlib.decompress(swf[8:])
+    # Both movies run in one Scaleform domain. Reject builds with shared helpers.
+    prefix, other = ('CtmBar', 'CtmList') if symbol == 'CtmLauncher' else ('CtmList', 'CtmBar')
+    if any(prefix + part not in raw or other + part in raw for part in ('Placement', 'Cells')):
+        raise ValueError('Scaleform helper classes must be isolated: ' + file_name)
     start = 4 + (5 + 4*(ord(raw[0]) >> 3) + 7)//8
     pos = start
     def tag(code, body):
@@ -66,8 +70,8 @@ try:
             py_compile.compile('client/'+module+'.py', path, module+'.py', doraise=True)
             out.write(path, 'res/scripts/client/gui/mods/'+module+'.pyc')
         out.writestr('res/gui/flash/ctmRoster.swf', panel_movie('ctm-roster.swf','CtmRoster',('as_setPanel','ctmAction','AbstractWindowView')))
-        out.writestr('res/gui/flash/ctmLauncher.swf', panel_movie('ctm-launcher.swf','CtmLauncher',('ctmOpen','AbstractView')))
-        for key in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'tankSand'):
+        out.writestr('res/gui/flash/ctmLauncher.swf', panel_movie('ctm-launcher.swf','CtmLauncher',('ctmOpen','ctmHover','as_previewMode','as_preview','AbstractView')))
+        for key in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'tankSand'):
             out.write('client/tooltip/' + key + '.png', 'res/gui/maps/ctm/' + key + '.png')
 finally:
     os.unlink(path)
