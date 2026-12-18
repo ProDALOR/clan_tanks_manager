@@ -4,33 +4,25 @@ Add-Type -AssemblyName System.Drawing
 $dir = Join-Path $PSScriptRoot '../client/tooltip'
 [void][IO.Directory]::CreateDirectory($dir)
 
-function New-TooltipLabel($key, $text, $width, $height, $size, $color, $badge=$false) {
-    $bmp = [Drawing.Bitmap]::new(2*$width, 2*$height)
+function New-TooltipLabel($key, $text, $size, $color) {
+    $bmp = [Drawing.Bitmap]::new(68, 84)
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.ScaleTransform(2,2)
     $g.TextRenderingHint = 'AntiAliasGridFit'
-    $font = [Drawing.Font]::new('Arial', $size, $(if ($badge) {'Bold'} else {'Regular'}), 'Pixel')
+    $font = [Drawing.Font]::new('Arial', $size, 'Bold', 'Pixel')
     $brush = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($color))
     $fmt = [Drawing.StringFormat]::new()
     $fmt.LineAlignment = 'Center'
     $fmt.FormatFlags = 'NoWrap, NoClip'
-    if ($badge) {
-        $fmt.Alignment = 'Center'
-        $g.FillRectangle($brush, 0, 10, $width, 22)
-        $brush.Color = [Drawing.ColorTranslator]::FromHtml('#14141A')
-    }
-    $g.DrawString($text, $font, $brush, [Drawing.RectangleF]::new(0,0,$width,$height), $fmt)
+    $fmt.Alignment = 'Center'
+    $g.FillRectangle($brush, 0, 10, 34, 22)
+    $brush.Color = [Drawing.ColorTranslator]::FromHtml('#14141A')
+    $g.DrawString($text, $font, $brush, [Drawing.RectangleF]::new(0,0,34,42), $fmt)
     $bmp.Save((Join-Path $dir "$key.png"), [Drawing.Imaging.ImageFormat]::Png)
     foreach ($item in @($fmt,$brush,$font,$g,$bmp)) { $item.Dispose() }
 }
 
-@{optDevices='Оборудование'; consumables='Снаряжение'; shells='Боекомплект'; battleBoosters='Инструкция'}.GetEnumerator() | ForEach-Object {
-    New-TooltipLabel $_.Key $_.Value 116 42 14 '#C0C9D8'
-}
-@{commander='Командир';gunner='Наводчик';driver='Механик-водитель';radioman='Радист';loader='Заряжающий'}.GetEnumerator() | ForEach-Object {
-    New-TooltipLabel $_.Key $_.Value 116 28 12 '#EDF1F7'
-}
-New-TooltipLabel bond 'БОН' 34 42 11 '#BE8CFF' $true
-New-TooltipLabel trophy 'ТР' 34 42 13 '#FFA3CE' $true
-New-TooltipLabel trophyUp 'ТР+' 34 42 12 '#FF79C1' $true
-foreach ($i in 1..3) { New-TooltipLabel "exp$i" "Т$i" 34 42 14 '#FFCD53' $true }
+New-TooltipLabel bond 'БОН' 11 '#BE8CFF'
+New-TooltipLabel trophy 'ТР' 13 '#FFA3CE'
+New-TooltipLabel trophyUp 'ТР+' 12 '#FF79C1'
+foreach ($i in 1..3) { New-TooltipLabel "exp$i" "Т$i" 14 '#FFCD53' }

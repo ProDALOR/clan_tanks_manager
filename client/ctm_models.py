@@ -2,6 +2,61 @@
 """Pure garage filtering. No game state or HTTP."""
 import re
 
+# The player header is available before the first event arrives.
+class RosterColumns(object):
+    def __init__(self, data):
+        items = data['items']
+        width,size,header = data['playerWidth'],data['playerSize'],data['headerSize']
+        colors,version = data['colors'],data['version']
+        def color(v):
+            return isinstance(v,basestring) and re.match(r'^#[a-fA-F0-9]{6}\Z',v)
+        def font(v):
+            return type(v)==int and 10<=v<=14
+        if not (isinstance(items,list) and len(items)<=48 and type(width)==int and 124<=width<=220
+                and font(size) and font(header) and isinstance(version,basestring)
+                and re.match(r'^[0-9a-f]{0,16}\Z',version)
+                and all(color(colors[k]) for k in ('name','neutral','empty','progress','complete',
+                                                    'header','selected','bar','barComplete','track'))):
+            raise ValueError('invalid roster style')
+        self.ids,self.items,self.rules = [],[],{}
+        self.widths = [width]
+        for c in items:
+            if not (isinstance(c['id'],basestring) and c['id'] and c['id'] not in self.rules
+                    and type(c['width'])==int and c['width']>=32 and font(c['size'])
+                    and isinstance(c['label'],basestring) and c['label'] and isinstance(c['icon'],basestring)
+                    and c['format'] in ('auto','ratio','value','percent') and type(c['bar'])==bool
+                    and type(c['sortable'])==bool
+                    and all(type(c['visible'][k])==bool for k in ('roster','web','details'))
+                    and ('color' not in c or color(c['color']))):
+                raise ValueError('invalid roster column')
+            self.rules[c['id']] = c
+            if not c['visible']['roster']:
+                continue
+            self.items.append(c)
+            self.ids.append(c['id'])
+            self.widths.append(c['width'])
+        if self.items and sum(self.widths)!=496:
+            raise ValueError('invalid roster width')
+        self.version,self.player_size,self.colors = version,size,colors
+        items = self.items
+        self.sort_keys = ['']+[c['id'] if c['sortable'] else None for c in items]
+        self.flash = dict(sortable=[k is not None for k in self.sort_keys],widths=self.widths,headerSize=header,auto=[c['format']=='auto' for c in items],
+                          bars=[c['bar'] for c in items],
+                          colors={k:int(colors[k][1:],16) for k in ('header','selected','bar','barComplete','track')})
+
+    def details(self, metrics):
+        for metric in metrics:
+            key = metric.get('id','')
+            rule = self.rules.get(key) or self.rules.get(key.partition(':')[0])
+            if not rule or rule['visible']['details']:
+                yield metric,rule or {}
+
+
+DEFAULT_COLUMNS = RosterColumns(dict(version='',playerWidth=172,playerSize=14,headerSize=12,items=[],
+    colors=dict(name='#87B580',neutral='#F3F5F8',empty='#ABB5C4',progress='#FFB36B',complete='#79E2AC',
+                header='#DDD8C6',selected='#FFC167',bar='#D7B476',barComplete='#89B57D',track='#403E34')))
+
+
 TYPES = [('heavyTank', u'ТТ'), ('mediumTank', u'СТ'), ('lightTank', u'ЛТ'), ('AT-SPG', u'ПТ'), ('SPG', u'САУ')]
 NATIONS = {
     'A': ('usa',u'США'), 'R': ('ussr',u'СССР'), 'G': ('germany',u'Германия'),

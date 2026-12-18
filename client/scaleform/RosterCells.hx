@@ -33,8 +33,18 @@ class RosterCells {
         return value>0 ? value : fallback;
     }
 
+    // Measure the embedded font at its rendered size. Only resize overflowing fields.
+    public static function fitText(f:TextField,available:Int,minSize:Int):Void {
+        var fmt=f.getTextFormat();
+        var size=Std.int(fmt.size);
+        while(size>minSize && f.textWidth>available){
+            fmt.size=--size;
+            f.setTextFormat(fmt);
+        }
+    }
+
     // Keep images out of the text baseline. Reuse the fields when scrolling.
-    public static function layout(clip:Sprite,r:Dynamic):String {
+    public static function layout(clip:Sprite,r:Dynamic,?modes:Array<Dynamic>):String {
         var hint="";
         if(r.slots!=null && r.slots.length>0){
             var g=clip.graphics;
@@ -62,6 +72,7 @@ class RosterCells {
         }
         var x=0;
         var count:Int=r.cells.length;
+        var player=clip.name!=null && clip.name.indexOf("p:")==0;
         for (i in 0...count) {
             var f:TextField=i+1<clip.numChildren ? cast clip.getChildAt(i+1) : field(clip,0,0,32,14);
             var box:Array<Dynamic>=r.rects!=null && i<r.rects.length ? r.rects[i] : null;
@@ -72,8 +83,9 @@ class RosterCells {
             var alignRight=false;
             if(r.detail!=null){
                 if(r.detail.header==true){
-                    alignLeft=i==0 || i%2==0;
-                    if(i==0){x+=8;width-=8;}
+                    alignLeft=true;
+                    x+=8;
+                    width-=8;
                 }else if(i%3==1){
                     alignLeft=true;
                     width-=18;
@@ -108,6 +120,18 @@ class RosterCells {
                 h=dimension(html,'height="',h);
             }
             var indent=alignLeft ? 2 : 0;
+            if(player && !image && w>width-4 && i>=2){
+                fitText(f,width-4,10);
+                var task=i-2;
+                var pct:Int=task<r.bars.length ? r.bars[task] : -1;
+                if(f.textWidth>width-4 && pct>=0 && modes!=null && modes[task]){
+                    var style=f.getTextFormat();
+                    f.text=pct+"%";
+                    f.setTextFormat(style);
+                }
+                w=f.textWidth;
+                h=f.textHeight;
+            }
             if(!image && w>width-indent-4 && f.length>1){
                 var original=f.text;
                 if(clip.name!=null && clip.name.indexOf("set:")==0) hint=original;

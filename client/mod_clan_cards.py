@@ -49,7 +49,7 @@ _start_timer = _batch_timer = None
 _events = []
 _last_upload = None
 _compress_upload = True
-VERSION = '0.7.3'
+VERSION = '0.7.4'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -932,7 +932,6 @@ class Room(object):
         self.player = str(account_helpers.getAccountDatabaseID())
         self.room = self.timer = None
         self.names, self.cards = {}, {}
-        self.warned = False
         self.last = None
         self.description = {}
         self.description_version = self.description_ack = None
@@ -976,8 +975,17 @@ class Room(object):
     def request(self, card, callback):
         post_sync(self.room, self.player, card, callback)
 
+    def clear_cards(self):
+        self.cards.clear()
+        self.vehicle_events.clear()
+        self.lookups.clear()
+        self.snapshots.clear()
+        self.waiting.clear()
+        self.tooltip_state = ()
+
     def close(self):
         import BigWorld
+        self.clear_cards()
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
         if _roster_ui:
@@ -1023,12 +1031,7 @@ class Room(object):
                 self.description = {}
                 self.description_version = self.description_ack = None
                 self.rules = self.rules_key = None
-                self.cards.clear()
-                self.vehicle_events.clear()
-                self.lookups.clear()
-                self.snapshots.clear()
-                self.waiting.clear()
-                self.tooltip_state = ()
+                self.clear_cards()
             for pid, (event_cd, stamp) in self.vehicle_events.items():
                 if pid not in names or time.time()-stamp > 8:
                     del self.vehicle_events[pid]
@@ -1134,8 +1137,7 @@ class Room(object):
                     self.lookup_card(pid)
             self.refresh_tooltips()
         except Exception:
-            if not self.warned:
-                self.warned = True
+            pass
 
     def receive(self, room, sent, response, version=None):
         if self is not _active or room != self.room or sent != self.sent:
@@ -1172,10 +1174,7 @@ class Room(object):
                 if pid not in self.names or time.time()-stamp >= 25:
                     del self.cards[pid]
             self.refresh_tooltips()
-            self.warned = False
         except Exception:
-            if not self.warned:
-                self.warned = True
             self.retry_after = time.time() + 3
 
     def lookup_card(self, pid, hover=False):
@@ -1698,7 +1697,6 @@ class ClanRoom(object):
         self.player = account_id()
         self.timer = None
         self.names, self.roles = {},{}
-        self.warned = False
         self.room = 'hangar'
         self.clan = u''
         self.presence = {}
@@ -1707,6 +1705,7 @@ class ClanRoom(object):
         self.signals = set()
         self.busy = set()
         self.next_presence = self.next_members = self.updated = 0
+        self.stale = False
         self.presence_retry = 3
         self.arrivals = {}
         self.pending = False
@@ -1902,17 +1901,26 @@ class ClanRoom(object):
                 data = json.loads(response.body)
                 if not isinstance(data,dict):
                     return failed()
+                layout = data.pop('columns',None)
                 changed_scores = data.pop('progress',None)
                 merged = dict(self.presence,**data)
                 if not isinstance(merged.get('rooms'),list) or not isinstance(merged.get('players'),dict):
                     return failed()
+                if layout is not None:
+                    self.panel.set_columns(layout)
                 self.presence_retry = 3
                 self.updated = time.time()
-                if merged != self.presence:
-                    if merged.get('revision') != self.presence.get('revision'):
-                        self.panel.next_check = 0
-                    self.presence = merged
+                if merged.get('revision') != self.presence.get('revision'):
+                    self.panel.changed_scores.update(self.panel.children)
+                    self.panel.changed_scores.update(self.panel.cache)
+                regroup = any(k in data for k in ('rooms','players','ids'))
+                self.presence = merged
+                if regroup:
                     self.group_members()
+                if self.stale:
+                    self.stale = False
+                    self.panel.last = None
+                if regroup or layout is not None or self.panel.last is None:
                     self.panel.refresh()
                 if isinstance(changed_scores,list):
                     if changed_scores:
@@ -1947,9 +1955,8 @@ class ClanRoom(object):
                     return
                 self.next_members = now+(30 if self.listeners else 5)
                 changed = True
-            if self.updated and now-self.updated>25:
-                self.presence = {}
-                self.updated = 0
+            if self.updated and now-self.updated>25 and not self.stale:
+                self.stale = True
                 self.panel.last = None
                 changed = True
             if changed:
@@ -1962,8 +1969,7 @@ class ClanRoom(object):
                 self.request_presence()
             self.panel.poll()
         except Exception:
-            if not self.warned:
-                self.warned = True
+            pass
 
 
 def toggle_clan():
@@ -2153,7 +2159,10 @@ def reload_icons(epoch):
 
 
 def disconnected(*args, **kwargs):
-    global _perk_icons, _reconnecting
+    global _perk_icons, _reconnecting, _progress_sent, _progress_request, _last_upload, _last_sent
+    _progress_sent = _progress_request = _last_upload = None
+    _last_sent = 0
+    _export_due.clear()
     _perk_icons = None
     _reconnecting = True
     global _room_signal, _visit, _after_battle, _result_due

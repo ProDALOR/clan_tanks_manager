@@ -71,7 +71,7 @@ try:
             out.write(path, 'res/scripts/client/gui/mods/'+module+'.pyc')
         out.writestr('res/gui/flash/ctmRoster.swf', panel_movie('ctm-roster.swf','CtmRoster',('as_setPanel','ctmAction','AbstractWindowView')))
         out.writestr('res/gui/flash/ctmLauncher.swf', panel_movie('ctm-launcher.swf','CtmLauncher',('ctmOpen','ctmHover','as_previewMode','as_preview','AbstractView')))
-        for key in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'tankSand'):
+        for key in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3'):
             out.write('client/tooltip/' + key + '.png', 'res/gui/maps/ctm/' + key + '.png')
 finally:
     os.unlink(path)

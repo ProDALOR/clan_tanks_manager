@@ -360,7 +360,7 @@ class CtmRoster extends AbstractWindowView {
             return;
         }
         dismiss();
-        if(key.indexOf("event:")==0)return;
+        if(key.indexOf("event:")==0 || (key.indexOf("sort:")==0 && !slot.buttonMode))return;
         if(key.indexOf("p:")==0) report();
         if(key!="") send("click",key);
     }
@@ -392,7 +392,6 @@ class CtmRoster extends AbstractWindowView {
     private var hint:TextField;
     // Match the fixed row pool. No Dictionary keys or deletes on GFx display objects.
     private var rowHints:Array<String>=[];
-    private var headerHints:Array<String>=[];
     private static function chevron(g:flash.display.Graphics,x:Float,y:Float,open:Bool,color:UInt):Void {
         g.lineStyle(1.4,color);
         if(open){
@@ -452,20 +451,13 @@ class CtmRoster extends AbstractWindowView {
         var text:String=hints[hints.length==2 && row.mouseX>=rowWidth/2 ? 1 : 0];
         if(rowHints[index]==text && hint!=null && hint.visible)return;
         rowHints[index]=text;
-        showHint(row);
+        displayHint(row,text);
     }
 
     private function hideHint():Void {
         if(hint!=null)hint.visible=false;
     }
-    private function showHint(row:Sprite):Void {
-        var index=list.indexOf(row);
-        var source=index>=0 ? rowHints : headerHints;
-        if(index<0)index=headers.indexOf(row);
-        if(index<0)return;
-        displayHint(row,source[index]);
-    }
-    private function displayHint(row:Sprite,text:String):Void {
+    private function displayHint(row:Sprite,text:String,header:Bool=false):Void {
         if(text==null || text=="")return;
         if(hint==null){
             hint=RosterCells.field(pane,0,0,rowWidth,13);
@@ -475,6 +467,10 @@ class CtmRoster extends AbstractWindowView {
             hint.borderColor=0x655d48;
             hint.multiline=hint.wordWrap=true;
         }
+        var fmt=hint.defaultTextFormat;
+        fmt.size=header ? columns.headerSize : 13;
+        fmt.color=header ? columns.colors.header : 0xeee9d9;
+        hint.defaultTextFormat=fmt;
         hint.width=rowWidth;
         hint.text=text;
         hint.width=Math.min(rowWidth,hint.textWidth+12);
@@ -482,14 +478,17 @@ class CtmRoster extends AbstractWindowView {
         hint.x=Math.min(row.x,rowWidth+SIDE_PAD-hint.width);
         var below=row.y+(row.numChildren>0 ? row.getChildAt(0).height : 20)+2;
         hint.y=below+hint.height<bodyHeight ? below : row.y-hint.height-1;
+        pane.setChildIndex(hint,pane.numChildren-1);
         hint.visible=true;
     }
     private function entered(e:MouseEvent):Void {
         var row:Sprite=cast e.currentTarget;
         var index=list.indexOf(row);
-        if(index>=0 && taskHints[index]!=null)taskMove(e); else showHint(row);
+        if(index>=0){
+            if(taskHints[index]!=null)taskMove(e); else displayHint(row,rowHints[index]);
+        }
         if(row.name=="" || row.name.indexOf("event:")==0) return;
-        if(list.indexOf(row)>=0) row.getChildAt(0).alpha=row.name.indexOf("kit:")==0 ? 0 : HOVER_ALPHA;
+        if(index>=0) row.getChildAt(0).alpha=row.name.indexOf("kit:")==0 ? 0 : HOVER_ALPHA;
         else menuState(row,true);
     }
     private function left(e:MouseEvent):Void {
@@ -664,6 +663,10 @@ class CtmRoster extends AbstractWindowView {
     }
 
     private static inline var TASK_TOGGLE=20;
+    private var columns:Dynamic;
+    private var headerOrder:Int=-2;
+    private var descending:Bool;
+    private var headerLabels:Array<Dynamic>;
     private var headers:Array<Sprite> = [];
     // Use the lobby skins without attaching the native table controller.
     private function sortSkin(slot:Sprite,symbol:String,w:Int):Void {
@@ -675,9 +678,14 @@ class CtmRoster extends AbstractWindowView {
     }
 
     private function sortHeaders(data:Dynamic):Void {
+        if(data.labels==null && headerOrder==data.sortColumn && descending==data.descending)return;
+        headerOrder=data.sortColumn;
+        descending=data.descending;
+        if(data.labels!=null)headerLabels=data.labels;
         var x=SIDE_PAD;
-        for(i in 0...6){
-            var w=i==0 ? 174 : i==5 ? 54-TASK_TOGGLE : 72;
+        var widths:Array<Dynamic>=columns.widths;
+        for(i in 0...widths.length){
+            var w:Int=widths[i];
             if(headers.length<=i){
                 var slot=new Sprite();
                 slot.x=x;
@@ -688,7 +696,10 @@ class CtmRoster extends AbstractWindowView {
                 slot.addEventListener(MouseEvent.ROLL_OVER,function(e){
                     var target:Sprite=cast e.currentTarget;
                     target.getChildByName("hover").visible=true;
-                    showHint(target);
+                    var index=headers.indexOf(target);
+                    if(index<0)return;
+                    var direction=index==headerOrder ? (descending ? " · по убыванию" : " · по возрастанию") : "";
+                    displayHint(target,headerLabels[index]+direction,true);
                 });
                 slot.addEventListener(MouseEvent.ROLL_OUT,function(e){
                     var target:Sprite=cast e.currentTarget;
@@ -713,37 +724,36 @@ class CtmRoster extends AbstractWindowView {
                 hover.graphics.drawRect(0,0,w-1,20);
                 hover.graphics.endFill();
                 slot.addChild(hover);
-                RosterCells.field(slot,0,0,w,12).name="caption";
+                RosterCells.field(slot,0,0,26,11).name="symbol";
                 slot.addChild(new Sprite()).name="arrow";
                 headers.push(slot);
                 pane.addChild(slot);
             }
             var h=headers[i];
             var active=data.sortColumn==i;
-            var caption:TextField=cast h.getChildByName("caption");
-            var title:String=data.labels[i];
-            h.visible=title!="" || active;
-            h.mouseEnabled=h.buttonMode=h.visible;
-            headerHints[i]=title;
+            h.buttonMode=columns.sortable[i];
             h.getChildByName("pressed").visible=active;
-            caption.textColor=active ? 0xffc167 : 0xddd8c6;
-            caption.text=title;
-            caption.height=20;
-            var compact=i==5;
-            var available=w-(active && !compact ? 18 : 6);
-            var n=title.length;
-            while(caption.textWidth>available && n>1)caption.text=title.substr(0,--n)+"…";
-            caption.width=available+4;
-            caption.x=Math.round((w-(active && !compact ? 14 : 0)-caption.textWidth-4)/2);
-            caption.y=Math.round((16-caption.textHeight)/2);
+            var compact=w<42;
+            if(data.headerIcons!=null){
+                var icon:String=data.headerIcons[i];
+                var symbol:TextField=cast h.getChildByName("symbol");
+                var size=i==0 ? 20 : icon.indexOf('height="14"')>=0 ? 14 : 16;
+                symbol.x=Math.round((w-size)/2)-2;
+                symbol.y=(20-size)/2-2;
+                symbol.text="";
+                symbol.htmlText=icon;
+            }
+            var glyph=h.getChildByName("symbol");
+            glyph.transform.colorTransform=active ?
+                new flash.geom.ColorTransform(1,0.81,0.46,1,55,26,0) : new flash.geom.ColorTransform();
             var g=cast(h.getChildByName("arrow"),Sprite).graphics;
             g.clear();
             if(active){
                 var dy=data.descending ? 2 : -2;
-                var ax=compact ? w-5 : w-11;
-                var ay=compact ? 16 : 10;
+                var ax=compact ? w-5 : w-8;
+                var ay=10;
                 var half=compact ? 3 : 4;
-                g.beginFill(0xffbf62);
+                g.beginFill(columns.colors.selected);
                 g.moveTo(ax-half,ay-dy);
                 g.lineTo(ax+half,ay-dy);
                 g.lineTo(ax,ay+dy);
@@ -759,6 +769,11 @@ class CtmRoster extends AbstractWindowView {
         var previous=menuOwner==null ? null : optionsFor(menuOwner.name);
         choices=data.choices;
         directory=data.directory==true;
+        if(directory && data.columns!=null){
+            for(slot in headers) pane.removeChild(slot);
+            headers=[];
+            columns=data.columns;
+        }
         limit=data.limit;
         offset=data.offset;
         paged=limit>0;
@@ -859,23 +874,18 @@ class CtmRoster extends AbstractWindowView {
                 clip.graphics.drawRect(0,3,2,height-6);
                 clip.graphics.endFill();
             }
-            if(r.meter>=0){
-                clip.graphics.beginFill(0x403e34);
-                clip.graphics.drawRect(rowWidth-51,17,28,3);
-                clip.graphics.endFill();
-                clip.graphics.beginFill(r.meter>=100 ? 0x89b57d : 0xd7b476);
-                clip.graphics.drawRect(rowWidth-51,17,28*r.meter/100,3);
-                clip.graphics.endFill();
-            }
             if(clip.name.indexOf("v:")==0){
                 var g=clip.graphics;
                 chevron(g,9,12,r.marked,r.marked ? 0xf1c879 : 0xaaa590);
             }
             var bars:Array<Dynamic>=r.bars;
+            var barX:Float=r.signal!=0 ? columns.widths[0]+3 : 7;
             if(bars!=null)for(j in 0...bars.length){
                 var percent:Int=bars[j];
-                var span=r.signal!=0 ? 72 : rowWidth/bars.length;
-                var x=j*span+(r.signal!=0 ? 177 : 7);
+                var span:Float=r.signal!=0 ? columns.widths[j+1] : rowWidth/bars.length;
+                var x=barX;
+                barX+=span;
+                if(percent<0 || (r.signal!=0 && !columns.bars[j]))continue;
                 var width=span-(r.signal!=0 ? 6 : 14);
                 if(r.detail!=null){
                     var g=clip.graphics;
@@ -900,7 +910,7 @@ class CtmRoster extends AbstractWindowView {
                         g.endFill();
                     }
                 }
-                clip.graphics.beginFill(percent<0 ? 0x333434 : 0x403e34);
+                clip.graphics.beginFill(columns.colors.track);
                 clip.graphics.drawRect(x,17,width,2);
                 clip.graphics.endFill();
                 if(percent>0){
@@ -909,13 +919,13 @@ class CtmRoster extends AbstractWindowView {
                         matrix.createGradientBox(width,2,0,x,17);
                         var colors:Array<UInt>=percent>=100 ? [0x668d62,0xa7cd8b] : [0xb98948,0xf2cf87];
                         clip.graphics.beginGradientFill(flash.display.GradientType.LINEAR,colors,[1,1],[0,255],matrix);
-                    }else clip.graphics.beginFill(percent>=100 ? 0x89b57d : 0xd7b476);
+                    }else clip.graphics.beginFill(percent>=100 ? columns.colors.barComplete : columns.colors.bar);
                     clip.graphics.drawRect(x,17,Math.max(1,Math.round(width*percent/100)),2);
                     clip.graphics.endFill();
                 }
             }
             try {
-                var truncated=RosterCells.layout(clip,r);
+                var truncated=RosterCells.layout(clip,r,directory ? columns.auto : null);
                 rowHints[i]=r.hint!=null ? r.hint : truncated;
             } catch(_:Dynamic){
                 // Keep the row clickable even when GFx cannot render an inline asset.

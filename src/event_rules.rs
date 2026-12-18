@@ -1,6 +1,198 @@
 use super::*;
 use serde_json::Value;
 
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+enum ColumnFormat {
+    #[default]
+    Auto,
+    Ratio,
+    Value,
+    Percent,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema, Hash)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Colors {
+    name: String,
+    neutral: String,
+    empty: String,
+    progress: String,
+    complete: String,
+    header: String,
+    selected: String,
+    bar: String,
+    bar_complete: String,
+    track: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema, Hash)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Visibility {
+    #[serde(default = "enabled")]
+    roster: bool,
+    #[serde(default = "enabled")]
+    details: bool,
+    #[serde(default = "enabled")]
+    web: bool,
+}
+impl Default for Visibility {
+    fn default() -> Self {
+        Self {
+            roster: true,
+            details: true,
+            web: true,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema, Hash)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Column {
+    #[serde(default)]
+    visible: Visibility,
+    #[serde(default = "enabled")]
+    sortable: bool,
+    #[serde(default)]
+    featured: bool,
+    id: String,
+    #[serde(default = "default_width")]
+    width: u16,
+    #[serde(default = "default_size")]
+    size: u8,
+    #[serde(default)]
+    format: ColumnFormat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    #[serde(default = "enabled")]
+    bar: bool,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    icon: String,
+}
+fn default_width() -> u16 {
+    64
+}
+fn default_size() -> u8 {
+    11
+}
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema, Hash)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Columns {
+    player_width: u16,
+    player_size: u8,
+    header_size: u8,
+    items: Vec<Column>,
+    colors: Colors,
+    #[serde(skip_deserializing)]
+    pub version: String,
+}
+
+fn color_ok(v: &str) -> bool {
+    v.len() == 7 && v.starts_with('#') && v.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+impl Columns {
+    fn validate(
+        &mut self,
+        tasks: &Map<String, Display>,
+        metrics: &Map<String, MetricRule>,
+    ) -> Option<()> {
+        use std::hash::{Hash, Hasher};
+        let c = &self.colors;
+        let space = 496u32.checked_sub(self.player_width.into())?;
+        if !(124..=220).contains(&self.player_width)
+            || !(10..=14).contains(&self.player_size)
+            || !(10..=14).contains(&self.header_size)
+            || self.items.len() > 48
+            || self.items.iter().filter(|c| c.featured).count() > 1
+            || self.items.iter().filter(|c| c.visible.roster).count() > (space / 32) as usize
+            || ![
+                &c.name,
+                &c.neutral,
+                &c.empty,
+                &c.progress,
+                &c.complete,
+                &c.header,
+                &c.selected,
+                &c.bar,
+                &c.bar_complete,
+                &c.track,
+            ]
+            .iter()
+            .all(|v| color_ok(v))
+        {
+            return None;
+        }
+        let mut ids = HashSet::new();
+        let mut total = 0u32;
+        for col in &mut self.items {
+            if !ids.insert(&col.id)
+                || !(32..=372).contains(&col.width)
+                || !(10..=14).contains(&col.size)
+                || col.color.as_deref().is_some_and(|v| !color_ok(v))
+            {
+                return None;
+            }
+            let mut parts = col.id.split(':');
+            let kind = parts.next()?;
+            let (label, icon) = if let Some(metric) = metrics.get(kind) {
+                if parts.next().is_some() {
+                    return None;
+                }
+                (&metric.label, &metric.icon)
+            } else {
+                let task = tasks.get(kind)?;
+                if let Some(identity) = parts.next()
+                    && (!key(identity)
+                        || parts.next()?.parse::<u8>().ok()? == 0
+                        || parts.next().is_some())
+                {
+                    return None;
+                }
+                (&task.label, &task.icon)
+            };
+            if col.label.is_empty() {
+                col.label.clone_from(label);
+            }
+            if col.icon.is_empty() {
+                col.icon.clone_from(icon);
+            }
+            if !presentation_ok(&col.label, &col.icon) {
+                return None;
+            }
+            if col.visible.roster {
+                total += u32::from(col.width);
+            }
+        }
+        // Keep a minimum hit area and distribute remaining pixels without rounding drift.
+        let count = self.items.iter().filter(|c| c.visible.roster).count() as u32;
+        let min = 32 * count;
+        let divisor = if total == min { count } else { total - min };
+        let mut used = 0;
+        let mut prev = 0;
+        for col in self.items.iter_mut().filter(|c| c.visible.roster) {
+            used += if total == min {
+                1
+            } else {
+                u32::from(col.width) - 32
+            };
+            let next = used * (space - min) / divisor;
+            col.width = (32 + next - prev) as u16;
+            prev = next;
+        }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hash);
+        self.version = format!("{:x}", hash.finish());
+        Some(())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mapping {
@@ -24,6 +216,7 @@ struct Display {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
+    columns: Columns,
     mapping: Mapping,
     active: String,
     planned: String,
@@ -265,7 +458,8 @@ impl Rules {
 }
 impl Rules {
     fn parse(raw: &str) -> Option<Self> {
-        let r: Self = serde_json::from_str(raw).ok()?;
+        let mut r: Self = serde_json::from_str(raw).ok()?;
+        r.columns.validate(&r.tasks, &r.metrics)?;
         let m = &r.mapping;
         if ![
             &m.identity,
@@ -281,11 +475,6 @@ impl Rules {
         .iter()
         .all(|p| path_ok(p))
             || r.metrics.len() > 16
-            || r.metrics
-                .values()
-                .filter(|v| v.role == Role::Summary)
-                .count()
-                > 1
             || !r.metrics.iter().all(|(id, v)| {
                 key(id)
                     && path_ok(&v.value)
@@ -427,6 +616,19 @@ impl Rules {
 #[derive(Clone, Default)]
 pub struct Catalog(Map<String, Arc<Rules>>);
 impl Catalog {
+    pub(crate) fn active_columns(&self, conn: Option<&Connection>, clan: Option<&str>) -> &Columns {
+        if self.0.keys().any(|key|key!="default")
+            && let (Some(db),Some(tag))=(conn,clan)
+            && let Ok(mut stmt)=db.prepare_cached("SELECT season FROM event_progress WHERE clan=?1 ORDER BY starts DESC,stage DESC,event DESC LIMIT 1")
+            && let Ok(season)=stmt.query_row([tag],|row|row.get::<_,String>(0)) {
+            return self.columns(&season);
+        }
+        self.columns("")
+    }
+    pub(crate) fn columns(&self, season: &str) -> &Columns {
+        &self.get(season).columns
+    }
+
     fn profile(&self, season: &str) -> &str {
         self.0
             .keys()
@@ -441,71 +643,82 @@ impl Catalog {
             .map_or_else(|| FALLBACK.get_or_init(Rules::default), Arc::as_ref)
     }
 }
-fn install(app: &Shared, key: &str, raw: &str) -> Result<bool, String> {
+fn scoring_rules(raw: &str) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(raw).ok()?;
+    v.as_object_mut()?.remove("columns");
+    Some(v)
+}
+fn install(app: &Shared, key: &str, raw: &str, previous: Option<&String>) -> Result<bool, String> {
     let rules = Rules::parse(raw).ok_or("invalid rules")?;
     let (mut catalog, clock) = {
         let db = app.db.lock().unwrap();
         (db.rules.clone(), db.event_clock)
     };
+    let layout_only = catalog.0.contains_key(key)
+        && previous.is_some_and(|old| scoring_rules(old) == scoring_rules(raw));
     catalog.0.insert(key.to_owned(), Arc::new(rules));
     let mut changes = Vec::new();
+    let mut clans = HashSet::new();
     let mut cursor = 0i64;
     let run = || -> rusqlite::Result<bool> {
-        loop {
-            let batch = {
-                let db = app.db.lock().unwrap();
-                let conn = db.disk.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
-                let mut stmt = conn.prepare_cached(
-                    "SELECT rowid,season,payload,data FROM event_progress
+        if !layout_only {
+            loop {
+                let batch = {
+                    let db = app.db.lock().unwrap();
+                    let conn = db.disk.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT rowid,season,payload,data FROM event_progress
                     WHERE rowid>?1 AND instr(season,?2)=1 ORDER BY rowid LIMIT 32",
-                )?;
-                let prefix = if key == "default" { "" } else { key };
-                stmt.query_map(params![cursor, prefix], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-            };
-            if batch.is_empty() {
-                break;
-            }
-            for (row, season, payload, old) in batch {
-                cursor = row;
-                if catalog.profile(&season) != key {
-                    continue;
+                    )?;
+                    let prefix = if key == "default" { "" } else { key };
+                    stmt.query_map(params![cursor, prefix], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+                };
+                if batch.is_empty() {
+                    break;
                 }
-                let input: ProgressUpload =
-                    serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                let score = catalog
-                    .get(&season)
-                    .score(&input)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                let data =
-                    serde_json::to_string(&score).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if old == data {
-                    continue;
+                for (row, season, payload, old) in batch {
+                    cursor = row;
+                    if catalog.profile(&season) != key {
+                        continue;
+                    }
+                    let input: ProgressUpload = serde_json::from_str(&payload)
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    let score = catalog
+                        .get(&season)
+                        .score(&input)
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    let data =
+                        serde_json::to_string(&score).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    if old == data {
+                        continue;
+                    }
+                    let old: api::Score =
+                        serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    if old.metrics.iter().any(|a| {
+                        a.value.is_some()
+                            && (a.id.contains(':')
+                                || catalog.get(&season).metrics.contains_key(&a.id))
+                            && !score
+                                .metrics
+                                .iter()
+                                .any(|b| a.id == b.id && (b.value.is_some() || b.done))
+                    }) {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    changes.push((row, input.clan, data));
                 }
-                let old: api::Score =
-                    serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if old.metrics.iter().any(|a| {
-                    a.value.is_some()
-                        && (a.id.contains(':') || catalog.get(&season).metrics.contains_key(&a.id))
-                        && !score
-                            .metrics
-                            .iter()
-                            .any(|b| a.id == b.id && (b.value.is_some() || b.done))
-                }) {
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
-                changes.push((row, input.clan, data));
             }
         }
         let mut db = app.db.lock().unwrap();
-        if db.event_clock != clock {
+        if !layout_only && db.event_clock != clock {
             return Ok(false);
         }
         let stamp = db.next_event_revision();
@@ -514,7 +727,6 @@ fn install(app: &Shared, key: &str, raw: &str) -> Result<bool, String> {
             .as_mut()
             .ok_or(rusqlite::Error::InvalidQuery)?
             .transaction()?;
-        let mut clans = HashSet::new();
         {
             let mut save =
                 tx.prepare("UPDATE event_progress SET data=?2,revision=?3 WHERE rowid=?1")?;
@@ -523,19 +735,30 @@ fn install(app: &Shared, key: &str, raw: &str) -> Result<bool, String> {
                 clans.insert(clan);
             }
         }
+        let mut affected = HashSet::new();
+        {
+            let mut stmt = tx.prepare_cached("SELECT DISTINCT clan,season FROM event_progress")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if catalog.profile(&row.get::<_, String>(1)?) == key {
+                    affected.insert(row.get::<_, String>(0)?);
+                }
+            }
+        }
         tx.execute(
             "INSERT OR REPLACE INTO event_config VALUES(?,?)",
             params![key, raw],
         )?;
         tx.commit()?;
         db.rules = catalog;
+        for clan in affected {
+            db.event_changes.insert(clan, stamp);
+        }
         for clan in &clans {
             db.mark_progress(clan, None, stamp)
         }
         drop(db);
-        if !clans.is_empty() {
-            app.signal(None)
-        }
+        app.signal(None);
         Ok(true)
     };
     run().map_err(|e| e.to_string())
@@ -586,7 +809,7 @@ pub fn watch_rules(app: &Shared) {
                 continue;
             };
             if previous.get(name) != Some(&raw) {
-                match install(&app, name, &raw) {
+                match install(&app, name, &raw, previous.get(name)) {
                     Ok(true) => {
                         previous.insert(name.to_string(), raw);
                     }
@@ -607,4 +830,43 @@ pub fn watch_rules(app: &Shared) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn layout_is_bounded_and_validated() {
+        let mut profile: Value = serde_json::from_str(DEFAULT).unwrap();
+        for n in 0..=10 {
+            profile["columns"]["items"] = Value::Array(
+                (1..=n)
+                    .map(|i| json!({"id":format!("GAIN_EXP_PROGRESSIVE:12:{i}"),"width":32}))
+                    .collect(),
+            );
+            let layout = Rules::parse(&profile.to_string()).unwrap().columns;
+            assert_eq!(layout.items.len(), n);
+            if n > 0 {
+                assert!(layout.items.iter().all(|c| c.width >= 32));
+                assert_eq!(
+                    layout.items.iter().map(|c| c.width).sum::<u16>() + layout.player_width,
+                    496
+                );
+            }
+        }
+        for invalid in [
+            json!([{"id":"unknown"}]),
+            json!([{"id":"rewards"},{"id":"rewards"}]),
+            json!([{"id":"coupons","color":"#zzz"}]),
+            json!([{"id":"coupons","format":"unknown"}]),
+            json!([{"id":"coupons","size":9}]),
+            json!([{"id":"coupons","width":31}]),
+            json!([{"id":"GAIN_EXP_PROGRESSIVE:bad"}]),
+        ] {
+            profile["columns"]["items"] = invalid;
+            assert!(Rules::parse(&profile.to_string()).is_none());
+        }
+    }
 }

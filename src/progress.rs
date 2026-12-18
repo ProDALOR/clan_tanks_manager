@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 #[path = "event_rules.rs"]
 mod rules;
-pub use rules::{Catalog, watch_rules};
+pub use rules::{Catalog, Columns, watch_rules};
 const RETENTION: u64 = 90 * 86400000;
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS event_progress(
@@ -321,16 +321,19 @@ pub async fn list(
         .map_err(db_err)?;
     let events = stmt
         .query_map([clan], |r| {
+            let season_code: String = r.get(1)?;
             Ok(api::EventInfo {
+                season_code: season_code.clone(),
                 id: r.get(0)?,
-                season: season(&r.get::<_, String>(1)?),
+                season: season(&season_code),
                 title: title(r.get(2)?),
                 dates: dates(conn, r.get(3)?, r.get(4)?)?,
                 revision: format!(
-                    "{}-{}-{}",
+                    "{}-{}-{}-{}",
                     r.get::<_, u64>(5)?,
                     r.get::<_, u64>(6)?,
-                    r.get::<_, String>(0)?
+                    r.get::<_, String>(0)?,
+                    db.rules.columns(&season_code).version
                 ),
             })
         })
@@ -359,10 +362,9 @@ pub async fn list(
         .as_deref()
         .and_then(|v| v.split_once('-'))
         .filter(|(_, suffix)| {
-            event
-                .revision
-                .split_once('-')
-                .is_some_and(|(_, current)| *suffix == current)
+            event.revision.split_once('-').is_some_and(|(_, current)| {
+                suffix.rsplit_once('-').map(|s| s.0) == current.rsplit_once('-').map(|s| s.0)
+            })
         })
         .and_then(|(v, _)| v.parse::<u64>().ok())
         .unwrap_or_default();
@@ -382,6 +384,13 @@ pub async fn list(
     }
     Ok(Json(api::Events {
         events,
+        columns: (after == 0
+            || q.since
+                .as_deref()
+                .and_then(|v| v.rsplit_once('-'))
+                .map(|v| v.1)
+                != event.revision.rsplit_once('-').map(|v| v.1))
+        .then(|| db.rules.columns(&event.season_code).clone()),
         event: Some(event),
         scores: Some(scores),
         ids: (after > 0).then_some(ids),
@@ -427,13 +436,14 @@ pub(super) fn latest_batch<'a>(
                 let mut score: api::Score = serde_json::from_str(&row.get::<_, String>(3)?)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 score.at = row.get(2)?;
+                let season_code: String = row.get(4)?;
                 Ok((
                     row.get::<_, String>(0)?,
                     api::EventStatus {
                         score,
                         title: title(row.get(1)?),
                         dates: row.get(5)?,
-                        season: season(&row.get::<_, String>(4)?),
+                        season: season(&season_code),
                     },
                 ))
             })

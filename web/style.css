@@ -540,14 +540,11 @@ main.wrap{padding-bottom:32px}
 .evScroll .unknown th,.evUnknown,.evState{color:#939ead}
 .evState{font-size:11px;font-weight:400;margin-left:6px}
 .evScroll td{font-variant-numeric:tabular-nums}
-.evScroll .summary .evGauge span{color:#ffac80}
 .evValue{font-weight:600;color:#f0ca85}
 .evGauge span{display:block;white-space:nowrap;font-weight:600}
-.evGauge small{color:#aab3c0;font-size:12px;font-weight:400}
 .evGauge b{margin-left:5px}
 .evPercent{float:right;margin-left:auto;color:#ffad8b}
 .evGauge>div{background:#343c49;border-radius:4px;height:4px;overflow:hidden;margin-top:5px}
-.evGauge>.segmented{height:5px;mask-image:repeating-linear-gradient(90deg,black 0 calc(var(--step) - 2px),transparent calc(var(--step) - 2px) var(--step))}
 .evGauge i{display:block;background:var(--accent);height:100%;border-radius:4px}
 .evGauge.locked span{color:var(--dim)}.evGauge.locked i{background:#8993a2}
 .evScroll .evGauge.finished span{color:var(--green)}.evGauge.finished i{background:var(--green)}

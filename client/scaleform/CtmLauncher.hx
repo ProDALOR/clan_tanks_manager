@@ -201,12 +201,12 @@ class CtmLauncher extends LobbyView {
     }
 
     private var anchor:DisplayObject;
-    private var skin:Sprite;
-    private var icon:TextField;
-    private static inline var ICON="img://gui/maps/ctm/tankSand.png";
+    private var skin:DisplayObject;
+    private var clanIcon:TextField;
+    private var tankIcon:TextField;
 
     // Reserve a fourth cell after the game's own three buttons.
-    private var face:MovieClip;
+    private var targetAlpha:Float=0.8;
     private var gap:Float;
     private var cellWidth:Float;
     private var slots:Array<ChatSlot>=[];
@@ -230,42 +230,36 @@ class CtmLauncher extends LobbyView {
         fitBar(bar);
     }
 
-    // The standalone heavy skin lacks the messenger bar's muted backing.
-    private function createSkin():Sprite {
-        var base=new Sprite();
-        var g=base.graphics;
-        g.beginFill(0x232423);
-        g.drawRoundRect(0,0,50,30,3,3);
-        g.endFill();
-        var gradient=new flash.geom.Matrix();
-        gradient.createGradientBox(48,28,Math.PI/2,1,1);
-        g.beginGradientFill(flash.display.GradientType.LINEAR,
-            [0x555650,0x30322e,0x33342e,0x272925,0x383935],
-            [1,1,1,1,1],[0,20,104,240,255],gradient);
-        g.drawRoundRect(1,1,48,28,2,2);
-        g.endFill();
+    // Take only the decorative layer of a fresh referral button. The live
+    // button and its input, counters and notification logic stay untouched.
+    private function createSkin():DisplayObject {
         try {
-            var domain=flash.system.ApplicationDomain.currentDomain;
-            var cls:Class<Dynamic>=cast domain.getDefinition("UniHeavyBlackStatesUI");
-            face=cast Type.createInstance(cls,[]);
-            face.mouseEnabled=face.mouseChildren=false;
-            face.gotoAndStop("up");
-            face.width=50;
-            face.y=0.5;
-            face.height=29;
-            face.alpha=0.32;
-            base.addChild(face);
-        }catch(_:Dynamic){face=null;}
+            var template:MovieClip=cast Type.createInstance(Type.getClass(anchor),[]);
+            template.stop();
+            var bg=template.getChildByName("bgMc");
+            if(bg!=null && bg.width>0 && bg.height>0)
+                return template.removeChild(bg);
+        }catch(_:Dynamic){}
+        // Keep the launcher usable if the game replaces the messenger skin.
+        var base=new Sprite();
+        base.graphics.beginFill(0x393932);
+        base.graphics.drawRoundRect(0,0,50,30,3,3);
+        base.graphics.endFill();
         return base;
     }
 
+    // MessengerBar's up, over and down frames use 80%, 100% and 60%.
     private function state(label:String):Void {
-        if(face!=null){
-            try {
-                face.alpha=label=="up"?0.32:1;
-                face.gotoAndStop(label);
-            }catch(_:Dynamic){}
-        }else if(skin!=null)skin.alpha=label=="up"?1:0.8;
+        targetAlpha=label=="down" ? 0.6 : label=="over" ? 1 : 0.8;
+        button.addEventListener(Event.ENTER_FRAME,fadeSkin);
+    }
+
+    private function fadeSkin(_:Event):Void {
+        var delta=targetAlpha-skin.alpha;
+        if(Math.abs(delta)<0.015){
+            skin.alpha=targetAlpha;
+            button.removeEventListener(Event.ENTER_FRAME,fadeSkin);
+        }else skin.alpha+=delta*0.4;
     }
 
     // Undo only properties that still carry our values. A game relayout wins.
@@ -330,11 +324,10 @@ class CtmLauncher extends LobbyView {
     private var host:flash.display.Stage;
 
     public function as_reloadIcon():Void {
-        if(icon!=null){
-            icon.text="";
-            // Preserve the artwork's sand tones and leave room for the native bevel.
-            icon.htmlText='<img src="'+ICON+'" width="34" height="20"/>';
-        }
+        if(clanIcon==null) return;
+        clanIcon.text=tankIcon.text="";
+        clanIcon.htmlText='<img src="img://gui/maps/icons/buttons/clan_list.png" width="23" height="18"/>';
+        tankIcon.htmlText='<img src="img://gui/maps/icons/library/tank.png" width="34" height="20"/>';
     }
 
     private function attach(e:Event):Void {
@@ -349,6 +342,8 @@ class CtmLauncher extends LobbyView {
 
     private function detachButton():Void {
         check.stop();
+        button.removeEventListener(Event.ENTER_FRAME,fadeSkin);
+        if(skin!=null)skin.alpha=0.8;
         restoreBar();
         if(anchor!=null) anchor.removeEventListener(Event.REMOVED_FROM_STAGE,lostAnchor);
         anchor=null;
@@ -411,19 +406,25 @@ class CtmLauncher extends LobbyView {
         anchorWidth=anchor.width; anchorHeight=anchor.height;
         if(skin==null){
             skin=createSkin();
+            skin.alpha=0.8;
             button.addChild(skin);
-            icon=new TextField();
-            icon.mouseEnabled=icon.selectable=false;
-            icon.width=40; icon.height=26;
-            button.addChild(icon);
+            clanIcon=RosterCells.field(button,0,0,29,11);
+            tankIcon=RosterCells.field(button,0,0,40,11);
         }
         if(button.parent!=bar) as_reloadIcon();
         cellWidth=w;
         skin.width=w;
         skin.height=h;
+        var bounds=skin.getBounds(button);
+        skin.x-=bounds.left;
+        skin.y-=bounds.top;
         button.scrollRect=new flash.geom.Rectangle(0,0,w,h);
-        icon.x=Math.round((w-38)/2);
-        icon.y=Math.round((h-24)/2);
+        // Overlap only the transparent margins. Each field has a 2px gutter.
+        var cx=Math.round(w/2), cy=Math.round(h/2);
+        clanIcon.x=cx-27;
+        clanIcon.y=cy-11;
+        tankIcon.x=cx-10;
+        tankIcon.y=cy-12;
         button.x=left;
         button.y=Math.round(rect.top);
         if(button.parent!=bar) bar.addChild(button);

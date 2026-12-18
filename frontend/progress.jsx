@@ -20,7 +20,8 @@ const percent=t=>t?.percent??(t?.done?100:t?.goal&&t.value!=null?Math.min(100,10
 function overall(score){
   const values=score?.metrics.filter(t=>t.role==='task').map(percent).filter(v=>v!=null)
   if(values?.length)return values.reduce((a,b)=>a+b,0)/values.length
-  return percent(score?.metrics.find(t=>t.role==='summary'))
+  const other=score?.metrics.filter(t=>t.role!=='repeatable').map(percent).filter(v=>v!=null)
+  return other?.length?other.reduce((a,b)=>a+b,0)/other.length:null
 }
 function sample(players){
   const event={id:'demo',title:'Лучи надежды',season:'Сила времени · Этап 5',dates:'18.12.2026 – 28.12.2026'}
@@ -44,31 +45,48 @@ function summary(score){
   const state=!score?'unknown':score.locked?'locked':tasks.length&&done===tasks.length?'done':'active'
   return {tasks,done,state}
 }
-const counter=t=>t.value==null?t.done?'✓':'—':t.goal?num(t.value)+' / '+num(t.goal):num(t.value)
+function applyColumns(layout){
+  const rules=new Map(layout?.items.map((item,rank)=>[item.id,{...item,rank}]))
+  return score=>{
+    if(!score||!rules.size)return score
+    const metrics=[]
+    for(const metric of score.metrics){
+      const col=rules.get(metric.id)||rules.get(metric.id.split(':',1)[0])
+      if(col?.visible.web===false)continue
+      metrics.push(col?{...metric,col,label:col.label,icon:col.icon}:metric)
+    }
+    return {...score,metrics}
+  }
+}
+function counter(t){
+  if(t.col?.format==='percent')return percent(t)==null?'—':Math.round(percent(t))+'%'
+  if(t.value==null)return t.done&&t.col?.format!=='value'?'✓':'—'
+  return t.goal&&t.col?.format!=='value'?num(t.value)+' / '+num(t.goal):num(t.value)
+}
 function Gauge({task,locked}){
-  if(task?.value!=null&&!task.goal)return <span className="evValue">{num(task.value)}</span>
-  const pct=percent(task)
-  if(pct==null)return <span className="evUnknown" title="Нет данных">—</span>
-  const complete=pct>=100
+  if(!task)return <span className="evUnknown" title="Нет данных">—</span>
+  const pct=percent(task),complete=pct>=100
+  const style=!complete&&!locked&&task.col?.color?{color:task.col.color}:undefined
+  if(pct==null||task.col?.bar===false)return <span className="evValue" style={style}>{counter(task)}</span>
   const hint=task.value!=null&&task.goal?task.label+' · '+(complete?'Выполнено':'Осталось '+num(Math.max(0,task.goal-task.value))):task.label
-  const steps=task.role==='summary'&&Number.isInteger(task.goal)&&task.goal>1&&task.goal<=16?task.goal:0
   return <div className={'evGauge '+(locked?'locked':complete?'finished':'')} title={hint}>
-    <span>{task.value!=null?<>{num(task.value)} <small>/ {num(task.goal)}</small></>:complete?'Выполнено':Math.round(pct)+'%'}{complete&&!locked&&<b>✓</b>}</span>
-    <div className={steps?'segmented':undefined} style={steps?{'--step':100/steps+'%'}:undefined}><i style={{width:pct+'%'}}/></div>
+    <span style={style}>{counter(task)}{complete&&!locked&&task.value!=null&&<b>✓</b>}</span>
+    <div><i style={{width:pct+'%'}}/></div>
   </div>
 }
 // The order, goals and even the set of objectives can differ across players.
-function matrix(players,scores){
+function matrix(players,scores,layout){
+  const present=applyColumns(layout)
   const columns=new Map(), people=new Map(players.map(p=>[p.id,p.name]))
   for(const [id,s] of Object.entries(scores))if(!people.has(id))people.set(id,s.name)
   const rows=Array.from(people,([id,name])=>{
-    const score=scores[id], cells=new Map()
+    const score=present(scores[id]), cells=new Map()
     for(const task of score?.metrics||[]){
       const label=task.label
-      let key=task.role+':'+task.id
+      let key='metric:'+(task.col?.id??task.id)
       while(cells.has(key))key+='*'
       cells.set(key,task)
-      if(!columns.has(key))columns.set(key,{label,key,icon:task.icon,repeat:task.role==='repeatable',order:task.order,role:task.role})
+      if(!columns.has(key))columns.set(key,{label,key,icon:task.icon,repeat:task.role==='repeatable',order:task.col?.rank??(100+task.order),role:task.role,sortable:task.col?.sortable!==false})
     }
     const {state}=summary(score)
     return {id,name,score,cells,state,total:overall(score)}
@@ -110,7 +128,7 @@ function useProgress(clan,eventId,refresh,demo,live,players,memory){
         if(disposed)return
         if(team)json={versions,refresh,team:Object.fromEntries(ids.map(id=>[id,changed.includes(id)?json.team[id]:last.team[id]]))}
         else if(json.unchanged)json={...last,events:json.events}
-        else if(json.ids)json.scores=Object.fromEntries(json.ids.map(id=>[id,json.scores[id]||last.scores[id]]))
+        else if(json.ids){json.columns??=last.columns;json.scores=Object.fromEntries(json.ids.map(id=>[id,json.scores[id]||last.scores[id]]))}
         cache.current={...json,clan,signal,refresh,received:Date.now()}
         if(memory)memory.snapshot=cache.current
         setData(cache.current);setError(false)
@@ -139,9 +157,10 @@ function useProgress(clan,eventId,refresh,demo,live,players,memory){
 export function useTeamEvents(clan,players,demo,refresh,live,memory){
   const {data,error}=useProgress(clan,'',refresh,demo,live,players,memory)
   const demoPlayers=CTM_DEMO&&demo?players:null
-  return useMemo(()=>teamScores(data,error,demoPlayers),[data,error,demoPlayers])
+  return useMemo(()=>teamScores(data,error,demoPlayers,live?.columns),[data,error,demoPlayers,live?.columns])
 }
-function teamScores(data,error,demoPlayers){
+function teamScores(data,error,demoPlayers,layout){
+  const present=applyColumns(layout)
   const snapshot=demoPlayers?sample(demoPlayers):null
   const records=snapshot?Object.entries(snapshot.scores).map(([id,score])=>[id,{...snapshot.event,score}]):Object.entries(data?.team||{})
   const fallback=error?{label:'Нет связи',title:'Не удалось получить данные события'}:
@@ -149,16 +168,16 @@ function teamScores(data,error,demoPlayers){
   const scores={fallback}
   for(const [id,event] of records){
       if(!event)continue
-      const {score}=event
+      const score=present(event.score)
       const {tasks,done,state:current}=summary(score)
       const state=error?'stale':current
-      const total=score.metrics.find(m=>m.role==='summary')
       const status={stale:'Нет связи',locked:'Закрыто',done:'Выполнено',active:tasks.length?'В процессе':'Активно'}[state]
-      const label=[status,total?counter(total).replace(' / ','/'):tasks.length?done+'/'+tasks.length:''].filter(Boolean).join(' · ')
+      const featured=score.metrics.find(t=>t.col?.featured)
+      const label=[status,featured?counter(featured).replace(' / ','/'):tasks.length?done+'/'+tasks.length:''].filter(Boolean).join(' · ')
       const lines=[event.season,event.title,event.dates,status,
         ...score.metrics.map(t=>t.label+' · '+counter(t)),
         stamp(score.at),error?'Нет связи':''].filter(Boolean)
-      const bars=score.metrics.filter(t=>t.role==='task'||t.role==='repeatable').map(t=>({
+      const bars=score.metrics.filter(t=>t.col?.bar!==false&&(t.role==='task'||t.role==='repeatable')).map(t=>({
         icon:t.icon,title:t.label,name:t.label+(t.role==='repeatable'?' ↻':''),pct:percent(t),counter:counter(t)
       }))
       const pending=tasks.map(percent).filter(v=>v!=null&&v<100)
@@ -173,8 +192,9 @@ export default function Progress({clan,players,demo,refresh,live,memory}){
   const [eventId,select]=useState(()=>new URLSearchParams(location.search).get('event')||'')
   const {data,error,clear}=useProgress(clan,eventId,refresh,demo,live,null,memory)
   const [query,search]=useState(memory.query||''), [filter,show]=useState(memory.filter||'all')
-  const [sort,order]=useState(memory.sort||{key:'name',dir:1})
-  useEffect(()=>{Object.assign(memory,{query,filter,sort,eventId})},[memory,query,filter,sort,eventId])
+  const [requestedSort,order]=useState(memory.sort||{key:'name',dir:1})
+  let sort=requestedSort
+  useEffect(()=>{Object.assign(memory,{query,filter,sort:requestedSort,eventId})},[memory,query,filter,requestedSort,eventId])
   const {events=[],event,scores={}}=(CTM_DEMO&&demo?sample(players):data)||{}
   function switchEvent(id){
     const url=new URL(location.href)
@@ -183,14 +203,17 @@ export default function Progress({clan,players,demo,refresh,live,memory}){
   }
   if(!event)return <section className="evEmpty"><h2>{error?'Не удалось загрузить события':!demo&&!data?'Загружаем события…':'Пока нет данных о событиях'}</h2>
     {!error&&data&&<p>Нажмите F9 в ангаре для синхронизации.</p>}</section>
-  const {rows,columns}=matrix(players,scores)
+  const {rows,columns}=matrix(players,scores,data?.columns)
+  if(sort.key!=='name'&&sort.key!=='overall'&&!columns.some(c=>c.key===sort.key&&c.sortable))sort={key:'name',dir:1}
   const groups=[['all','Все'],['active','В процессе'],['done','Выполнено'],['locked','До старта'],['unknown','Нет данных']]
   const count=state=>state==='all'?rows.length:rows.filter(r=>r.state===state).length
   const mixed=count('locked')>0&&count('locked')<rows.length-count('unknown')
   const metric=r=>{
     if(sort.key==='overall')return r.total
     const item=r.cells.get(sort.key)
-    return item?.goal||item?.done?percent(item):item?.value
+    if(item?.col?.format==='value')return item.value
+    if(item?.col?.format==='percent')return percent(item)
+    return item?.goal&&item.value!=null?item.value/item.goal:item?.done?1:item?.value
   }
   const visible=rows.filter(r=>(filter==='all'||filter===r.state)&&r.name.toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>{
     const names=a.name.localeCompare(b.name,'ru')
@@ -199,7 +222,8 @@ export default function Progress({clan,players,demo,refresh,live,memory}){
     if(x==null||y==null)return (x==null)-(y==null)||names
     return (x-y)*sort.dir||names
   })
-  function heading(key,title,desc){
+  function heading(key,title,desc,sortable=true){
+    if(!sortable)return <th key={key} scope="col" title={desc}>{title}</th>
     const active=sort.key===key
     return <th key={key} scope="col" aria-sort={active?(sort.dir===1?'ascending':'descending'):'none'}>
       <button title={desc||title} onClick={()=>order({key,dir:active?-sort.dir:key==='name'?1:-1})}>
@@ -221,12 +245,12 @@ export default function Progress({clan,players,demo,refresh,live,memory}){
       <select className="mobileSort" aria-label="Сортировка событий" value={sort.key} onChange={e=>order({key:e.target.value,dir:e.target.value==='name'?1:-1})}>
         <option value="name">Игрок</option>
         <option value="overall">Прогресс</option>
-        {columns.map(t=><option key={t.key} value={t.key}>{t.label}</option>)}
+        {columns.filter(t=>t.sortable).map(t=><option key={t.key} value={t.key}>{t.label}</option>)}
       </select>
       <button className="mobileSort" aria-label="Направление сортировки" onClick={()=>order({...sort,dir:-sort.dir})}>{sort.dir===1?'↑':'↓'}</button>
       {groups.map(([key,title])=>(count(key)>0||filter===key)&&<button key={key} aria-pressed={filter===key} onClick={()=>show(key)}>{title} <b>{count(key)}</b></button>)}
       {rows.some(r=>r.total!=null)&&<button className="sortProgress" aria-pressed={sort.key==='overall'}
-        title="Средний прогресс основных задач. Если их нет, учитываются награды."
+        title="Средний прогресс основных задач. Если их нет, учитываются другие показатели с целью."
         onClick={()=>order({key:'overall',dir:sort.key==='overall'?-sort.dir:-1})}>
         Прогресс {sort.key==='overall'&&sort.dir===1?'↑':'↓'}</button>}
       <label className="evSearch"><TaskIcon icon="search"/><input type="search" aria-label="Поиск игрока" placeholder="Поиск по нику" value={query} onChange={e=>search(e.target.value)}/></label>
@@ -235,7 +259,7 @@ export default function Progress({clan,players,demo,refresh,live,memory}){
     <div className="evScroll">
       <table aria-label="Прогресс клана"><thead><tr>
         {heading('name','Игрок')}
-        {columns.map(t=>heading(t.key,<><TaskIcon icon={t.icon}/>{t.label}{t.repeat?' ↻':''}</>,t.repeat?t.label+' · Возобновляемая задача':t.label))}
+        {columns.map(t=>heading(t.key,<><TaskIcon icon={t.icon}/>{t.label}{t.repeat?' ↻':''}</>,t.repeat?t.label+' · Возобновляемая задача':t.label,t.sortable))}
 
       </tr></thead>
       <tbody>{visible.map(r=><tr key={r.id} className={r.state}>

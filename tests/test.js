@@ -804,6 +804,11 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.deepEqual(values(historical),values(reduced))
   const roster=async version=>(await (await fetch(url+'v1/roster',{method:'POST',headers:{authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({room:'hangar',players:{12:version}})})).json())[12]
   const before=await roster('')
+  const directory=async cursor=>await (await fetch(url+'api/presence?clan=XX&since='+cursor)).json()
+  const initialLayout=await directory('0')
+  assert.deepEqual(initialLayout.columns.items.map(c=>c.id),rules.columns.items.map(c=>c.id))
+  assert.equal(initialLayout.columns.items[2].label,'New caption')
+  assert.equal((await directory(initialLayout.cursor)).columns,undefined)
   rules.metrics.tokens={source:'group',value:'points',role:'counter',label:'Tokens',icon:'task',order:2}
   rules.stages['S:1']={CUSTOM:{label:'Extra',icon:'damage',order:0}}
   fs.writeFileSync(eventsFile,JSON.stringify(rules))
@@ -817,6 +822,33 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.equal(indicator(reloaded,'tokens').done,false)
   assert.deepEqual(Object.keys(reloaded).sort(),['at','locked','metrics','name'])
   assert.deepEqual((await roster(before.version)).progress.score,reloaded)
+  const prev=await directory('0')
+  const playerVersion=(await roster('')).version
+  const beforeLayout=await progress()
+  rules.columns.items=[{id:'coupons',format:'value',bar:false},{id:'rewards',format:'percent'},{id:'CUSTOM'}]
+  rules.tasks.CUSTOM={label:'Extra',icon:'damage',order:0}
+  fs.writeFileSync(eventsFile,JSON.stringify(rules))
+  const until=Date.now()+14000
+  let layoutUpdate
+  while(Date.now()<until){
+    layoutUpdate=await directory(prev.cursor)
+    if(layoutUpdate?.columns)break
+    await new Promise(r=>setTimeout(r,400))
+  }
+  assert.notEqual(layoutUpdate.columns.version,prev.columns.version)
+  const layout=layoutUpdate.columns
+  assert.deepEqual(layout.items.map(c=>c.id),['coupons','rewards','CUSTOM'])
+  assert.deepEqual(layout.items.map(c=>c.format),['value','percent','auto'])
+  assert.equal(layout.items[0].bar,false)
+  assert.equal(layout.items.reduce((sum,c)=>sum+c.width,layout.playerWidth),496)
+  assert.equal(layoutUpdate.progress,undefined)
+  assert.equal(await roster(playerVersion),undefined)
+  assert.deepEqual((await roster('')).progress.score,reloaded)
+  assert.deepEqual((await progress()).columns,layout)
+  const delta=await (await fetch(url+'api/progress?clan=XX&since='+beforeLayout.event.revision)).json()
+  assert.deepEqual(delta.columns,layout)
+  assert.deepEqual(delta.scores,{})
+  assert.deepEqual(delta.ids.sort(),Object.keys(beforeLayout.scores).sort())
   console.log('Live reload, persisted fallback, aliases, compression and partial snapshots OK')
   const [p]=(await (await fetch(url+'api/hangars?clan=XX')).json()).players
   assert.deepEqual(p.tanks.map(v=>[v.cd,v.state]),[[1,'repair'],[3,'ready']])

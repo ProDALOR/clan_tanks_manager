@@ -74,6 +74,8 @@ impl Serialize for PlayerChange<'_> {
 #[serde(rename_all = "camelCase")]
 struct Delta<'a> {
     delta: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    columns: Option<&'a crate::progress::Columns>,
     #[serde(skip_serializing_if = "Map::is_empty")]
     progress: Map<&'a str, u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,6 +93,7 @@ struct Delta<'a> {
 fn delta<'a>(old: &'a api::Presence, new: &'a api::Presence) -> Delta<'a> {
     let mut patch = Delta {
         delta: true,
+        columns: (new.columns.version != old.columns.version).then_some(&new.columns),
         progress: new
             .progress
             .iter()
@@ -167,6 +170,7 @@ impl Feed {
                 && change.roster_edits.is_empty()
                 && change.progress.is_empty()
                 && change.events.is_none()
+                && change.columns.is_none()
                 && change.players.is_empty()
                 && at.saturating_sub(old.now) < 9000
             {

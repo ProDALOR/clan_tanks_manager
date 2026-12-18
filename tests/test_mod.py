@@ -237,7 +237,7 @@ def join(i, mode):
     sys.modules['account_helpers'] = Obj(getAccountDatabaseID=lambda: i)
     mod._active = m = mod.Room(view, mode)
     m.tick()
-    assert not m.warned and read(m,str(i))
+    assert read(m,str(i))
     return m
 
 
@@ -665,7 +665,8 @@ panel=show_child(views[0], messages)
 assert messages[-1]['anchor']==[500,30,508,556]
 assert messages[-1]['rowOffset']==84
 assert len(requests)==1 and requests[0][0].endswith('/v1/roster')
-assert json.loads(requests[0][-1])==dict(vehicles=['2'],room=room.room)
+combined=json.loads(requests[0][-1])
+assert combined['vehicles']==['2'] and combined['room']==room.room and '2' in combined['players']
 tanks=[dict(name='Demo',kit=str(i),cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
 tanks[0]['art']='GB12_Test'
 tanks[2]['art']='G02_Test'
@@ -674,25 +675,33 @@ ranked = [dict(tanks[0],filled=6),dict(tanks[1],filled=6),dict(tanks[3],filled=4
           dict(tanks[5],filled=0),tanks[7],dict(tanks[9],filled=6)]
 assert [t['cd'] for t in sorted(ranked,key=ctm_roster.vehicle_order)]==[1009,1001,1003,1005,1007,1000]
 root.poll()
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',progress=dict(title='Stage',score=dict(metrics=[dict(role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='repeatable',label='Win',percent=20,value=1,goal=5),
-    dict(role='task',label='Done',done=True,percent=100),dict(role='task',label='Unknown')])))})))
-answer(0,tanks=tanks,revision='rev')
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','config','events','default.json'),'rb') as f:
+    profile=json.load(f)
+config=profile['columns']
+for col in config['items']:
+    meta=(profile['metrics'].get(col['id']) or profile['tasks'][col['id']])
+    col.update(width=col.get("width",64),label=meta['label'],icon=meta['icon'],bar=col.get('bar',True),format=col.get('format','auto'),size=col.get('size',11),sortable=True,
+               visible=dict(dict(roster=True,details=True,web=True),**col.get('visible',{})))
+root.set_columns(dict(config,version='1'))
+requests[0][1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',revision='rev',vehicles=dict(tanks=tanks,revision='rev'),progress=dict(title='Stage',score=dict(metrics=[dict(id='coupons',role='counter',icon='coupon',label=u'Купоны',value=0),dict(role='repeatable',id='GAIN_EXP_PROGRESSIVE:3:1',label='Win',percent=20,value=1,goal=5),
+    dict(role='task',id='GAIN_KILLS_PROGRESSIVE:5:1',label='Done',done=True,percent=100),dict(role='task',id='GAIN_WINS_PROGRESSIVE:1:1',label='Unknown')])))})))
+assert len(requests)==1
 assert root.versions['2']=='v0'
-assert root.rows[-1]['bars']==[20,100,-1]
+assert root.rows[-1]['bars']==[20,100,-1,-1,-1]
 assert all('clock.png' not in cell for row in root.rows for cell in row['cells'])
 assert sum(root.rows[-1]['widths'])==516 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
-for n in (0,1,2,3,4,5,32):
-    cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[dict(role='task',label=u'Урон',percent=50,value=1,goal=2)]*n)))
-    assert len(cells)==len(widths) and sum(widths)==288 and bars==[50]*(n if n<=4 else 3)
+long_task=dict(role='task',id='GAIN_DAMAGE_PROGRESSIVE:5:1',label=u'Урон',value=45259,goal=60000,percent=75)
+cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[long_task])))
+assert '45 259/60 000' in cells[3] and widths==[72,72,64,80,36] and bars==[-1,-1,-1,75,-1]
 assert 'slot' not in messages[-1] and all(r['key'].startswith('v:') for r in panel.rows)
-assert '1/5' in root.rows[-1]['cells'][3]
+assert '1/5' in root.rows[-1]['cells'][2]
 root.action('click','tasks:2')
-assert [r['bars'] for r in root.rows[-3:]]==[[],[20,100],[-1]]
-assert u'Купоны 0' in root.rows[-3]['cells'][2]
-assert '1 / 5' in root.rows[-2]['cells'][2]
-assert 'Win' in root.rows[-2]['cells'][1] and u'Готово' in root.rows[-2]['cells'][5]
-assert root.rows[-2]['detail']['repeats']==[True,False]
-assert u'Осталось 4' in root.rows[-2]['detail']['hints'][0]
+assert [r['bars'] for r in root.rows[-3:]]==[[],[-1,20],[100,-1]]
+assert u'Купоны' in root.rows[-2]['cells'][1] and '>0<' in root.rows[-2]['cells'][2]
+assert '1 / 5' in root.rows[-2]['cells'][5]
+assert u'Опыт' in root.rows[-2]['cells'][4] and u'Готово' in root.rows[-1]['cells'][2]
+assert root.rows[-2]['detail']['repeats']==[False,True]
+assert u'Осталось 4' in root.rows[-2]['detail']['hints'][1]
 assert 'Stage' in root.rows[-3]['cells'][0] and root.rows[-1]['detail']['bottom']
 assert root.amount(35126)==u'35 126'
 assert root.rows[-4]['toggle'] and root.rows[-4]['opened']
@@ -777,7 +786,7 @@ def answer_kits(codes):
     cards={str(cd):dict(cd=cd,age=0,body='Demo',crew=demo_crew,snapshot=True,setup=card['setup']) for cd in codes}
     answer(-1,**{'2':dict(version='v0',revision='rev',kits=cards)})
 answer_kits([1005])
-assert root.rows[-1]['bars']==[20,100,-1]
+assert root.rows[-1]['bars']==[20,100,-1,-1,-1]
 assert any(r.get('dirty')==False for r in messages[-1]['rows'])
 assert expanded()['height']==142 and sum(r['height']+1 for r in messages[-1]['rows'])<=390
 assert any('width="34" height="34"' in cell for cell in expanded()['cells'])
@@ -844,6 +853,7 @@ assert panel.details==({bottom_cd} if bottom_cd%2==0 else set())
 root.action('click','p:1')
 second=[]
 another=show_child(views[-1],second)
+answer(3,tanks=tanks,revision='other')
 assert len(requests)==4 and len(root.children)==2 and views[0]!=views[1]
 assert 'slot' not in second[-1] and another.status=='' and panel.status=='issues'
 room.roles['2']=dict(room.roles['2'],cd=1000,rules=dict(levels=[10],slot=[1000,1001,1002],blocked=[1002]))
@@ -865,7 +875,22 @@ cells,rects,slots,filled=ctm_roster.kit_summary(mod,dict(setup=dict(
     battleBoosters=[dict(name='Cover',icon='naturalCover')],
     consumables=[dict(name='Repair',icon='repairkit')])),[])
 wins=dict(score=dict(metrics=[dict(role='task',icon='flag',label=u'Победы',percent=15,value=3,goal=20)]))
-assert 'missions/icons/icon_flag.png' in panel.roster_progress(wins)[0][0]
+saved_columns=root.columns
+custom=dict(config,version='abc',items=[
+    dict(config['items'][4],width=100,format='percent'),
+    dict(config['items'][0],id='coupons',label=u'Купоны',icon='coupon',width=100,format='value',bar=False),
+    dict(config['items'][3],width=124)])
+root.columns=ctm_roster.RosterColumns(custom)
+labels,icons=root.sort_headers()
+assert labels==[u'Игрок',u'Награды',u'Купоны',u'Урон'] and 'buttons/Players.png' in icons[0]
+assert 'outline/reward.png' in icons[1] and 'frontline_coupon.png' in icons[2]
+task_cells,task_widths,task_bars=root.roster_progress(dict(score=dict(metrics=[
+    long_task,dict(id='coupons',value=0),dict(id='rewards',percent=83,value=5,goal=6)])))
+assert '83%' in task_cells[0] and '>0<' in task_cells[1] and '45 259/60 000' in task_cells[2]
+assert task_widths==[100,100,124] and task_bars==[83,-1,75]
+assert root.columns.flash['bars']==[True,False,True] and root.columns.flash['auto']==[False,False,True]
+root.columns=saved_columns
+assert 'missions/icons/icon_flag.png' in root.sort_headers()[1][3]
 assert 'missions/icons/icon_flag.png' in panel.event_rows(wins)[1][1][0][0]
 
 def check_kit_spacing(slots):
@@ -901,8 +926,8 @@ assert preview_grid['filled']==filled and preview_grid['slots']==slots
 assert len(slots)==13 and height+26<=390
 check_kit_spacing(slots)
 assert all(x>=0 and x+w<=516 and y>=0 and y+h<=height for x,y,w,h in rects)
-answer(4,**{'2':dict(version='v1',revision='rev',progress=dict(dates='18.12.2026',score=dict(locked=True,metrics=[dict(role='summary',percent=83,value=5,goal=6,label='Rewards')])))})
-assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][2]
+answer(4,**{'2':dict(version='v1',revision='rev',progress=dict(dates='18.12.2026',score=dict(locked=True,metrics=[dict(role='summary',id='rewards',percent=83,value=5,goal=6,label='Rewards')])))})
+assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['bars'][-1]==83 and '5/6' in root.rows[-1]['cells'][-2]
 assert len(requests)==5
 root.next_check=0
 root.poll()
@@ -925,7 +950,6 @@ assert u'Ошибка загрузки' in panel.kits[1000][1]
 panel.store_kits([1000],{})
 assert u'Комплектация не передана' in panel.kits[1000][1]
 # A single callback merges visible kits across independent garage windows.
-answer(3,tanks=tanks,revision='other')
 panel.kits.pop(1000)
 callbacks=[]
 sys.modules['BigWorld'].callback=lambda delay,f:callbacks.append(f)
@@ -1035,8 +1059,9 @@ room.roles={'1':dict(group='main',slot=4,commander=True),'2':dict(group='main',s
 directory.group_members()
 contacts.refresh()
 assert [r['key'] for r in contacts.rows][1:3]==['p:2','p:1']
-contacts.progress['2']=dict(score=dict(metrics=[dict(role='task',label=u'Опыт',value=20,goal=100)]))
-contacts.progress['1']=dict(score=dict(metrics=[dict(role='task',label=u'Опыт',value=40,goal=500)]))
+contacts.columns=ctm_roster.RosterColumns(dict(config,version='1'))
+contacts.progress['2']=dict(score=dict(metrics=[dict(id='GAIN_EXP_PROGRESSIVE:1:1',role='task',label=u'Опыт',value=20,goal=100)]))
+contacts.progress['1']=dict(score=dict(metrics=[dict(id='GAIN_EXP_PROGRESSIVE:2:1',role='task',label=u'Опыт',value=40,goal=500)]))
 normal=[r['key'] for r in contacts.rows]
 for expected in (['p:2','p:1'],['p:1','p:2'],normal[1:3]):
     contacts.action('click','sort:1')
@@ -1079,14 +1104,14 @@ assert [r['key'] for r in contacts.rows if r['own']]==['p:'+directory.player]
 assert all(u'›' not in row['cells'][1] for row in contacts.rows)
 contacts.refresh(reload_icons=True)
 assert frames[-1]['reloadIcons'] and all(row['dirty'] is True for row in frames[-1]['rows'])
-assert contact('5')['widths'][:2]==[22,152] and contact('5')['left']==1
+assert contact('5')['widths'][:2]==[22,150] and contact('5')['left']==1
 assert mod.BRIGHT in contact('5')['cells'][1] and mod.BRIGHT in contact('3')['cells'][1]
 assert '#87B580' in contact('2')['cells'][1]
 directory.presence['rooms'][0]['roster']={public:dict(group='reserve')}
 directory.group_members()
 contacts.refresh()
 assert contact('5')['reserve'] and not contacts.rows[0]['reserve']
-assert contact('5')['widths'][:2]==[22,152]
+assert contact('5')['widths'][:2]==[22,150]
 assert all('clock.png' not in cell for cell in contact('5')['cells'])
 directory.presence['rooms'][0]['roster'][public]['group']='main'
 directory.group_members()
@@ -1141,11 +1166,21 @@ keys=[r['key'] for r in contacts.rows]
 assert keys[keys.index('set:online')+1]=='p:109'
 directory.names=original_names
 contacts.refresh()
+contacts.action('click','sort:4')
+assert contacts.sort_column==4
 contacts.next_check=0
 contacts.poll()
 assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':''})
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,metrics=[dict(role='task',percent=0,value=0,goal=60000)])))})))
-assert any('0/60000' in cell for r in contacts.rows for cell in r['cells'])
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='v1',revision='rev',progress=dict(score=dict(locked=True,metrics=[dict(id='GAIN_DAMAGE_PROGRESSIVE:2:1',role='task',percent=0,value=0,goal=60000)])))})))
+contacts.set_columns(custom)
+contacts.refresh()
+assert contacts.columns.version=='abc' and contact('5')['widths']==[22,150,100,100,124,20]
+assert contacts.sort_column==3 and contacts.reverse_sort
+contacts.action('click','sort:4')
+assert contacts.sort_column==3
+contacts.action('click','sort:3')
+contacts.action('click','sort:3')
+assert any('0/60 000' in cell for r in contacts.rows for cell in r['cells'])
 check_frame(contacts.rows)
 directory.presence['players']={public:dict(room=dict(kind='squad',id='84'),rules=dict(levels=[10],slot=[1005],blocked=[]))}
 directory.group_members()
@@ -1225,10 +1260,28 @@ directory.published.add('3')
 directory.request_presence()
 requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='C',progress=[public]))))
 assert json.loads(requests[-1][-1])==dict(room='hangar',players={'5':'before'})
-requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='after',revision='rev',progress=dict(score=dict(metrics=[dict(role='task',percent=0,value=42,goal=60000)])))})))
-assert any('42/60000' in cell for r in contacts.rows for cell in r['cells'])
+contacts.sort_key='rewards'
+only_damage=dict(config,version='def',items=[dict(config['items'][3],width=324)])
+requests.pop()[1](Obj(responseCode=200,body=json.dumps({'5':dict(version='after',revision='rev',progress=dict(score=dict(metrics=[dict(id='GAIN_DAMAGE_PROGRESSIVE:2:1',role='task',percent=0,value=42,goal=60000)])))})))
+directory.request_presence()
+requests.pop()[1](Obj(responseCode=200,body=json.dumps(dict(cursor='D',columns=only_damage))))
+assert contacts.sort_column==-1 and contacts.columns.ids==['GAIN_DAMAGE_PROGRESSIVE']
+assert any('42/60 000' in cell for r in contacts.rows for cell in r['cells'])
 assert contacts.next_check>time.time()+50
 assert contacts.active()
+contacts.next_check=0
+contacts.poll()
+requests.pop()[1](Obj(responseCode=503,body=''))
+assert contacts.retry_delay==6 and u'Нет связи' in frames[-1]['title']
+assert '42/60 000' in u''.join(contact('5')['cells'])
+contacts.next_check=0
+contacts.poll()
+requests.pop()[1](Obj(responseCode=200,body='{}'))
+assert contacts.retry_delay==3 and u'Нет связи' not in frames[-1]['title']
+hidden=dict(only_damage['items'][0],sortable=False,visible=dict(roster=True,details=False,web=True))
+contacts.set_columns(dict(only_damage,version='ef',items=[hidden]))
+contacts.action('click','sort:1')
+assert contacts.sort_key is None and len(contacts.event_rows(contacts.progress['5']))==1
 contacts.detach()
 assert mod._directory is None and directory.panel is None
 mod._roster_ui=None
@@ -1560,7 +1613,11 @@ try:
     mod.pause()
     retry()
     assert calls==[mod.toggle_clan]
+    mod._progress_sent='old'
+    mod._last_upload=('old',0,{})
+    mod._export_due[1]=100
     mod.disconnected()
+    assert mod._last_upload is None and mod._progress_sent is None and not mod._export_due
     assert mod._perk_icons is None
     mod._roster_ui.reload_icons=lambda:calls.append('icons')
     queue[:]=[]

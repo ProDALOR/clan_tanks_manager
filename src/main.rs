@@ -870,6 +870,7 @@ impl Store {
         }
         ids.sort();
         api::Presence {
+            columns: self.rules.active_columns(self.disk.as_ref(), clan).clone(),
             progress,
             events: clan
                 .and_then(|tag| self.event_changes.get(tag))
@@ -1059,7 +1060,9 @@ async fn presence(
     let mut known = since.split('.');
     Json(api::PresenceResult::Compact(api::Directory {
         revision: full.revision,
-        cursor: format!("{}.{stamp}", tags.join(".")),
+        columns: (since.split('.').nth(4) != Some(full.columns.version.as_str()))
+            .then(|| full.columns.clone()),
+        cursor: format!("{}.{stamp}.{}", tags.join("."), full.columns.version),
         progress,
         ids: (known.next() != Some(tags[0].as_str())).then(|| full.ids.clone()),
         rooms: (known.next() != Some(tags[1].as_str())).then(|| full.rooms.clone()),

@@ -135,7 +135,7 @@ export function useDirectory(clan,rosterOnly){
           }
           const progress=msg.progress||msg.ids?{...streamState.progress,...msg.progress}:streamState.progress
           if(msg.ids&&progress)for(const id of Object.keys(progress))if(!msg.ids.includes(id))delete progress[id]
-          streamState={revision:msg.revision,now:msg.now,ids:msg.ids||streamState.ids,rooms,players,progress,events:msg.events??streamState.events}
+          streamState={columns:msg.columns??streamState.columns,revision:msg.revision,now:msg.now,ids:msg.ids||streamState.ids,rooms,players,progress,events:msg.events??streamState.events}
         }
         if(latest&&streamState?.now<latest.now)return
         latest=streamState

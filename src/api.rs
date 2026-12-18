@@ -217,6 +217,8 @@ pub struct Players {
 }
 #[derive(Serialize, ToSchema)]
 pub struct Directory {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<progress::Columns>,
     pub revision: u64,
     pub cursor: String,
     /// Изменившиеся игроки события с прошлого запроса. Пустой массив означает перепроверку видимых строк.
@@ -270,6 +272,7 @@ pub struct Room {
 }
 #[derive(Serialize, ToSchema)]
 pub struct Presence {
+    pub columns: progress::Columns,
     pub progress: Map<String, u64>,
     pub events: u64,
     pub revision: u64,
@@ -280,6 +283,8 @@ pub struct Presence {
 }
 #[derive(Serialize, Clone, ToSchema)]
 pub struct EventInfo {
+    #[serde(skip)]
+    pub season_code: String,
     pub id: String,
     pub title: String,
     pub season: String,
@@ -303,6 +308,8 @@ pub struct EventStatus {
 }
 #[derive(Serialize, Default, ToSchema)]
 pub struct Events {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<progress::Columns>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<Map<String, EventStatus>>,
     #[serde(skip_serializing_if = "Option::is_none")]
