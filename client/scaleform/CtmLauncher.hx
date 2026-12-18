@@ -112,6 +112,7 @@ class CtmLauncher extends LobbyView {
 
     private var preview:Sprite;
     private var previewHeight:Int;
+    private var previewWidth:Int;
     private static inline var PREVIEW_WIDTH=532;
 
     private function placePreview():Void {
@@ -126,7 +127,7 @@ class CtmLauncher extends LobbyView {
         }catch(_:Dynamic){}
         if(sw<=10 || sh<=10)return;
         var b=hovered==null ? new flash.geom.Rectangle(host.mouseX,host.mouseY-6,1,16) : hovered.getBounds(host);
-        var pos=PanelPlacement.preview(sw,sh,PREVIEW_WIDTH,previewHeight,host.mouseX,b.top,b.bottom);
+        var pos=PanelPlacement.preview(sw,sh,previewWidth,previewHeight,host.mouseX,b.top,b.bottom);
         preview.scaleX=preview.scaleY=pos.scale;
         preview.x=pos.x;
         preview.y=pos.y;
@@ -148,12 +149,26 @@ class CtmLauncher extends LobbyView {
             var tip=new Sprite();
             tip.mouseEnabled=tip.mouseChildren=false;
             var lines=html.split("\n");
-            RosterCells.field(tip,8,4,516,14).htmlText=lines[0];
+            var title=RosterCells.field(tip,8,4,PREVIEW_WIDTH-16,14);
+            title.htmlText=lines[0];
+            var w=PREVIEW_WIDTH;
             var h=30;
+            if(kit==null){
+                // Keep short status messages on one line when the embedded font fits.
+                if(lines.length==2){
+                    title.htmlText=lines[0]+"   "+lines[1];
+                    if(title.textWidth<=PREVIEW_WIDTH-20)lines.pop();
+                    else title.htmlText=lines[0];
+                }
+                w=Math.ceil(title.textWidth)+20;
+            }
             if(lines.length>1){
-                RosterCells.field(tip,8,27,516,13).htmlText=lines[1];
+                var note=RosterCells.field(tip,8,27,PREVIEW_WIDTH-16,13);
+                note.htmlText=lines[1];
+                w=Std.int(Math.max(w,Math.ceil(note.textWidth)+20));
                 h+=20;
             }
+            previewWidth=Std.int(Math.min(w,PREVIEW_WIDTH));
             if(kit!=null){
                 var body=new Sprite();
                 body.mouseEnabled=body.mouseChildren=false;
@@ -166,7 +181,7 @@ class CtmLauncher extends LobbyView {
             }
             tip.graphics.lineStyle(1,0x514b38);
             tip.graphics.beginFill(0x0d0c08,0.98);
-            tip.graphics.drawRect(0,0,PREVIEW_WIDTH,h);
+            tip.graphics.drawRect(0,0,previewWidth,h);
             tip.graphics.endFill();
             preview=tip;
             previewHeight=h;
@@ -184,9 +199,9 @@ class CtmLauncher extends LobbyView {
         button.buttonMode=true;
         button.name="ctmPlayersBtn";
         button.addEventListener(MouseEvent.ROLL_OVER,function(e:MouseEvent) state(e.buttonDown?"down":"over"));
-        button.addEventListener(MouseEvent.ROLL_OUT,function(_) state("up"));
+        button.addEventListener(MouseEvent.ROLL_OUT,function(_) state("out"));
         button.addEventListener(MouseEvent.MOUSE_DOWN,function(_) state("down"));
-        button.addEventListener(MouseEvent.MOUSE_UP,function(_) state("over"));
+        button.addEventListener(MouseEvent.MOUSE_UP,function(_) state("release"));
         button.addEventListener(MouseEvent.CLICK,function(e:MouseEvent){
             e.stopPropagation();
             if(ctmOpen!=null) ctmOpen();
@@ -206,7 +221,8 @@ class CtmLauncher extends LobbyView {
     private var tankIcon:TextField;
 
     // Reserve a fourth cell after the game's own three buttons.
-    private var targetAlpha:Float=0.8;
+    private var states:MovieClip;
+    private var lastFrame:Int;
     private var gap:Float;
     private var cellWidth:Float;
     private var slots:Array<ChatSlot>=[];
@@ -230,17 +246,32 @@ class CtmLauncher extends LobbyView {
         fitBar(bar);
     }
 
-    // Take only the decorative layer of a fresh referral button. The live
-    // button and its input, counters and notification logic stay untouched.
-    private function createSkin():DisplayObject {
+    // MessengerBar.configUI assigns STYLE_HEAVY_CRYSTAL to channelButton.
+    // The full control also includes the hit area and focus outline.
+    private static inline var CHANNEL_SKIN="UniHeavyCrystalStatesUI";
+
+    private function channelBounds(channel:DisplayObject):flash.geom.Rectangle {
         try {
-            var template:MovieClip=cast Type.createInstance(Type.getClass(anchor),[]);
-            template.stop();
-            var bg=template.getChildByName("bgMc");
-            if(bg!=null && bg.width>0 && bg.height>0)
-                return template.removeChild(bg);
+            var bg:DisplayObject=untyped channel.styledDisplayObjects.states;
+            if(bg!=null && bg.parent==channel && bg.width>0 && bg.height>0)
+                return bg.getBounds(channel.parent);
         }catch(_:Dynamic){}
-        // Keep the launcher usable if the game replaces the messenger skin.
+        return channel.getBounds(channel.parent);
+    }
+
+    private function createSkin(channel:DisplayObject):DisplayObject {
+        try {
+            var domain=flash.system.ApplicationDomain.currentDomain;
+            if(!domain.hasDefinition(CHANNEL_SKIN) && channel!=null && channel.loaderInfo!=null)
+                domain=channel.loaderInfo.applicationDomain;
+            var cls:Class<Dynamic>=cast domain.getDefinition(CHANNEL_SKIN);
+            var clip:MovieClip=cast Type.createInstance(cls,[]);
+            clip.gotoAndStop("up");
+            if(clip.width>0 && clip.height>0){
+                states=clip;
+                return clip;
+            }
+        }catch(_:Dynamic){}
         var base=new Sprite();
         base.graphics.beginFill(0x393932);
         base.graphics.drawRoundRect(0,0,50,30,3,3);
@@ -248,18 +279,25 @@ class CtmLauncher extends LobbyView {
         return base;
     }
 
-    // MessengerBar's up, over and down frames use 80%, 100% and 60%.
     private function state(label:String):Void {
-        targetAlpha=label=="down" ? 0.6 : label=="over" ? 1 : 0.8;
-        button.addEventListener(Event.ENTER_FRAME,fadeSkin);
+        if(states==null){
+            if(skin!=null)skin.alpha=label=="down" ? 0.6 : (label=="over" || label=="release") ? 1 : 0.8;
+            return;
+        }
+        // Stop before the next named state even on timelines without frame scripts.
+        var labels=states.currentLabels;
+        for(i in 0...labels.length){
+            if(labels[i].name!=label)continue;
+            lastFrame=i+1<labels.length ? labels[i+1].frame-1 : states.totalFrames;
+            states.gotoAndStop(labels[i].frame);
+            button.addEventListener(Event.ENTER_FRAME,advanceSkin);
+            break;
+        }
     }
 
-    private function fadeSkin(_:Event):Void {
-        var delta=targetAlpha-skin.alpha;
-        if(Math.abs(delta)<0.015){
-            skin.alpha=targetAlpha;
-            button.removeEventListener(Event.ENTER_FRAME,fadeSkin);
-        }else skin.alpha+=delta*0.4;
+    private function advanceSkin(_:Event):Void {
+        if(states.currentFrame<lastFrame)states.nextFrame();
+        if(states.currentFrame>=lastFrame)button.removeEventListener(Event.ENTER_FRAME,advanceSkin);
     }
 
     // Undo only properties that still carry our values. A game relayout wins.
@@ -342,8 +380,8 @@ class CtmLauncher extends LobbyView {
 
     private function detachButton():Void {
         check.stop();
-        button.removeEventListener(Event.ENTER_FRAME,fadeSkin);
-        if(skin!=null)skin.alpha=0.8;
+        button.removeEventListener(Event.ENTER_FRAME,advanceSkin);
+        if(states!=null)states.gotoAndStop("up");
         restoreBar();
         if(anchor!=null) anchor.removeEventListener(Event.REMOVED_FROM_STAGE,lostAnchor);
         anchor=null;
@@ -399,14 +437,18 @@ class CtmLauncher extends LobbyView {
         var first=contacts.getBounds(bar);
         gap=PanelPlacement.launcherGap(first.left,rect.left,w);
         var channel=bar.getChildByName("channelButton");
-        var chat=channel!=null && channel.visible ? channel.getBounds(bar) : null;
+        var chat=channel!=null && channel.visible ? channelBounds(channel) : null;
         var left=PanelPlacement.launcherLeft(first.left,rect.left,w,
             chat==null ? -1 : chat.left,chat==null ? -1 : chat.right);
+        if(chat!=null && chat.width>=28 && chat.width<=100 && chat.height>=20 && chat.height<=60){
+            w=chat.width;
+            h=chat.height;
+            rect=chat;
+        }
         anchorX=anchor.x; anchorY=anchor.y;
         anchorWidth=anchor.width; anchorHeight=anchor.height;
         if(skin==null){
-            skin=createSkin();
-            skin.alpha=0.8;
+            skin=createSkin(channel);
             button.addChild(skin);
             clanIcon=RosterCells.field(button,0,0,29,11);
             tankIcon=RosterCells.field(button,0,0,40,11);

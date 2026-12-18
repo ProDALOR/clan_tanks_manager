@@ -108,16 +108,13 @@ def kit_summary(m, card, members):
 def preview_grid(m,state):
     if not state:
         return None
-    _,_,_,_,setup,_,_,crew = state
-    if not (setup or crew):
+    _,_,ready,_,setup,_,_,crew = state
+    if not setup and (not crew or ready is False):
         return None
-    members = list(m.crew_members(crew or []))
+    members = [] if ready is False else list(m.crew_members(crew or []))
     cells,rects,slots,filled = kit_summary(m,dict(setup=setup),members)
-    if not members:
-        cells.append(m.font(u'Нет данных об экипаже',m.MUTED,12))
-        rects.append([0,KIT_STRIP,ROW_WIDTH,CREW_ROW])
     return dict(cells=cells,rects=rects,slots=slots,filled=filled,
-                height=KIT_STRIP+CREW_ROW*max(1,len(members)),left=-1,bars=[],signal=0)
+                height=KIT_STRIP+CREW_ROW*len(members),left=-1,bars=[],signal=0)
 
 
 def show_preview(room,pid,html,m,state):

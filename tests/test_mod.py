@@ -390,7 +390,8 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         slot.player.getAccID = lambda: b.player
         common.getName = lambda: 'Player_2'
         mine = create(panel, Obj(contentID=51, getArgument={'slotId':3.0}.get)).text
-        assert 'Player_2' in mine and 'roles/30x30/commander.png' in mine and '<img' in mine
+        assert 'Player_2' in mine and u'Не готов' in mine and 'rammer.png' in mine
+        assert 'roles/30x30/' not in mine
         assert create(panel, Obj(contentID=50)) == 'original'
         assert create(panel, Obj(contentID=52, getArgument={'slotId':3}.get)).text == mine
         assert create(panel, Obj(contentID=53, getArgument={'accID':b.player}.get)).text == mine
@@ -921,6 +922,11 @@ large_card=dict(body='Demo',crew=[person(u'Заряжающий',100,[(u'Рем�
 preview_grid=ctm_roster.preview_grid(mod,('Test',1,True,'Tank',large_card['setup'],False,False,large_card['crew']))
 height,members=panel.kit_data(large_card)
 cells,rects,slots,filled=ctm_roster.kit_summary(mod,large_card,members)
+for ready,crew in [(False,large_card['crew']),(True,None)]:
+    compact=ctm_roster.preview_grid(mod,('Test',1,ready,'Tank',large_card['setup'],False,False,crew))
+    assert compact['height']==ctm_roster.KIT_STRIP and not compact['filled']
+    assert compact['slots']==slots
+assert ctm_roster.preview_grid(mod,('Test',None,False,'Empty',None,False,False,None)) is None
 assert preview_grid['height']==height and preview_grid['cells']==cells and preview_grid['rects']==rects
 assert preview_grid['filled']==filled and preview_grid['slots']==slots
 assert len(slots)==13 and height+26<=390

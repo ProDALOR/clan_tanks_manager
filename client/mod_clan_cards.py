@@ -1190,6 +1190,9 @@ class Room(object):
         if now-stamp < 25 and (not cd or live.get('cd') == cd) and usable_card(live):
             if not hover or not cd or live.get('crew') is not None:
                 return
+            ready = self.names[pid][2]
+            if ready is False or (ready is None and live.get('ready') is False):
+                return
             # Query just this vehicle on demand. Keep the live setup and status.
             crew_only = True
         cached = self.snapshots.get((pid, cd))
