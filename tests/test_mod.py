@@ -5,6 +5,7 @@ import json
 import urllib2
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'client'))
+import ctm_rooms
 import mod_clan_cards as mod
 
 
@@ -49,8 +50,8 @@ assert mod.READY in mod.quick_header('Player', True)
 assert mod.WAITING in mod.quick_header('Player', False)
 assert mod.MUTED in mod.quick_header('Player', None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
-preview = mod.quick_text(dict(body=u'ИС-7',crew=[dict(filled=True)]*5, setup=dict(shells=[mod.item_info(shell)])),
-                         dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
+preview_card = dict(body=u'ИС-7',crew=[dict(filled=True)]*5, setup=dict(shells=[mod.item_info(shell)]))
+preview = mod.quick_text(preview_card)+mod.vehicle_title(preview_card,dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
 assert all(x in preview for x in (u'ИС-7', u'X · Тяжёлый', mod.font('10', mod.WAITING, 13), mod.ACCENT))
 assert '180x135/' not in preview and u'Экипаж' not in preview
 shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
@@ -59,6 +60,8 @@ assert mod.font('250', mod.WAITING, 13) in shells and 'Empty' not in shells and 
 ammo = mod.quick_text(dict(body=u'Танк', setup=dict(shells=[
     dict(icon='ARMOR_PIERCING', count=n) for n in (39, 9, 100)])))
 assert 'ctm/digit' not in ammo
+strip,counts=ammo.splitlines()
+assert strip.count('<img')==counts.count('<img')
 for count in ('39', '9', '100'):
     assert mod.font(count, mod.WAITING, 13) in ammo
 skills = dict(repair=Obj(userString=u'Ремонт', icon='repair.png'),
@@ -74,6 +77,10 @@ crew_preview = mod.quick_text(dict(body=u'Танк',crew=[commander,person(u'М�
 assert 'medium/repair.png' in crew_preview and '100%' not in crew_preview
 assert all(x in crew_preview for x in ('roles/30x30/commander.png', 'roles/30x30/driver.png', u'Навык', '89%', '92%'))
 assert u'Без навыков' not in crew_preview
+short=dict(commander,skills=commander['skills'][-1:])
+aligned=list(mod.crew_rows([commander,short]))
+assert all('89%' in row for row in aligned)
+assert aligned[0].count('<img')>aligned[1].count('<img')
 mixed = [dict(name=k,userName=k,level=v) for k,v in [
     ('loader',42),('camouflage',100),('repair',100),('driver',100),('brotherhood',100),('fireFighting',100),('alpha',71)]]
 assert [k for k,_ in list(mod.crew_members([dict(filled=True,skills=mixed)]))[0][2]]==[
@@ -253,7 +260,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert positions['2']['group']=='reserve' and positions['2']['slot']==1
         del view._ctm_order
         tips=[]
-        mod._roster_ui=Obj(special_tip=lambda pid,html:tips.append((pid,html)) or True)
+        mod._roster_ui=Obj(special_tip=lambda pid,html,m,state:tips.append((pid,html)) or True)
         first=b.names.pop('1')
         b.special_hover('1')
         assert tips.pop()==('1',u'Загрузка данных…')
@@ -418,6 +425,12 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     stub = dict(cd=card['cd'], age=0, body=u'Комплектация не передана')
     b.receive(b.room, b.sent, Obj(responseCode=200, body=json.dumps({'1':stub})))
     assert b.cards['1'][1] is card
+    partial=dict(card,age=0)
+    partial.pop('crew')
+    b.receive(b.room,b.sent,Obj(responseCode=200,body=json.dumps({'1':partial})))
+    assert b.state('1')[-1]==card['crew']
+    b.cards['1'][1]['_crew_at']=stamp-26
+    assert b.state('1')[-1] is None
     b.cards['1'] = (stamp-26, card)
     if mode == 'train':
         assert u'Загрузка' in make_rows(view)['listData'][0]['fullName'].decode('utf8')
@@ -448,34 +461,53 @@ requests = []
 sys.modules['BigWorld'].fetchURL = lambda *args: requests.append(args)
 assert u'Загрузка' in room.read('1')[1]
 room.read('1')
-assert len(requests)==1 and requests[0][0].endswith('/v1/tank')
-assert json.loads(requests[0][-1]) == dict(player='1',room=room.room,cd=788)
+assert len(requests)==1 and requests[0][0].endswith('/v1/roster')
+assert json.loads(requests[0][-1]) == dict(cards={'1':788},room=room.room)
 room.names['1'] = ('Player', 789, True)
 room.read('1')
 def answer(index, **kw):
+    query=json.loads(requests[index][-1])
+    if 'cards' in query:
+        kw={query['cards'].keys()[0]:dict(version='v',revision='rev',card=kw)}
+    elif 'vehicles' in query:
+        kw={query['vehicles'][0]:dict(version='v',revision=kw.get('revision',''),vehicles=kw)}
     requests[index][1](Obj(responseCode=200,body=json.dumps(kw)))
 answer(0,cd=788,age=0,body='Late\nold',snapshot=True)
 assert not room.snapshots and not room.cards
 answer(1,cd=789,age=80000,body='Garage\ninfo',snapshot=True,setup=card['setup'])
 header, content = room.read('1')
-assert u'Снимок ангара' in header and 'rammer.png' in content and len(requests)==2
+assert u'Снимок ангара' not in header and 'rammer.png' in content and len(requests)==2
 room.receive(room.room,room.sent,Obj(responseCode=200,body=json.dumps({'1':dict(card,cd=789,age=0)})))
 header, content = room.read('1')
 assert u'Снимок ангара' not in header and u'Навык' in content and len(requests)==2
 room.cards.clear()
 room.names['1'] = ('Player', None, True)
 room.read('1')
-assert len(requests)==3 and requests[-1][0].endswith('/v1/tank')
+assert len(requests)==3 and requests[-1][0].endswith('/v1/roster')
 answer(2,cd=789,age=0,body='Current\ninfo',setup=card['setup'])
 assert 'rammer.png' in room.read('1')[1]
 room.names['1'] = ('Player', 790, True)
 room.read('1')
 requests[-1][1](Obj(responseCode=404))
-assert requests[-1][0].endswith('/v1/tank')
+assert requests[-1][0].endswith('/v1/roster')
 room.lookups['1',790]=(790,time.time()-5)
 room.read('1')
 answer(-1,cd=790,age=0,body='Retry',snapshot=True,setup=card['setup'])
-assert u'Снимок ангара' in room.read('1')[0]
+assert u'Снимок ангара' not in room.read('1')[0] and room.state('1')[6]
+room.lookups.clear()  # Start a new hover burst after the previous four requests.
+room.names['1'] = ('Player', 792, True)
+live_setup=dict(optDevices=[dict(icon='rammer')])
+room.cards['1']=(time.time(),dict(cd=792,body='Tank',setup=live_setup))
+before=len(requests)
+room.lookup_card('1')
+assert len(requests)==before
+room.read('1')
+room.read('1')
+assert len(requests)==before+1 and json.loads(requests[-1][-1])==dict(room='hangar',cards={'1':792})
+answer(-1,cd=792,age=900,body='Tank',snapshot=True,crew=[commander],setup={})
+assert room.state('1')[7]==[commander] and room.state('1')[4]==live_setup
+room.read('1')
+assert len(requests)==before+1
 room.names['1'] = ('Player', 791, True)
 room.read('1')
 mod._active = None
@@ -508,8 +540,8 @@ sys.modules['BigWorld'].fetchURL=lambda *args:requests.append(args)
 panel.refresh()
 panel.refresh()
 assert len(messages)==1 and not requests
-assert [r['key'] for r in messages[-1]['rows']]==['set:special:52','p:1','p:2']
-assert u'1 + 1 резерв' in panel.rows[0]['cells'][1]
+assert [r['key'] for r in messages[-1]['rows']]==['set:special:52','p:1','set:queue:special:52','p:2']
+assert u'В составе: 1' in panel.rows[0]['cells'][1] and u'В очереди: 1' in panel.rows[2]['cells'][1]
 root=panel
 ctm_roster._registered=True
 old_app=ctm_roster.app
@@ -641,9 +673,9 @@ room.published.add('1')
 messages=[]
 panel=show_child(views[0], messages)
 assert messages[-1]['anchor']==[500,30,508,556]
-assert messages[-1]['rowOffset']==63
-assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
-assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
+assert messages[-1]['rowOffset']==84
+assert len(requests)==1 and requests[0][0].endswith('/v1/roster')
+assert json.loads(requests[0][-1])==dict(vehicles=['2'],room=room.room)
 tanks=[dict(name='Demo',kit=str(i),cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
 tanks[0]['art']='GB12_Test'
 tanks[2]['art']='G02_Test'
@@ -657,18 +689,37 @@ requests.pop()[1](Obj(responseCode=200,body=json.dumps({'2':dict(version='v0',re
 answer(0,tanks=tanks,revision='rev')
 assert root.versions['2']=='v0'
 assert root.rows[-1]['bars']==[20,100,-1]
-assert 'clock.png' in root.rows[-1]['cells'][2] and root.rows[1]['cells'][2]==''
+assert all('clock.png' not in cell for row in root.rows for cell in row['cells'])
 assert sum(root.rows[-1]['widths'])==516 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
 for n in (0,1,2,3,4,5,32):
     cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[dict(role='task',label=u'Урон',percent=50,value=1,goal=2)]*n)))
     assert len(cells)==len(widths) and sum(widths)==288 and bars==[50]*(n if n<=4 else 3)
 assert 'slot' not in messages[-1] and all(r['key'].startswith('v:') for r in panel.rows)
-assert '1/5' in root.rows[-1]['cells'][4]
+assert '1/5' in root.rows[-1]['cells'][3]
 root.action('click','tasks:2')
 assert [r['bars'] for r in root.rows[-3:]]==[[],[20,100],[-1]]
 assert u'Купоны 0' in root.rows[-3]['cells'][2]
 assert '1 / 5' in root.rows[-2]['cells'][2]
-assert u'Повт. Win' in root.rows[-2]['cells'][1] and u'Готово' in root.rows[-2]['cells'][5]
+assert 'Win' in root.rows[-2]['cells'][1] and u'Готово' in root.rows[-2]['cells'][5]
+assert root.rows[-2]['detail']['repeats']==[True,False]
+assert u'Осталось 4' in root.rows[-2]['detail']['hints'][0]
+assert 'Stage' in root.rows[-3]['cells'][0] and root.rows[-1]['detail']['bottom']
+assert root.amount(35126)==u'35 126'
+assert root.rows[-4]['toggle'] and root.rows[-4]['opened']
+assert not root.rows[1].get('toggle')
+before=len(requests)
+root.progress['1']=root.progress['2']
+root.action('click','tasks:1')
+assert root.open_events=={'1','2'}
+assert sum('detail' in r for r in root.rows)==6
+root.action('click','tasks:1')
+assert root.open_events=={'2'} and len(requests)==before
+root.action('click','tasks:1')
+root.action('click','collapse')
+assert not root.open_events and not any('detail' in r for r in root.rows)
+root.action('click','tasks:2')
+assert len(requests)==before
+del root.progress['1']
 root.action('click','tasks:2')
 panel.last=None
 panel.refresh()
@@ -718,6 +769,7 @@ panel.action('click','v:2:1005')
 def expanded():
     rows = panel.rows
     for full,delta in zip(rows,messages[-1]['rows']):
+        assert delta['dirty'] is ('cells' in delta)
         assert delta==full or delta==dict(key=full['key'],height=full['height'],dirty=False)
     for r in rows:
         if r['rects']:
@@ -737,7 +789,7 @@ def answer_kits(codes):
 answer_kits([1005])
 assert root.rows[-1]['bars']==[20,100,-1]
 assert any(r.get('dirty')==False for r in messages[-1]['rows'])
-assert expanded()['height']==142 and sum(r['height']+1 for r in messages[-1]['rows'])<=388
+assert expanded()['height']==142 and sum(r['height']+1 for r in messages[-1]['rows'])<=390
 assert any('width="34" height="34"' in cell for cell in expanded()['cells'])
 assert expanded()['key']=='kit:2:1005' and len(expanded()['slots'])==10
 text=u''.join(expanded()['cells'])
@@ -745,7 +797,11 @@ for fragment in ['roles/30x30/commander.png','medium/repair.png','89%']:
     assert fragment in text
 for fragment in [u'Экипаж','4/5',u'Командир',u'Наводчик',u'Место 5 свободно',u'Без навыков']:
     assert fragment not in text
-assert expanded()['training']==[89,75,-1,100,-2]
+assert expanded()['filled']==[True,True,True,True,False] and '100%' not in text
+for i,cell in enumerate(expanded()['cells']):
+    if '89%' in cell or '75%' in cell:
+        icon,label=expanded()['rects'][i-1:i+1]
+        assert icon[0]+icon[2]==label[0] and icon[1]==label[1]
 assert 'tips' not in expanded() and panel.level==10
 before=len(requests)
 panel.action('pointer','in')
@@ -767,10 +823,16 @@ assert len(requests)==num+1
 root.poll()
 assert len(requests)==num+1
 assert len([r for r in panel.rows if r['key'].startswith('kit:') and r['rects']])==2, (pair, panel.details,panel.offset,[(r['key'],r['height']) for r in panel.rows])
-assert sum(r['height']+1 for r in panel.rows)<=388
+assert sum(r['height']+1 for r in panel.rows)<=390
 assert messages[-1]['totalHeight']==collapsed_height+2*(142+1)
 panel.action('scroll','0')
 assert messages[-1]['totalHeight']==collapsed_height+286
+panel.action('click','collapse')
+assert not panel.details and messages[-1]['totalHeight']==collapsed_height
+for key in pair:
+    panel.action('click',key)
+assert len(requests)==num+1
+panel.action('scroll','0')
 panel.action('click','down')
 assert panel.offset==1
 panel.action('click','up')
@@ -807,7 +869,7 @@ root.poll()
 assert len(requests)==5
 assert u'Ремонт' in panel.rows[0]['cells'][-1]
 assert 'tips' not in panel.rows[0] and 'userStatus/small/' in panel.rows[0]['cells'][1]
-cells,rects,slots,training=panel.summary(dict(setup=dict(
+cells,rects,slots,filled=ctm_roster.kit_summary(mod,dict(setup=dict(
     optDevices=[dict(name='Rammer',icon='rammer',variant='exp3')],
     shells=[dict(name='AP',icon='ARMOR_PIERCING',count=39)],
     battleBoosters=[dict(name='Cover',icon='naturalCover')],
@@ -826,7 +888,7 @@ check_kit_spacing(slots)
 assert 'rammer.png' in cells[0] and 'exp3.png' in cells[1] and u'—' in cells[2]
 for pos,icon in [(3,'camouflageBattleBooster.png'),(4,'ARMOR_PIERCING.png'),(7,'repairkit.png')]:
     assert any(icon in c and r[0]==slots[pos][0] for c,r in zip(cells,rects))
-assert '39' in cells[6] and not training
+assert '39' in cells[6] and not filled
 assert rects[0]==[slots[0][0],1,slots[0][1],40]
 assert rects[1]==[slots[0][0]+3,0,18,18]
 for variant in mod.VARIANTS:
@@ -834,27 +896,30 @@ for variant in mod.VARIANTS:
         normal=dict(icon='rammer')
         setup=dict(optDevices=[normal,dict(normal,variant=variant),normal],
                    shells=[dict(icon='ARMOR_PIERCING',count=1)]*count)
-        icons,boxes,positions,_=panel.summary(dict(setup=setup),[])
+        icons,boxes,positions,_=ctm_roster.kit_summary(mod,dict(setup=setup),[])
         assert icons[0]==icons[1]==icons[3] and variant+'.png' in icons[2]
         assert boxes[2]==[positions[1][0]+3,0,18,18]
         for i,k in enumerate((0,1,3)):
             x,w=positions[i]
             assert boxes[k]==[x,1,w,40]
 large_card=dict(body='Demo',crew=[person(u'Заряжающий',100,[(u'Ремонт',100)]*12)]*8,setup=dict(shells=[dict(name='AP',icon='ARMOR_PIERCING',count=25)]*6))
+preview_grid=ctm_roster.special_preview(mod,('Test',1,True,'Tank',large_card['setup'],False,False,large_card['crew']))
 height,members=panel.kit_data(large_card)
-cells,rects,slots,training=panel.summary(large_card,members)
-assert len(slots)==13 and height+26<=388
+cells,rects,slots,filled=ctm_roster.kit_summary(mod,large_card,members)
+assert preview_grid['height']==height and preview_grid['cells']==cells and preview_grid['rects']==rects
+assert preview_grid['filled']==filled and preview_grid['slots']==slots
+assert len(slots)==13 and height+26<=390
 check_kit_spacing(slots)
 assert all(x>=0 and x+w<=516 and y>=0 and y+h<=height for x,y,w,h in rects)
 answer(4,**{'2':dict(version='v1',revision='rev',progress=dict(dates='18.12.2026',score=dict(locked=True,metrics=[dict(role='summary',percent=83,value=5,goal=6,label='Rewards')])))})
-assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][3]
+assert panel.rows[0]['key'].startswith('v:') and root.rows[-1]['meter']==83 and '18.12' in root.rows[-1]['cells'][2]
 assert len(requests)==5
 root.next_check=0
 root.poll()
 assert json.loads(requests[-1][-1])['players']['2']=='v1'
 answer(-1,**{'2':dict(version='v2',revision='updated')})
-assert requests[-1][0].endswith('/v1/vehicles') and len(requests)==7
-assert json.loads(requests[-1][-1])['player']=='2'
+assert requests[-1][0].endswith('/v1/roster') and len(requests)==7
+assert json.loads(requests[-1][-1])['vehicles']==['2']
 # A slow garage reply cannot overwrite a more recent roster or event.
 old=len(requests)-1
 root.next_check=0
@@ -907,22 +972,55 @@ sys.modules['gui.clans.clan_cache']=Obj(g_clanCache=Obj(clanAbbrev='[DEMO]',clan
     member(1,'Alpha',True),member(2,'Alpha2',True),member(3,'Beta',True),member(4,'Gamma',False),member(5,'Delta',True)]))
 def check_room_description():
     mocks = {
-        'gui.prb_control.settings':Obj(PREBATTLE_SETTING_NAME=Obj(ARENA_TYPE_ID='arena',EXTRA_DATA='extra',START_TIME='start')),
+        'gui.prb_control.settings':Obj(PREBATTLE_SETTING_NAME=Obj(ARENA_TYPE_ID='arena',EXTRA_DATA='extra',START_TIME='start',SWITCH_TEAMS='switchBattleTeams',WINNER_IF_DRAW='winnerIfDraw')),
         'gui.shared.utils.functions':Obj(getArenaShortName=lambda arena:u'Прохоровка'),
         'gui.prb_control':Obj(formatters=Obj(getPrebattleSessionName=lambda d:u'Бой за провинцию Солёная',
-            getPrebattleOpponents=lambda d:('[DEMO] test','[TEST] test'),
-            getPrebattleDescription=lambda d:u'Ничья трактуется как победа команды обороны.')),
+            getPrebattleOpponents=lambda d:('[DEMO] test','[TEST] test'))),
         'constants':Obj(QUEUE_TYPE=Obj(RANDOMS=1))}
     saved = dict(sys.modules)
     sys.modules.update(mocks)
     try:
-        view = Obj(prbEntity=Obj(getSettings=lambda:dict(arena=1,extra=dict(front_level=10),start=1797619518),
-                    getQueueType=lambda:1,getPlayerTeam=lambda:1),_BattleSessionWindow__getWinnerIfDraw=lambda:2)
-        assert mod.room_description(view,'special',())==dict(title=u'Солёная',opponent='TEST',map=u'Прохоровка',
+        settings=dict(arena=1,extra=dict(front_level=10),start=1797619518,switchBattleTeams=True)
+        props=Obj(teamsPositions=(2,1,2))
+        entity=Obj(getSettings=lambda:settings,getProps=lambda:props,
+                   getQueueType=lambda:1,getPlayerTeam=lambda:1)
+        assert mod.room_description(entity,'special',())==dict(title=u'Солёная',opponent='TEST',map=u'Прохоровка',
                 level=10,startTime=1797619518,side='attack')
-        assert mod.room_description(view,'train',())==dict(map=u'Прохоровка')
-        assert mod.room_description(view,'squad',())==dict(title=u'Случайный бой')
-        assert mod.room_description(view,'fort',(8,))==dict(level=8)
+        assert mod.room_description(entity,'train',())==dict(map=u'Прохоровка')
+        assert mod.room_description(entity,'squad',())==dict(title=u'Случайный бой')
+        assert mod.room_description(entity,'fort',(8,))==dict(level=8)
+        # No window, description formatter, map or localized session data.
+        settings.clear()
+        settings['switchBattleTeams']=True
+        for positions,team,expected in [((2,2,1),1,'defence'),((2,2,1),2,'attack'),
+                ((1,1,2),1,'defence'),({0:1,1:2,2:1},1,'attack'),((0,1,2),1,None),
+                ((1,0,2),1,None),((1,1,2),0,None),((2,),1,None),(None,1,None)]:
+            props.teamsPositions=positions
+            entity.getPlayerTeam=lambda:team
+            assert mod.room_description(entity,'special',()).get('side')==expected
+        props.teamsPositions=(1,1,2)
+        settings.update(switchBattleTeams=False,winnerIfDraw=1)
+        assert mod.room_description(entity,'special',())=={}
+        settings['extra']=dict(front_level=10,opponents={'1':dict(id=11),'2':dict(id=22)})
+        assert ctm_rooms.special_side(entity,settings)=='defence'
+        entity.getPlayerTeam=lambda:0
+        sys.modules['gui.clans.clan_cache']=Obj(g_clanCache=Obj(clanDBID=22))
+        assert ctm_rooms.special_side(entity,settings)=='attack'
+        settings['winnerIfDraw']=2
+        assert ctm_rooms.special_side(entity,settings)=='defence'
+        settings['winnerIfDraw']=0
+        assert ctm_rooms.special_side(entity,settings)=='attack'
+        sys.modules['gui.clans.clan_cache'].g_clanCache.clanDBID=11
+        assert ctm_rooms.special_side(entity,settings)=='defence'
+        sys.modules['gui.clans.clan_cache'].g_clanCache.clanDBID=22
+        settings.update(winnerIfDraw=1,switchBattleTeams=True)
+        props.teamsPositions=(1,2,1)
+        assert ctm_rooms.special_side(entity,settings)=='defence'
+        props.teamsPositions=None
+        assert ctm_rooms.special_side(entity,settings)=='attack'
+        settings['extra']['opponents'].pop('1')
+        assert ctm_rooms.special_side(entity,settings) is None
+        sys.modules['gui.clans.clan_cache']=saved['gui.clans.clan_cache']
     finally:
         for name in mocks:
             sys.modules.pop(name,None)
@@ -938,9 +1036,10 @@ directory.presence=dict(rooms=[dict(kind='squad',id='84',members=[public,'foreig
 directory.group_members()
 contacts.refresh()
 assert frames[-1]['directory'] and contacts.active()
+assert all(row['dirty'] is True and row['cells'] for row in frames[-1]['rows'])
 assert frames[-1]['title']==u'Игроки  ·  DEMO'
-assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','p:2','set:squad:84','p:5','set:online','set:offline']
-assert [r['opened'] for r in contacts.rows if r['key'].startswith('set:')]==[True,True,False,False]
+assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','set:queue:special:52','p:2','set:squad:84','p:5','set:online','set:offline']
+assert [r['opened'] for r in contacts.rows if r['key'].startswith('set:')]==[True,True,True,False,False]
 saved_roles=room.roles
 room.roles={'1':dict(group='main',slot=4,commander=True),'2':dict(group='main',slot=0)}
 directory.group_members()
@@ -956,47 +1055,63 @@ assert contacts.sort_column==-1
 room.roles=saved_roles
 directory.group_members()
 contacts.action('click','sort:1')
-assert [r['key'] for r in contacts.rows][1:3]==['p:1','p:2']
+assert [r['key'] for r in contacts.rows][1:4]==['p:1','set:queue:special:52','p:2']
+contacts.action('click','set:queue:special:52')
+assert 'p:2' not in [r['key'] for r in contacts.rows] and contacts.rows[1]['key']=='p:1'
+contacts.action('click','set:queue:special:52')
 contacts.action('click','sort:1')
 contacts.action('click','sort:1')
 contacts.progress.clear()
 directory.roles['3']=dict(team=('fort','12'))
-assert [key for key,_ in contacts.directory_entries(sorted(directory.names))][:3]==['set:special:52','p:1','p:2']
+assert [key for key,_ in contacts.directory_entries(sorted(directory.names))][:4]==['set:special:52','p:1','set:queue:special:52','p:2']
 directory.group_members()
 directory.presence['rooms'][0]['description']=dict(title=u'Случайный бой',level=10)
 directory.group_members()
 contacts.action('click','set:online')
-assert any(u'Случайный бой · X' in row['cells'][1] for row in contacts.rows if row['key']=='set:squad:84')
+squad_header=next(row for row in contacts.rows if row['key']=='set:squad:84')
+assert u'Случайный бой' in squad_header['hint'] and u'№84' in squad_header['hint']
+assert '>X<' in squad_header['cells'][-1]
+team=('special','16944171')
+directory.descriptions[team]=dict(title=u'Жешарт',map=u'Редшир',side='defence',opponent='_SV_R',level=10,startTime=1797625816)
+cells,boxes,hint=contacts.team_header(team,(7,3))
+assert len(cells)==len(boxes)==14 and all(x+w<=516 and y+h<=35 for x,y,w,h in boxes)
+assert all(word in u''.join(cells) for word in (u'Оборона',u'Жешарт',u'Редшир','[_SV_R]',u'В составе: 7',u'Провинция'))
+assert u'№16944171' in hint and u'№' not in u''.join(cells)
+del directory.descriptions[team]
+cells,boxes,hint=contacts.team_header(team,(7,0))
+assert u'№16944171' in cells[-1]
+def contact(pid):
+    return next(row for row in contacts.rows if row['key']=='p:'+pid)
 assert contacts.rows[0]['opened'] and not contacts.rows[-1]['opened']
-assert 'small/online.png' in contacts.rows[4]['cells'][0]
+assert 'small/online.png' in contact('5')['cells'][0]
 assert all('tankSand.png' not in cell for row in contacts.rows for cell in row['cells'])
 assert [r['key'] for r in contacts.rows if r['own']]==['p:'+directory.player]
 assert all(u'›' not in row['cells'][1] for row in contacts.rows)
 contacts.refresh(reload_icons=True)
-assert frames[-1]['reloadIcons'] and all('dirty' not in row for row in frames[-1]['rows'])
-assert contacts.rows[4]['widths'][:3]==[22,134,18] and contacts.rows[4]['left']==1
-assert mod.BRIGHT in contacts.rows[4]['cells'][1] and mod.BRIGHT in contacts.rows[6]['cells'][1]
-assert '#87B580' in contacts.rows[2]['cells'][1]
+assert frames[-1]['reloadIcons'] and all(row['dirty'] is True for row in frames[-1]['rows'])
+assert contact('5')['widths'][:2]==[22,152] and contact('5')['left']==1
+assert mod.BRIGHT in contact('5')['cells'][1] and mod.BRIGHT in contact('3')['cells'][1]
+assert '#87B580' in contact('2')['cells'][1]
 directory.presence['rooms'][0]['roster']={public:dict(group='reserve')}
 directory.group_members()
 contacts.refresh()
-assert contacts.rows[4]['reserve'] and not contacts.rows[0]['reserve']
-assert 'library/clock.png' in contacts.rows[4]['cells'][2]
-assert 'width="12" height="12"' in contacts.rows[4]['cells'][2]
+assert contact('5')['reserve'] and not contacts.rows[0]['reserve']
+assert contact('5')['widths'][:2]==[22,152]
+assert all('clock.png' not in cell for cell in contact('5')['cells'])
 directory.presence['rooms'][0]['roster'][public]['group']='main'
 directory.group_members()
 contacts.refresh()
-assert not contacts.rows[4]['reserve'] and contacts.rows[4]['cells'][2]==u''
+assert not contact('5')['reserve']
 directory.busy.add('5')
 directory.presence['players']={public:{}}
 directory.group_members()
 contacts.refresh()
-assert 'small/busy.png' in contacts.rows[4]['cells'][0] and '#87B580' in contacts.rows[4]['cells'][1]
+assert 'small/busy.png' in contact('5')['cells'][0] and '#87B580' in contact('5')['cells'][1]
 directory.presence['players']={}
 directory.group_members()
 contacts.refresh()
-assert mod.BRIGHT in contacts.rows[4]['cells'][1]
-assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','p:2','set:squad:84','p:5','set:online','p:3','set:offline'],[r['key'] for r in contacts.rows]
+assert mod.BRIGHT in contact('5')['cells'][1]
+assert [r['key'] for r in contacts.rows]==['set:special:52','p:1','set:queue:special:52','p:2','set:squad:84','p:5','set:online','p:3','set:offline'],[r['key'] for r in contacts.rows]
 contacts.action('click','set:squad:84')
 assert 'p:5' not in [r['key'] for r in contacts.rows]
 contacts.action('click','set:offline')
@@ -1011,10 +1126,10 @@ directory.names.update({str(i):('Player_%03d'%i,None,True) for i in range(10,110
 contacts.refresh()
 def check_frame(rows,wide=True):
     assert len(rows)<=(19 if wide else 15)
-    assert 8+(27 if wide else 38)+sum(r['height']+1 for r in rows)+32<=466
-    assert all(sum(r['widths'])==516 and len(r['widths'])==len(r['cells']) for r in rows)
+    assert 8+(27 if wide else 36)+sum(r['height']+1 for r in rows)+32<=466
+    assert all(len(r['rects'])==len(r['cells']) if r['rects'] else sum(r['widths'])==516 and len(r['widths'])==len(r['cells']) for r in rows)
 check_frame(contacts.rows)
-assert len(contacts.rows)==19
+assert len(contacts.rows)==18
 last_player=contacts.rows[-1]['key'][2:]
 contacts.progress[last_player]=dict(score=dict(metrics=[dict(role='task',label='test',percent=0,value=0,goal=60000)]*4))
 contacts.action('click','tasks:'+last_player)
@@ -1032,7 +1147,8 @@ directory.published.add('109')
 contacts.offset=0
 contacts.last=None
 contacts.refresh()
-assert [r['key'] for r in contacts.rows][6]=='p:109'
+keys=[r['key'] for r in contacts.rows]
+assert keys[keys.index('set:online')+1]=='p:109'
 directory.names=original_names
 contacts.refresh()
 contacts.next_check=0
@@ -1048,6 +1164,7 @@ child.view=Obj(flashObject=Obj(as_setPanel=frames.append),destroy=lambda:None)
 child.tanks=tanks
 contacts.refresh()
 assert [r['key'] for r in child.rows]==['v:5:1005']
+assert child.rows[0]['dirty'] is True and child.rows[0]['cells']
 child.action('pointer','in')
 assert mod.over_garage()
 child.action('pointer','out')
@@ -1062,6 +1179,26 @@ directory.presence=dict(ids=[public],rooms=[dict(kind='special',id='301',members
 directory.group_members()
 contacts.refresh()
 assert directory.roles['5']['rules']==dict(levels=[9]) and len(child.matches)==1
+# A broad report must not override a fixed battle tier, even in reserve.
+directory.presence['players']={public:dict(room=dict(kind='special',id='301'),rules=dict(levels=[9,10],blocked=[1000]))}
+directory.group_members()
+contacts.refresh()
+assert directory.roles['5']['rules']==dict(levels=[9],blocked=[1000]) and len(child.matches)==1
+old_player=sys.modules['BigWorld'].player
+sys.modules['BigWorld'].player=lambda:Obj(prebattleAutoInvites={301:dict(isValid=True,description=dict(front_level=10))})
+del directory.presence['rooms'][0]['description']
+directory.group_members()
+contacts.refresh()
+assert len(child.matches)==22 and all(t['level']==10 for t in child.matches)
+sys.modules['BigWorld'].player=old_player
+directory.presence.pop('players')
+directory.group_members()
+contacts.refresh()
+assert child.single_level==10 and len(child.matches)==23
+directory.presence['rooms'][0]['id']='302'
+directory.group_members()
+contacts.refresh()
+assert not directory.roles['5']['rules'] and len(child.matches)==24
 directory.presence=dict(ids=[public])
 directory.group_members()
 contacts.refresh()
@@ -1148,12 +1285,9 @@ try:
     updates = []
     sys.modules['gui'].SystemMessages = Obj(pushMessage=lambda s: updates.append(s.decode('utf8')))
     sys.modules['BigWorld'].callback = lambda delay, f: f()
+    mod._publishing=False
     mod.export_hangar()
-    assert len(updates) == 2 and u'Начало' in updates[0] and '8' in updates[-1]
-    assert updates[0][2] == updates[1][2] == ':'
-    with open('mods/configs/clan_cards_hangar.json', 'rb') as f:
-        data = json.load(f)
-        assert len(data) == 8 and data[0]['details']['crew'][0]['roleUserName']==u'Командир'
+    assert not os.path.exists('mods/configs/clan_cards_hangar.json')
     mod._base = mod.server_base(sys.argv[1])
     mod._publishing = True
     def check_chunks():
@@ -1231,7 +1365,7 @@ try:
     tank.isReadyToPrebattle = lambda: True
     mod.export_hangar(False)
     detail = json.load(urllib2.urlopen(endpoint+'&name=Player_2'))['players'][0]['tanks'][0]
-    assert len(updates)==2, 'automatic exports must stay silent'
+    assert not updates, 'automatic exports must stay silent'
     assert detail['state'] == 'ready' and 'progress' not in detail and 'elite' not in detail
     assert 'body' not in detail and 'schema' not in detail
     assert detail['details']['crew'][0]['skills'][0]['level'] == 89
@@ -1249,7 +1383,9 @@ try:
         fetch(url, cb, headers, timeout, method, data)
     sys.modules['BigWorld'].fetchURL = record
     tank.userName = u'Новое название'
-    mod.export_hangar(False)
+    mod.export_hangar()
+    assert not os.path.exists('mods/configs/clan_cards_hangar.json')
+    assert len(updates)==2 and u'Начало' in updates[0]
     assert len(outgoing[-1]['tanks']) == 1
     mod.export_hangar(False)
     assert outgoing[-1]['base'] and outgoing[-1]['tanks'] == []

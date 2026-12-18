@@ -62,7 +62,7 @@ os.close(fd)
 try:
     with zipfile.ZipFile('dist/clan.cards_%s.mtmod' % version, 'w', zipfile.ZIP_STORED) as out:
         out.writestr('meta.xml', '<root><id>clan.cards</id><version>%s</version><name>Clan Tanks Manager</name><description>Clan room vehicle cards</description></root>' % version)
-        for module in (name, 'ctm_models', 'ctm_roster'):
+        for module in (name, 'ctm_network', 'ctm_rooms', 'ctm_models', 'ctm_roster'):
             py_compile.compile('client/'+module+'.py', path, module+'.py', doraise=True)
             out.write(path, 'res/scripts/client/gui/mods/'+module+'.pyc')
         out.writestr('res/gui/flash/ctmRoster.swf', panel_movie('ctm-roster.swf','CtmRoster',('as_setPanel','ctmAction','AbstractWindowView')))

@@ -30,16 +30,18 @@ impl Store {
         self.event_changes.insert(clan.to_owned(), stamp);
         if let Some(pid) = player {
             if let Some(h) = self.hangars.get_mut(pid) {
+                h.status.take();
                 h.progress_changed = stamp
             }
         } else {
             for h in self.hangars.values_mut().filter(|h| h.clan == clan) {
+                h.status.take();
                 h.progress_changed = stamp
             }
         }
     }
 }
-#[derive(utoipa::ToSchema, Deserialize, Serialize)]
+#[derive(Clone, utoipa::ToSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metric {
     role: Role,
@@ -297,16 +299,15 @@ pub async fn list(
         {
             return Err(Code::BAD_REQUEST);
         }
-        let mut team = Map::new();
-        for pid in db.scope(clan).0 {
-            let id = public_id(&pid);
-            if requested.contains(id.as_str())
-                && let Some(h) = db.hangars.get(&pid)
-                && let Some(status) = latest(conn, &h.clan, &pid)
-            {
-                team.insert(id, status);
-            }
-        }
+        let scope = db.scope(clan).0;
+        let ids = scope
+            .iter()
+            .map(|pid| pid.as_str())
+            .filter(|pid| requested.contains(public_id(pid).as_str()));
+        let team = latest_batch(&db, ids)?
+            .into_iter()
+            .map(|(id, status)| (public_id(id), status))
+            .collect();
         return Ok(Json(api::Events {
             team: Some(team),
             ..Default::default()
@@ -387,19 +388,65 @@ pub async fn list(
         ..Default::default()
     }))
 }
-pub fn latest(conn: &Connection, clan: &str, player: &str) -> Option<api::EventStatus> {
-    let mut stmt=conn.prepare_cached("SELECT stage,at,data,starts,ends,season FROM event_progress
-      WHERE clan=?1 AND player=?2 AND event=(SELECT event FROM event_progress WHERE clan=?1 ORDER BY starts DESC,stage DESC,event DESC LIMIT 1)").ok()?;
-    stmt.query_row(params![clan, public_id(player)], |row| {
-        let mut score: api::Score = serde_json::from_str(&row.get::<_, String>(2)?)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        score.at = row.get(1)?;
-        Ok(api::EventStatus {
-            score,
-            title: title(row.get(0)?),
-            dates: dates(conn, row.get(3)?, row.get(4)?)?,
-            season: season(&row.get::<_, String>(5)?),
-        })
-    })
-    .ok()
+// One indexed query per clan, even when many roster rows change together.
+// Cache both hits and misses until mark_progress invalidates the slot.
+pub(super) fn latest_batch<'a>(
+    db: &Store,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<Map<&'a str, api::EventStatus>, Code> {
+    let mut result = Map::new();
+    let Some(conn) = db.disk.as_ref() else {
+        return Ok(result);
+    };
+    let mut missing: Map<&str, Map<String, &str>> = Map::new();
+    for pid in ids {
+        let Some(h) = db.hangars.get(pid) else {
+            continue;
+        };
+        match h.status.get() {
+            Some(Some(event)) => {
+                result.insert(pid, event.clone());
+            }
+            Some(None) => {}
+            None => {
+                missing
+                    .entry(&h.clan)
+                    .or_default()
+                    .insert(public_id(pid), pid);
+            }
+        }
+    }
+    for (clan, players) in missing {
+        let keys = serde_json::to_string(&players).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        let mut stmt=conn.prepare_cached("SELECT player,stage,at,data,season,
+          CASE WHEN starts=0 OR ends=0 THEN '' ELSE strftime('%d.%m.%Y',starts,'unixepoch') || ' – ' || strftime('%d.%m.%Y',ends,'unixepoch') END
+          FROM event_progress WHERE clan=?1 AND player IN (SELECT key FROM json_each(?2))
+          AND event=(SELECT event FROM event_progress WHERE clan=?1 ORDER BY starts DESC,stage DESC,event DESC LIMIT 1)").map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![clan, keys], |row| {
+                let mut score: api::Score = serde_json::from_str(&row.get::<_, String>(3)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                score.at = row.get(2)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    api::EventStatus {
+                        score,
+                        title: title(row.get(1)?),
+                        dates: row.get(5)?,
+                        season: season(&row.get::<_, String>(4)?),
+                    },
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (id, event) = row.map_err(db_err)?;
+            if let Some(&pid) = players.get(&id) {
+                result.insert(pid, event);
+            }
+        }
+        for &pid in players.values() {
+            let _ = db.hangars[pid].status.set(result.get(pid).cloned());
+        }
+    }
+    Ok(result)
 }

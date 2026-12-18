@@ -119,7 +119,11 @@ function useProgress(clan,eventId,refresh,demo,live,players,memory){
         if(!disposed){setError(true);timer=setTimeout(()=>load(true),10000)}
       }finally{clearTimeout(timeout);pending=false}
     }
-    const resume=()=>load(true)
+    const resume=()=>{
+      if(document.hidden)return
+      const cached=cache.current
+      if(!cached||cached.signal!==signal||cached.refresh!==refresh||Date.now()-cached.received>=180000||signal==null)load(true)
+    }
     const last=cache.current
     const remaining=last?180000-(Date.now()-last.received):0
     if(remaining>0&&signal!=null&&last.signal===signal&&last.refresh===refresh&&(!eventId||eventId===last.event?.id))

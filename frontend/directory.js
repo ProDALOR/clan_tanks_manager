@@ -1,5 +1,5 @@
 import {demo,sample} from './demo'
-import {roomKey} from './rooms'
+import {roomKey,memberRules} from './rooms'
 import {useEffect,useMemo,useState,useRef} from 'react'
 
 export const get=async (url,signal)=>{
@@ -27,7 +27,7 @@ export function useDirectory(clan,rosterOnly){
     let revision=-1,latest=null,retry,attempt=0,request,disposed=false
     let streamState=null,members='',lastEvent=0,pollRequest,nextPoll=Date.now()+1500
     const tag=encodeURIComponent(clan)
-    let source,hiddenTimer
+    let source,hiddenTimer,fallback,failures=0
     const streaming=()=>Date.now()-lastEvent<22000
     let needsFull=false
     const pending=()=>needsFull||latest&&(revision!==latest.revision||members!==latest.ids.join(','))
@@ -75,35 +75,52 @@ export function useDirectory(clan,rosterOnly){
         if((brief&&needsFull)||before!==latest&&pending())sync()
       }
     }
+    function schedulePoll(){
+      clearTimeout(fallback)
+      if(disposed||document.hidden||pollRequest)return
+      const due=Math.max(lastEvent+22000,nextPoll)
+      fallback=setTimeout(poll,Math.max(1,due-Date.now()))
+    }
     async function poll(){
-      if(disposed||document.hidden||streaming()||pollRequest||Date.now()<nextPoll)return
+      if(disposed||document.hidden||pollRequest)return
+      if(streaming()||Date.now()<nextPoll)return schedulePoll()
       const current=pollRequest=new AbortController()
       const timeout=setTimeout(()=>current.abort(),8000)
       nextPoll=Date.now()+5000
       try{
         const snapshot=await get('./api/presence?clan='+tag,current.signal)
         if(disposed||current.signal.aborted||streaming())return
+        failures=0
         latest=snapshot
         sync()
       }catch{
-        if(!disposed&&!streaming())setConnection('Переподключение…')
+        if(!disposed&&!streaming()){
+          nextPoll=Date.now()+Math.min(60000,5000*2**failures++)
+          setConnection('Переподключение…')
+        }
       }finally{
         clearTimeout(timeout)
         pollRequest=null
+        schedulePoll()
       }
     }
     function connect(){
-      if(source||disposed||document.hidden)return
+      if(source||disposed||document.hidden||!window.EventSource)return
       source=new EventSource('./api/events?clan='+tag+'&delta=1')
       source.onerror=()=>{
         if(lastEvent)nextPoll=Date.now()
         if(!latest||lastEvent)setConnection('Переподключение…')
         lastEvent=0
+        schedulePoll()
       }
       source.onmessage=e=>{
+        let msg
+        try{msg=JSON.parse(e.data)}catch{return}
+        if(msg.delta&&!streamState)return
+        failures=0
         lastEvent=Date.now()
         pollRequest?.abort()
-        const msg=JSON.parse(e.data)
+        schedulePoll()
         if(!msg.delta)streamState=msg
         else if(streamState){
           const players={...streamState.players}
@@ -128,6 +145,7 @@ export function useDirectory(clan,rosterOnly){
     function resume(){
       clearTimeout(hiddenTimer)
       if(document.hidden){
+        clearTimeout(fallback)
         hiddenTimer=setTimeout(()=>{
           source?.close()
           source=null
@@ -145,7 +163,6 @@ export function useDirectory(clan,rosterOnly){
     upgrade.current=()=>{needsFull=true;sync()}
     resume()
     document.addEventListener('visibilitychange',resume)
-    const fallback=setInterval(poll,1000)
     return ()=>{
       disposed=true
       upgrade.current=null
@@ -154,7 +171,7 @@ export function useDirectory(clan,rosterOnly){
       request?.abort()
       pollRequest?.abort()
       clearTimeout(retry)
-      clearInterval(fallback)
+      clearTimeout(fallback)
       document.removeEventListener('visibilitychange',resume)
     }
   },[reload,clan,demo])
@@ -175,7 +192,7 @@ export function useDirectory(clan,rosterOnly){
     function add(group,player){
       const {kind,id}=group,key=roomKey(group)
       if(!rooms.has(key))rooms.set(key,{kind,id,key,description:group.description,people:[]})
-      rooms.get(key).people.push(player)
+      rooms.get(key).people.push({...player,rules:memberRules(group,player.rules)})
     }
     if(demo)for(const p of rows)for(const group of p.rooms)add(group,p)
     for(const group of live?.rooms||[]){

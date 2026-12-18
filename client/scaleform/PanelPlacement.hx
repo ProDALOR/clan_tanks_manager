@@ -1,5 +1,9 @@
 // Coordinates are in the lobby's logical pixels, before interface scaling.
 class PanelPlacement {
+    // Reserve the scroll track within a fixed margin on both sides.
+    public static inline var TRACK=8;
+    public static inline var SIDE_PAD=TRACK+2;
+
     public static inline function contentHeight(paged:Bool,bottom:Int):Int {
         // A whole kit can move to the next page. Keep the viewport and
         // scrollbar anchored even when the remaining space cannot fit it.
@@ -22,6 +26,25 @@ class PanelPlacement {
 
     public static inline function tabOffset(tabX:Float,buttonX:Float,w:Float,gap:Float):Float {
         return Math.max(0,Math.round(buttonX+w+gap)-tabX);
+    }
+
+    public static function preview(sw:Float,sh:Float,w:Float,h:Float,
+                                   left:Float,top:Float,right:Float,bottom:Float) {
+        var gap=5;
+        var scale=Math.min(1,Math.min((sw-2*gap)/w,(sh-2*gap)/h));
+        w*=scale;
+        h*=scale;
+        // Anchor to the row rather than the cursor, including while data arrives.
+        var x=right>=w+gap ? right-w : left;
+        var below=sh-bottom;
+        var y=bottom+gap;
+        if(below<h+2*gap && top>below)y=top-gap-h;
+        if(Math.max(top,below)<h+2*gap){
+            if(left>=w+2*gap)x=left-gap-w;
+            else if(sw-right>=w+2*gap)x=right+gap;
+        }
+        return {x:Math.max(gap,Math.min(x,sw-w-gap)),
+                y:Math.max(gap,Math.min(y,sh-h-gap)),scale:scale};
     }
 
     public static function choose(sw:Int,sh:Int,w:Int,h:Int,anchor:Array<Dynamic>,

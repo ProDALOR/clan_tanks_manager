@@ -65,8 +65,10 @@ class VehicleFilters(object):
         if self.nation:
             tanks = [t for t in tanks if t.get('nation','other')==self.nation]
         ready = sum(t.get('state')=='ready' for t in tanks)
+        if (self.status=='ready' and not ready) or (self.status=='issues' and ready==len(tanks)):
+            self.status = ''
         self.filters['ready'] = [option('ready',key,FILTERS[key],n,self.status==key)
-            for key,n in (('',len(tanks)),('ready',ready),('issues',len(tanks)-ready))]
+            for key,n in (('',len(tanks)),('ready',ready),('issues',len(tanks)-ready)) if not key or n]
         if self.status:
             tanks = [t for t in tanks if (t.get('state')=='ready')==(self.status=='ready')]
         return tanks

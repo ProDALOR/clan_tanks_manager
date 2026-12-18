@@ -13,25 +13,28 @@ function cached(key){
 }
 function loadDetails(key,url){
   const entry=cached(key)
-  if(entry.promise&&Date.now()-entry.at<15000)return entry.promise
+  if(entry.promise)return entry.promise
+  if(entry.details&&(!key.endsWith('~live')||Date.now()-entry.at<15000))return Promise.resolve(entry.details)
   entry.at=Date.now()
-  entry.promise=get(url).then(data=>{
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),10000)
+  entry.promise=get(url,controller.signal).then(data=>{
     entry.details=data
     if(data?.details?.loadout)entry.setup=data.details.loadout
     return data
-  }).catch(err=>{entry.promise=null;throw err})
+  }).finally(()=>{clearTimeout(timer);entry.promise=null})
   return entry.promise
 }
 function usePreviews(entries,refresh){
   const [cache,save]=useState(()=>new Map())
   const [failed,fail]=useState(false)
-  const missing=[],visible=new Set()
+  const missing=new Set(),visible=new Set()
   for(const {p,vehicles} of entries)for(const t of vehicles){
     const key=previewKey(p,t)
     if(!knownSetup(p,t))visible.add(key)
-    if(visible.has(key)&&!cache.has(key)&&!vehicleCache.get(key)?.setup)missing.push(key)
+    if(visible.has(key)&&!cache.has(key)&&!vehicleCache.get(key)?.setup)missing.add(key)
   }
-  const request=missing.sort().join(',')
+  const request=[...missing].sort().join(',')
   const [wake,resume]=useState(0)
   useEffect(()=>{
     const visible=()=>{if(!document.hidden)resume(n=>n+1)}

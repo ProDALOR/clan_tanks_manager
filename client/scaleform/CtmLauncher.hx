@@ -82,6 +82,7 @@ class CtmLauncher extends LobbyView {
     }
 
     private function leaveMember(e:Event):Void {
+        clearPreview();
         if(hovered==null)return;
         removeEventListener(Event.ENTER_FRAME,requestMember);
         hovered.removeEventListener(MouseEvent.ROLL_OUT,leaveMember);
@@ -91,12 +92,77 @@ class CtmLauncher extends LobbyView {
         if(e!=null && ctmHover!=null)try {ctmHover("");}catch(_:Dynamic){}
     }
 
-    public function as_specialTip(pid:String,html:String):Void {
+    private var preview:Sprite;
+    private var previewHeight:Int;
+    private static inline var PREVIEW_WIDTH=532;
+
+    private function placePreview():Void {
+        if(preview==null || hovered==null || host==null)return;
+        var sw:Float=host.stageWidth;
+        var sh:Float=host.stageHeight;
+        // Some client builds expose a smaller logical viewport at high UI scale.
+        try {
+            var app:Dynamic=untyped __global__["App"];
+            if(app.appWidth>10 && app.appWidth<sw)sw=app.appWidth;
+            if(app.appHeight>10 && app.appHeight<sh)sh=app.appHeight;
+        }catch(_:Dynamic){}
+        if(sw<=10 || sh<=10)return;
+        var b=hovered.getBounds(host);
+        var pos=PanelPlacement.preview(sw,sh,PREVIEW_WIDTH,previewHeight,b.left,b.top,b.right,b.bottom);
+        preview.scaleX=preview.scaleY=pos.scale;
+        preview.x=pos.x;
+        preview.y=pos.y;
+    }
+
+
+    private function clearPreview():Void {
+        if(preview!=null && preview.parent!=null)preview.parent.removeChild(preview);
+        preview=null;
+    }
+
+    public function as_specialTip(pid:String,html:String,kit:Dynamic):Void {
         try {
             if(pid!=account || pid!=memberId())return;
+            clearPreview();
             var app:Dynamic=untyped __global__["App"];
-            if(html=="")app.toolTipMgr.hide();
-            else app.toolTipMgr.show(html);
+            if(kit==null || host==null){
+                if(html=="")app.toolTipMgr.hide();
+                else app.toolTipMgr.show(html);
+                return;
+            }
+            try {
+                var tip=new Sprite();
+                tip.mouseEnabled=tip.mouseChildren=false;
+                var title=RosterCells.field(tip,8,4,516,14);
+                var lines=html.split("\n");
+                title.htmlText=lines[0];
+                var top=30;
+                if(kit.excluded==true){
+                    RosterCells.field(tip,8,27,516,13).htmlText=lines[1];
+                    top+=20;
+                }
+                var body=new Sprite();
+                body.mouseEnabled=body.mouseChildren=false;
+                body.addChild(new Sprite());
+                body.x=8;
+                body.y=top;
+                tip.addChild(body);
+                RosterCells.layout(body,kit);
+                var w=PREVIEW_WIDTH;
+                var h:Int=kit.height+top+6;
+                tip.graphics.lineStyle(1,0x514b38);
+                tip.graphics.beginFill(0x0d0c08,0.98);
+                tip.graphics.drawRect(0,0,w,h);
+                tip.graphics.endFill();
+                app.toolTipMgr.hide();
+                preview=tip;
+                previewHeight=h;
+                placePreview();
+                host.addChild(tip);
+            } catch(_:Dynamic){
+                clearPreview();
+                app.toolTipMgr.show(html);
+            }
         }catch(_:Dynamic){}
     }
 
@@ -306,6 +372,7 @@ class CtmLauncher extends LobbyView {
     private function positionButton(e:Event):Void {
         removeEventListener(Event.ENTER_FRAME,positionButton);
         if(host==null) return;
+        if(preview!=null)try {placePreview();}catch(_:Dynamic){clearPreview();}
         if(anchor==null || anchor.stage!=host){
             detachButton();
             try { anchor=locate(host,0); } catch (_:Dynamic) {anchor=null;}

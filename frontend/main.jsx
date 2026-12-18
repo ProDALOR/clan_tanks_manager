@@ -136,9 +136,9 @@ function filled(p,t){
   const setup=knownSetup(p,t)
   return setup?.optDevices&&setup.consumables?Math.min(3,setup.optDevices.length)+Math.min(3,setup.consumables.length):t.filled??-1
 }
-function matchingVehicles(p,filters){
+function matchingVehicles(p,filters,team=false){
   const q=norm(filters.query),playerMatch=q&&norm(p.name).includes(q)
-  return p.tanks.filter(t=>(!q||playerMatch||norm(t.name).includes(q))
+  return p.tanks.filter(t=>(!team||!restriction(p,t))&&(!q||playerMatch||norm(t.name).includes(q))
     &&(!filters.tier||+filters.tier===t.level)&&(!filters.type||filters.type===t.type)
     &&(!filters.nation||filters.nation===origin(t)?.[0])
     &&(!filters.state||filters.state===status(p,t)))
@@ -215,8 +215,9 @@ function VehicleOptions({entry,open,cache:{cache,failed},more}){
     {vehicles.map(t=>{
       const key=previewKey(p,t)
       const setup=knownSetup(p,t)||vehicleCache.get(key)?.setup||cache.get(key)
-      return <button key={t.cd} className="optionTank" onClick={()=>open({p,t})} aria-label={t.name+' · '+states[status(p,t)]}>
-        <span className="optionName" title={t.name+' · '+states[status(p,t)]}><i className={'light '+status(p,t)}/><Picture v={t}/><b>{t.name}</b></span>
+      const state=status(p,t)
+      return <button key={t.cd} className="optionTank" onClick={()=>open({p,t})} aria-label={t.name+' · '+states[state]}>
+        <span className="optionName" title={t.name+' · '+states[state]}><i className={'light '+state}/><Picture v={t}/><b>{t.name}</b></span>
         <OptionKit setup={setup} pending={!setup&&!cache.has(key)&&!failed}/>
       </button>
     })}
@@ -284,9 +285,7 @@ function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open,saved}){
   const options=useMemo(()=>{
     const options=new Map()
     for(const p of room.people){
-      const allowed=p.tanks.filter(t=>!restriction(p,t))
-      const matching=matchingVehicles({...p,tanks:allowed},filters)
-      options.set(p.id,matching)
+      options.set(p.id,matchingVehicles(p,filters,true))
     }
     return options
   },[room.people,filters])
@@ -410,7 +409,7 @@ function Details({p,t,compact=false,inline=false}){
     return ()=>{active=false;clearTimeout(timer)}
   },[key,needDetails,compact])
   const d=data?.details
-  const setup=installed||d?.loadout||data?.setup||vehicleCache.get(previewKey(p,t))?.setup
+  const setup=installed||d?.loadout||data?.setup||vehicleCache.get(key)?.setup
   return <>
     {setup?<QuickSetup setup={setup} inline={inline}/>:!data&&needDetails?'Загрузка…':<p>Комплектация не передана.</p>}
     {!!d?.crew?.length&&(inline?<details className="crewFold" open={!matchMedia('(max-width:760px)').matches}><summary>Навыки экипажа</summary><CrewSkills crew={d.crew} folded/></details>:<CrewSkills crew={d.crew}/>)}

@@ -7,18 +7,25 @@ function levelLabel(values){
   const first=levels[0],last=levels[levels.length-1]
   return last-first===levels.length-1?roman(first)+'–'+roman(last):levels.map(roman).join(', ')
 }
+// A guest may have no personal status. Do not copy another player's slot or exclusions.
+export function memberRules(group,personal){
+  const level=group.description?.level
+  if(!level||!['special','fort','train','comp7'].includes(group.kind))return personal
+  if(personal?.levels?.length&&!['special','fort'].includes(group.kind))return personal
+  return {blocked:[],slot:[],...personal,levels:[level]}
+}
 function roomSummary(room){
   const d=room.description
-  const rules=room.people.some(p=>p.rules)?roomRules(room):''
+  const rules=roomRules(room)
   if(!d)return rules
   const time=d.startTime&&new Date(d.startTime*1000).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})
   const side={attack:'Атака',defence:'Оборона'}[d.side]
-  const level=d.level&&levelLabel([d.level])
-  return [d.title,d.map,side,d.opponent&&'['+d.opponent+']',time,level&&!rules.startsWith(level)&&level,rules].filter(Boolean).join(' · ')
+  const level=d.level&&!room.people.some(p=>p.rules?.levels.length)&&levelLabel([d.level])
+  return [d.title,d.map,side,d.opponent&&'['+d.opponent+']',level,rules,time].filter(Boolean).join(' · ')
 }
 function roomRules(room){
   const rules=room.people.map(p=>p.rules).filter(Boolean)
-  if(!rules.length)return 'Условия не переданы'
+  if(!rules.length)return ''
   const levels=new Set(rules.map(r=>levelLabel(r.levels)))
   const common=levels.size===1&&[...levels][0]
   return [common||(levels.size>1?'Разные уровни':''),rules.some(r=>r.slot.length)?'По местам':'',

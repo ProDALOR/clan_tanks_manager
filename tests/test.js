@@ -33,7 +33,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal(spec.servers[0].url,'../')
   const ids=new Set()
   const endpoints=['/api/loadouts','/api/progress','/api/hangars','/api/presence','/api/tank/{id}/{cd}',
-    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/vehicles','/v1/roster','/v1/tank','/v1/progress','/v1/hangars']
+    '/api/events','/api/mod','/api/mod/file','/api/mod/config','/healthz','/art/{size}/{file}','/v1/sync','/v1/roster','/v1/progress','/v1/hangars']
   assert.deepEqual(Object.keys(spec.paths).sort(),endpoints.sort())
   for(const path of endpoints){
     const secured=path.startsWith('/v1/')
@@ -54,7 +54,7 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.ok(JSON.stringify(schemas.MemberReport).includes('"player"'))
   assert.ok(!schemas.Member.properties.player)
   assert.equal(schemas.SyncResult.additionalProperties.$ref,'#/components/schemas/PlayerCard')
-  for(const [path,model] of Object.entries({'/v1/tank':'PlayerCard','/v1/vehicles':'Vehicles','/v1/sync':'SyncResult'})){
+  for(const [path,model] of Object.entries({'/v1/roster':'RosterUpdate','/v1/sync':'SyncResult'})){
     assert.ok(JSON.stringify(spec.paths[path].post.responses['200']).includes('#/components/schemas/'+model))
   }
   const redirect=await fetch(base+'/swagger-ui',{redirect:'manual'})
@@ -322,9 +322,16 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     const card={cd:1,body:'test',ready:true,roster,rules:{levels:[10],blocked:[1],slot:[]},setup:{optDevices:[{name:'Досылатель',icon:'rammer',variant:'bond'},{name:'Трофейная оптика',icon:'coatedOptics',variant:'trophyUp'},{name:'Система Т2',variant:'exp2',icon:'modernizedAimDrivesAimingStabilizer'}]}}
     assert.equal((await post('sync',{player:'31',room:{kind:'squad',id:'4'},seq:4,card})).status,200)
     const lookup={player:'31',room:{kind:'squad',id:'4'}}
-    assert.equal((await post('tank',lookup,'bad')).status,401)
-    assert.equal((await post('vehicles',lookup,'bad')).status,401)
-    const panel=await (await post('vehicles',lookup)).json()
+    const rosterItem=async({room,player,cd},field)=>{
+      const selection=field==='card'?{cards:{[player]:cd??null}}:{vehicles:[player]}
+      const response=await post('roster',{room,...selection})
+      assert.equal(response.status,200)
+      return (await response.json())[player][field]??null
+    }
+    const garage=q=>rosterItem(q,'vehicles')
+    const selectedCard=q=>rosterItem(q,'card')
+    assert.equal((await post('roster',{room:lookup.room,cards:{31:null}},'bad')).status,401)
+    const panel=await garage(lookup)
     assert.equal(panel.restricted,true)
     assert.ok(panel.tanks[0].kit)
     assert.equal(panel.progress,undefined)
@@ -333,23 +340,30 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     assert.equal(panel.tanks[0].details,undefined)
     assert.equal(panel.tanks[0].filled,2)
     assert.equal((await get('/api/hangars?clan=ONE')).players[0].tanks[0].filled,2)
-    const other=await (await post('vehicles',{...lookup,room:{kind:'fort',id:'4'}})).json()
+    const other=await garage({...lookup,room:{kind:'fort',id:'4'}})
     assert.equal(other.tanks.length,2)
     assert.equal(other.restricted,false)
-    const directory=await (await post('vehicles',{...lookup,room:'hangar'})).json()
+    const directory=await garage({...lookup,room:'hangar'})
     assert.equal(directory.restricted,false)
     assert.equal(directory.tanks.length,2)
     const changes=await (await post('roster',{room:'hangar',players:{31:''}})).json()
     assert.equal(changes[31].revision,directory.revision)
-    const activeCard=await (await post('tank',lookup)).json()
+    const activeCard=await selectedCard(lookup)
+    const combined={room:lookup.room,players:{31:''},cards:{31:null},vehicles:['31','32'],kits:{31:[2]}}
+    const batchResult=await (await post('roster',combined)).json()
+    assert.equal(batchResult[31].card.cd,1)
+    assert.equal(batchResult[31].kits[2].snapshot,true)
+    assert.equal(batchResult[31].vehicles.revision,panel.revision)
+    assert.equal((await post('roster',{...combined,vehicles:['31','32','33','34','35']})).status,400)
+    assert.equal((await post('roster',{...combined,kits:{31:Array(16).fill(2)}})).status,400)
     assert.equal(activeCard.cd,1)
     assert.equal(activeCard.ready,true)
-    assert.equal(await (await post('tank',{...lookup,room:{kind:'train',id:'4'}})).json(),null)
-    assert.equal((await post('tank',{...lookup,cd:0})).status,400)
-    assert.equal(await (await post('tank',{...lookup,cd:333})).json(),null)
-    const exact=await (await post('tank',{...lookup,cd:1})).json()
+    assert.equal(await selectedCard({...lookup,room:{kind:'train',id:'4'}}),null)
+    assert.equal((await post('roster',{room:lookup.room,cards:{31:0}})).status,400)
+    assert.equal(await selectedCard({...lookup,cd:333}),null)
+    const exact=await selectedCard({...lookup,cd:1})
     assert.deepEqual(exact.setup,activeCard.setup)
-    const snap=await (await post('tank',{...lookup,cd:2})).json()
+    const snap=await selectedCard({...lookup,cd:2})
     assert.equal(snap.snapshot,true)
     assert.equal(snap.cd,2)
     assert.equal(snap.ready,undefined)
@@ -719,7 +733,7 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   const {base}=await (await compressed(zip(JSON.stringify({player:'12',name:'Tester',clan:'XX',version:'0.6.0',
     tanks:[tank,{...tank,cd:2},{...tank,cd:3}]})))).json()
   assert.ok(base)
-  const kits=async()=>Object.fromEntries((await (await send({room:'hangar'},'vehicles')).json()).tanks.map(t=>[t.cd,t.kit]))
+  const kits=async()=>Object.fromEntries((await (await send({room:'hangar',vehicles:['12']},'roster')).json())[12].vehicles.tanks.map(t=>[t.cd,t.kit]))
   const priorKits=await kits()
   const changed=await (await send({base,tanks:[{...tank,state:'repair',details:{crew:[{filled:true,roleLevel:99}]}}],removed:[2]})).json()
   const nextKits=await kits()

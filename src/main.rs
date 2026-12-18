@@ -1,4 +1,8 @@
 mod api;
+mod roster;
+use roster::filled_slots;
+const LIVE_MS: u64 = 25_000;
+const HANGAR_MS: u64 = 86_400_000;
 use utoipa_axum::{router::OpenApiRouter, routes};
 mod art;
 mod installer;
@@ -56,6 +60,8 @@ struct Hangar {
     content_revision: u64,
     #[serde(skip)]
     progress_changed: u64,
+    #[serde(skip)]
+    status: std::sync::OnceLock<Option<api::EventStatus>>,
     timing: api::Timing,
 }
 #[derive(
@@ -214,7 +220,7 @@ fn setup(groups: Option<api::Setup>) -> Result<Option<api::Setup>, Code> {
             .transpose()?,
     }))
 }
-#[derive(Deserialize, Serialize, PartialEq, Hash, Clone, utoipa::ToSchema)]
+#[derive(Deserialize, Serialize, PartialEq, Hash, Clone, Default, utoipa::ToSchema)]
 struct RoomRules {
     levels: Vec<u8>,
     slot: Vec<u32>,
@@ -347,7 +353,7 @@ impl FinishedRoom {
         // Visit numbers are compared only within one player's client.
         match self.visits.get(player) {
             Some(&old) if old != 0 && visit != 0 => visit <= old,
-            _ => at.saturating_sub(self.at) < 25000,
+            _ => at.saturating_sub(self.at) < LIVE_MS,
         }
     }
 }
@@ -440,7 +446,7 @@ impl Store {
     fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let mut conn = rusqlite::Connection::open(path)?;
         Self::init_schema(&mut conn)?;
-        expire_disk(&conn, now().saturating_sub(86400000))?;
+        expire_disk(&conn, now().saturating_sub(HANGAR_MS))?;
         let mut store = Self::default();
         {
             let mut query = conn.prepare(
@@ -481,7 +487,9 @@ impl Store {
     fn finish_room(&mut self, key: &RoomKey, player: &str, visit: u64, at: u64) -> bool {
         if visit == 0
             || !self.slots.get(player).is_some_and(|s| {
-                s.room.as_ref() == Some(key) && s.visit == visit && at.saturating_sub(s.at) < 25000
+                s.room.as_ref() == Some(key)
+                    && s.visit == visit
+                    && at.saturating_sub(s.at) < LIVE_MS
             })
         {
             return false;
@@ -504,18 +512,18 @@ impl Store {
         self.finished
             .retain(|_, r| at.saturating_sub(r.at) < 600000);
         let old = self.slots.len();
-        self.slots.retain(|_, s| at.saturating_sub(s.at) < 25000);
+        self.slots.retain(|_, s| at.saturating_sub(s.at) < LIVE_MS);
         self.versions
             .retain(|_, (_, t)| at.saturating_sub(*t) < 600000);
         let count = self.hangars.len();
         self.hangars
-            .retain(|_, h| at.saturating_sub(h.at) < 86400000);
+            .retain(|_, h| at.saturating_sub(h.at) < HANGAR_MS);
         if old != self.slots.len() || count != self.hangars.len() {
             self.rebuild_all();
         }
         if count != self.hangars.len() {
             if let Some(conn) = &self.disk
-                && let Err(e) = expire_disk(conn, at.saturating_sub(86400000))
+                && let Err(e) = expire_disk(conn, at.saturating_sub(HANGAR_MS))
             {
                 eprintln!("SQLite expiry: {e}");
             }
@@ -788,7 +796,7 @@ impl Store {
                         api::DirectoryPlayer {
                             room: room.cloned(),
                             cd,
-                            rules: s.rules.clone(),
+                            rules: self.effective_rules(room, s.rules.as_ref()),
                         },
                     );
                     continue;
@@ -805,7 +813,7 @@ impl Store {
                         } else {
                             s.setup.clone()
                         },
-                        rules: s.rules.clone(),
+                        rules: self.effective_rules(room, s.rules.as_ref()),
                         excluded: s.excluded,
                         unselected: s.unselected
                             || seen.is_some_and(|m| m.unselected == Some(true) && cd == 0),
@@ -1580,6 +1588,7 @@ fn store_upload(app: &Shared, bytes: &[u8], access: Access) -> Reply<api::Upload
         at: now(),
         tanks,
         content_revision: revision,
+        status: Default::default(),
         progress_changed: db
             .hangars
             .get(&player)
@@ -1631,255 +1640,6 @@ struct Change {
     #[serde(default)]
     seq: u64,
 }
-#[derive(Deserialize, utoipa::ToSchema)]
-struct TankRequest {
-    room: RoomInput,
-    player: String,
-    /// Без кода машины возвращается текущий выбор в команде.
-    cd: Option<u64>,
-}
-
-impl Live {
-    fn card(&self, at: u64) -> api::PlayerCard {
-        api::PlayerCard {
-            cd: self.cd,
-            body: self.body.clone(),
-            crew: self.crew.clone(),
-            age: at.saturating_sub(self.at),
-            ready: self.ready,
-            setup: self.setup.clone(),
-            excluded: Some(self.excluded),
-            snapshot: None,
-        }
-    }
-}
-fn lookup_card(
-    db: &Store,
-    key: &Option<RoomKey>,
-    player: &str,
-    requested: Option<u64>,
-    at: u64,
-) -> Option<api::PlayerCard> {
-    if let Some(slot) = db.slots.get(player)
-        && key.is_some()
-        && slot.room == *key
-        && at.saturating_sub(slot.at) < 25000
-        && slot.cd != 0
-        && requested.is_none_or(|cd| cd == slot.cd)
-        && (slot.setup.is_some() || slot.crew.is_some())
-    {
-        return Some(slot.card(at));
-    }
-    if let Some(cd) = requested
-        && let Some(h) = db.hangars.get(player)
-        && at.saturating_sub(h.at) < 86400000
-        && let Some(tank) = h.tanks.iter().find(|t| t.summary.vehicle.cd == cd)
-    {
-        let gear = setup(tank.loadout().cloned()).unwrap_or_default();
-        return Some(api::PlayerCard {
-            cd,
-            body: tank.summary.vehicle.name.clone(),
-            crew: tank.details.as_ref().and_then(|d| d.crew.clone()),
-            setup: gear,
-            snapshot: Some(true),
-            age: at.saturating_sub(h.at),
-            ..Default::default()
-        });
-    }
-    None
-}
-
-fn filled_slots(tank: &api::Tank) -> Option<u8> {
-    let setup = tank.loadout()?;
-    Some(
-        (setup.opt_devices.as_ref()?.len().min(3) + setup.consumables.as_ref()?.len().min(3)) as u8,
-    )
-}
-
-fn garage_revision(h: &Hangar, rules: Option<&RoomRules>) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    h.content_revision.hash(&mut hash);
-    rules.hash(&mut hash);
-    format!("{:x}", hash.finish())
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-struct RosterQuery {
-    room: RoomInput,
-    /// Идентификатор игрока и последняя известная версия, пустая строка при открытии.
-    players: Map<String, String>,
-    /// До 16 видимых комплектаций суммарно по запрошенным игрокам.
-    #[serde(default)]
-    kits: Map<String, Vec<u64>>,
-}
-
-#[derive(Serialize, utoipa::ToSchema)]
-struct RosterUpdate {
-    version: String,
-    revision: String,
-    /// При совпадении version сохраните прежний прогресс, иначе замените (включая null).
-    progress: Option<api::EventStatus>,
-    /// Карточки по коду машины. Отсутствие запрошенного кода означает, что комплектация недоступна.
-    kits: Map<u64, api::PlayerCard>,
-}
-
-/// Изменения ангаров и прогресса, а также запрошенные комплектации. Для списка клана передайте room со значением hangar.
-#[utoipa::path(post,path="/v1/roster",tag="Мод",operation_id="mod_roster",
-security(("modToken"=[])),request_body=RosterQuery,
-responses((status=200,description="Изменившиеся участники и игроки с запрошенными комплектациями",body=std::collections::BTreeMap<String,RosterUpdate>),
-(status=400,description="До 64 игроков и 16 комплектаций",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
-async fn mod_roster(
-    State(app): State<Shared>,
-    _access: Access,
-    Json(q): Json<RosterQuery>,
-) -> Reply<Map<String, RosterUpdate>> {
-    if q.kits.values().map(Vec::len).sum::<usize>() > 16
-        || q.kits
-            .iter()
-            .any(|(pid, codes)| !q.players.contains_key(pid) || codes.contains(&0))
-        || q.players.len() > 64
-        || q.players.iter().any(|(id, v)| !numeric(id) || v.len() > 64)
-    {
-        return Err(Code::BAD_REQUEST);
-    }
-    let room = q.room.into_key()?;
-    let db = app.db.lock().unwrap();
-    let at = now();
-    let mut out = Map::new();
-    for (id, known) in q.players {
-        let h = db.hangars.get(&id);
-        let rules = db
-            .slots
-            .get(&id)
-            .filter(|s| room.is_some() && s.room == room && at.saturating_sub(s.at) < 25000)
-            .and_then(|s| s.rules.as_ref());
-        let revision = h.map(|h| garage_revision(h, rules)).unwrap_or_default();
-        let version = format!("{}:{}", revision, h.map_or(0, |h| h.progress_changed));
-        let changed = known != version;
-        let mut kits = Map::new();
-        if let Some(codes) = q.kits.get(&id) {
-            for &cd in codes {
-                if let Some(card) = lookup_card(&db, &room, &id, Some(cd), at) {
-                    kits.insert(cd, card);
-                }
-            }
-        }
-        if changed || q.kits.contains_key(&id) {
-            // A kit-only response preserves the progress already held by the client.
-            let progress = h.filter(|_| changed).and_then(|h| {
-                db.disk
-                    .as_ref()
-                    .and_then(|conn| progress::latest(conn, &h.clan, &id))
-            });
-            out.insert(
-                id,
-                RosterUpdate {
-                    kits,
-                    version,
-                    revision,
-                    progress,
-                },
-            );
-        }
-    }
-    Ok(Json(out))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-struct VehiclesRequest {
-    room: RoomInput,
-    player: String,
-}
-
-/// Краткий список машин игрока для панели Scaleform. Значение hangar возвращает весь ангар без ограничений комнаты. Учитывает его ограничения в этой команде. Прогресс и раскрытые комплектации возвращает /v1/roster.
-#[utoipa::path(post,path="/v1/vehicles",tag="Мод",operation_id="mod_vehicles",
-security(("modToken"=[])),request_body=VehiclesRequest,
-responses((status=200,description="Список машин без комплектаций или null, если игрок не передал ангар",body=Option<api::Vehicles>),
-(status=400,description="Некорректный игрок или команда",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
-async fn mod_vehicles(
-    State(app): State<Shared>,
-    _access: Access,
-    Json(q): Json<VehiclesRequest>,
-) -> Reply<Option<api::Vehicles>> {
-    if !numeric(&q.player) {
-        return Err(Code::BAD_REQUEST);
-    }
-    let room = q.room.into_key()?;
-    let db = app.db.lock().unwrap();
-    let at = now();
-    let Some(h) = db.hangars.get(&q.player) else {
-        return Ok(Json(None));
-    };
-    let rules = db
-        .slots
-        .get(&q.player)
-        .filter(|s| room.is_some() && s.room == room && at.saturating_sub(s.at) < 25000)
-        .and_then(|s| s.rules.as_ref());
-    let mut tanks = Vec::new();
-    for tank in &h.tanks {
-        let v = &tank.summary.vehicle;
-        if let Some(r) = rules
-            && ((!r.levels.is_empty() && !r.levels.contains(&v.level))
-                || (!r.slot.is_empty() && !r.slot.contains(&(v.cd as u32)))
-                || r.blocked.contains(&(v.cd as u32)))
-        {
-            continue;
-        }
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        tank.loadout().hash(&mut hash);
-        if let Some(crew) = tank.details.as_ref().and_then(|d| d.crew.as_ref()) {
-            for m in crew {
-                (
-                    m.filled,
-                    &m.role,
-                    &m.role_user_name,
-                    m.role_level.map(f64::to_bits),
-                )
-                    .hash(&mut hash);
-                for skill in m.skills.iter().flatten() {
-                    (&skill.name, &skill.user_name, skill.level.map(f64::to_bits)).hash(&mut hash);
-                }
-            }
-        }
-        tanks.push(api::RosterVehicle {
-            kit: format!("{:x}", hash.finish()),
-            vehicle: v.clone(),
-            filled: filled_slots(tank),
-        });
-    }
-    Ok(Json(Some(api::Vehicles {
-        revision: garage_revision(h, rules),
-        tanks,
-        age: at.saturating_sub(h.at),
-        restricted: rules.is_some(),
-    })))
-}
-
-/// Текущий выбор игрока или конкретная машина при переданном cd.
-#[utoipa::path(post,path="/v1/tank",tag="Мод",operation_id="mod_tank",
-security(("modToken"=[])),request_body=TankRequest,
-responses((status=200,description="Комплектация или null, возраст age в мс",body=Option<api::PlayerCard>),
-(status=400,description="Некорректный игрок, команда или машина",body=api::Error),(status=401,description="Требуется токен мода",body=api::Error)))]
-async fn mod_tank(
-    State(app): State<Shared>,
-    _access: Access,
-    Json(q): Json<TankRequest>,
-) -> Reply<Option<api::PlayerCard>> {
-    if !numeric(&q.player) || q.cd == Some(0) {
-        return Err(Code::BAD_REQUEST);
-    }
-    let room = q.room.into_key()?;
-    Ok(Json(lookup_card(
-        &app.db.lock().unwrap(),
-        &room,
-        &q.player,
-        q.cd,
-        now(),
-    )))
-}
-
 /// При активной команде выбор из ангара игнорируется до выхода, начала боя или истечения 25 секунд без сигнала команды. room — объект с kind и строковым id или значение hangar. До 64 КиБ. seq возрастает. card=null означает выход. Для начала боя передайте battle, visit и seq. Ответ содержит карточки по номерам аккаунтов и при необходимости _needHangar или closed.
 #[utoipa::path(post,path="/v1/sync",tag="Мод",operation_id="sync_room",
 security(("modToken"=[])),request_body(content=Change,content_type="application/json"),
@@ -1945,7 +1705,7 @@ async fn sync(
         && db
             .slots
             .get(&player)
-            .is_some_and(|s| at.saturating_sub(s.at) < 25000)
+            .is_some_and(|s| at.saturating_sub(s.at) < LIVE_MS)
     {
         return Ok(Json(api::SyncResult::default()));
     }
@@ -2228,6 +1988,7 @@ async fn serve(port: u16) {
                     Ok(_) => {
                         let stamp = db.next_event_revision();
                         for h in db.hangars.values_mut() {
+                            h.status.take();
                             h.progress_changed = stamp;
                         }
                         for v in db.event_changes.values_mut() {
@@ -2276,9 +2037,7 @@ async fn serve(port: u16) {
         .merge(
             OpenApiRouter::default()
                 .routes(routes!(sync))
-                .routes(routes!(mod_vehicles))
-                .routes(routes!(mod_roster))
-                .routes(routes!(mod_tank))
+                .routes(routes!(roster::mod_roster))
                 .layer(DefaultBodyLimit::max(65536)),
         )
         .merge(

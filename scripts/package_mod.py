@@ -16,8 +16,8 @@ archive = dist / f'ClanTanksManager-Mod-{version}.zip'
 example = root / 'client/config.example.json'
 with ZipFile(mod) as package:
     assert package.testzip() is None
-    assert package.read('res/scripts/client/gui/mods/ctm_roster.pyc')[:4] == bytes.fromhex('03f30d0a')
-    assert package.read('res/scripts/client/gui/mods/ctm_models.pyc')[:4] == bytes.fromhex('03f30d0a')
+    for module in ('mod_clan_cards', 'ctm_rooms', 'ctm_models', 'ctm_network', 'ctm_roster'):
+        assert package.read(f'res/scripts/client/gui/mods/{module}.pyc')[:4] == bytes.fromhex('03f30d0a')
     launcher = zlib.decompress(package.read('res/gui/flash/ctmLauncher.swf')[8:])
     assert all(v in launcher for v in (b'CtmLauncher', b'ctmOpen', b'ctmHover', b'as_specialTip', b'as_specialEnabled', b'as_acceptKeys', b'main', b'img://gui/maps/ctm/tankSand.png'))
     movie = zlib.decompress(package.read('res/gui/flash/ctmRoster.swf')[8:])

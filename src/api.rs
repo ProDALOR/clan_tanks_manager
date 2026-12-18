@@ -143,6 +143,8 @@ pub struct Summary {
 }
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct Tank {
+    #[serde(skip)]
+    pub kit: std::sync::OnceLock<String>,
     #[serde(flatten)]
     pub summary: Summary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,7 +286,7 @@ pub struct EventInfo {
     pub dates: String,
     pub revision: String,
 }
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct Score {
     pub name: String,
     #[serde(default)]
@@ -292,7 +294,7 @@ pub struct Score {
     pub locked: bool,
     pub metrics: Vec<progress::Metric>,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct EventStatus {
     pub season: String,
     pub dates: String,

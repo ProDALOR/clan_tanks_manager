@@ -1,5 +1,19 @@
 class PanelPlacementTest {
     static function main(){
+        for(sw in [420,947,1366,1920])for(sh in [220,696,1080]){
+            for(x in [0,sw-245])for(y in [0,Std.int(sh/2),sh-20]){
+                var p=PanelPlacement.preview(sw,sh,532,296,x,y,x+245,y+20);
+                if(p.scale<=0 || p.scale>1 || p.x<5 || p.y<5 ||
+                   p.x+532*p.scale>sw-4.99 || p.y+296*p.scale>sh-4.99)
+                    throw "preview outside viewport";
+            }
+        }
+        if(PanelPlacement.preview(1894,1392,532,158,585,447,829,467).x+532>829)
+            throw "scaled stage must preserve right edge";
+        var tip=PanelPlacement.preview(947,696,532,158,585,447,829,467);
+        if(tip.x+532>829 || tip.y<467)throw "right row preview";
+        if(PanelPlacement.preview(947,696,532,260,585,447,829,467).y+260>=447)
+            throw "tall preview must open above row";
         for(scale in [1.0,1.25,1.5,2.0]){
             var x=PanelPlacement.launcherLeft(0,148/scale,140/scale,298/scale,440/scale);
             if(Math.abs(x*scale-448)>scale/2) throw "launcher spacing at scale "+scale;
@@ -17,13 +31,15 @@ class PanelPlacementTest {
         if(PanelPlacement.launcherLeft(13,126,106,238,344)!=351) throw "native button gap";
         if(PanelPlacement.launcherLeft(0,50,50,100,150)!=150) throw "extra launcher padding";
         if(PanelPlacement.launcherLeft(0,54,50,-1,-1)!=162) throw "missing chat anchor";
-        if(PanelPlacement.contentHeight(false,38+25)!=69) throw "single tank height";
-        if(PanelPlacement.contentHeight(true,38+375)!=432) throw "full page height";
-        if(PanelPlacement.contentHeight(false,38+2*(25+143))!=380) throw "two expanded tanks";
+        if(PanelPlacement.TRACK+2>PanelPlacement.SIDE_PAD) throw "scroll gutter";
+        if(36+15*26!=27+19*21) throw "list bottoms";
+        if(PanelPlacement.contentHeight(false,36+26)!=68) throw "single tank height";
+        if(PanelPlacement.contentHeight(true,36+15*26)!=432) throw "full page height";
+        if(PanelPlacement.contentHeight(false,36+2*(26+143))!=380) throw "two expanded tanks";
         // The same 148-tank garage at two scroll positions. The next kit
         // cannot fit after a four-person and a three-person crew.
         if(PanelPlacement.contentHeight(false,6+4*21)!=96) throw "compact roster";
-        for(bottom in [38+148+128,38+128+10*25,38+375]){
+        for(bottom in [38+148+128,38+128+10*25,36+15*26]){
             if(PanelPlacement.contentHeight(true,bottom)!=432) throw "garage height changed on scroll";
         }
         var left=PanelPlacement.choose(1920,1080,568,508,[1300,100,508,568],42,[]);
