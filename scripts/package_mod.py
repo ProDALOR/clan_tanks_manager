@@ -24,9 +24,7 @@ with ZipFile(mod) as package:
     assert all(v in movie for v in (b'CtmRoster', b'as_setPanel', b'main', b'ctmAction'))
     assert b'Reflect' not in movie
     assert b'parseInt' not in movie, 'Std.parseInt calls global isNaN, unavailable in Scaleform'
-    for label in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'optDevices',
-                  'shells', 'consumables', 'battleBoosters', 'commander', 'gunner', 'loader',
-                  'driver', 'radioman', 'tankSand'):
+    for label in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'tankSand'):
         assert package.read(f'res/gui/maps/ctm/{label}.png').startswith(b'\x89PNG')
     assert ElementTree.fromstring(package.read('meta.xml')).findtext('version') == version
     assert package.read('res/scripts/client/gui/mods/mod_clan_cards.pyc')[:4] == bytes.fromhex('03f30d0a')

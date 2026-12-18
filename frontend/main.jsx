@@ -1,16 +1,16 @@
-import {get,useDirectory} from './directory'
+import {useDirectory} from './directory'
 import header from './header.json'
 import Progress,{useTeamEvents,TaskIcon} from './progress'
 import {InstallButton} from './installer'
 import React,{useEffect,useState,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
-import {icons,states,types,roman,paths,sample as demoPlayers,modes} from './data'
-const sample=CTM_DEMO?demoPlayers:null
-const demo=CTM_DEMO&&location.pathname.endsWith('/demo')
+import {icons,states,types,roman,paths,modes} from './data'
+import {demo} from './demo'
+import {roomTitle,roomSummary} from './rooms'
+import {Art,Slots,QuickSetup} from './equipment'
+import {previewKey,knownSetup,vehicleCache,loadDetails,usePreviews} from './previews'
 const norm=s=>s.toLowerCase().replace(/[-.\s]/g,'').replace(/ё/g,'е')
 const time=ts=>new Date(ts).toLocaleTimeString('ru')
-const roomKey=r=>r.kind+':'+r.id
-const roomTitle=r=>modes[r.kind]+' · '+r.id
 const queryParams=()=>new URLSearchParams(location.search)
 function currentView(){
   return queryParams().get('room')||'players'
@@ -82,58 +82,6 @@ function SelectedStatus({ready}){
     {ready===true?<Icon name="check"/>:<b/>}{ready===true?'Готов':ready===false?'Не готов':'Нет данных'}
   </span>
 }
-function Art({group,code}){
-  return code?<img key={group+code} className="artPending" alt="" onLoad={e=>e.currentTarget.classList.remove('artPending')} src={'./art/'+group+'/'+encodeURIComponent(code)+'.png'} onError={e=>{e.currentTarget.classList.remove('artPending');e.currentTarget.hidden=true}}/>:null
-}
-const equipmentMarks={
-  bond:['БОН','Боновое'],trophy:['ТР','Трофейное'],trophyUp:['ТР+','Улучшенное трофейное'],
-  exp1:['Т1','Экспериментальное · уровень 1'],exp2:['Т2','Экспериментальное · уровень 2'],exp3:['Т3','Экспериментальное · уровень 3']
-}
-function equipmentType(item){
-  if(Object.hasOwn(equipmentMarks,item.variant))return item.variant
-}
-const shortDeviceNames={
-  rammer:'Досылатель',aimingStabilizer:'Стабилизатор',improvedVentilation:'Вентиляция',
-  turbocharger:'Турбина',extraHealthReserve:'Закалка',improvedSights:'Прицел',
-  improvedRotationMechanism:'Поворот',coatedOptics:'Оптика',enhancedAimDrives:'Приводы',
-  improvedConfiguration:'Компоновка',additionalInvisibilityDevice:'Выхлоп',
-  modernizedAimDrivesAimingStabilizer:'Управление огнём',modernizedTurbochargerRotationMechanism:'Мобильность',
-  modernizedExtraHealthReserveAntifragmentationLining:'Выживаемость',modernizedTankRammerSights:'Каретка досылателя'
-}
-function directiveIcon(icon){
-  if(!icon)return
-  const code=icon.replace(/^(commander|gunner|driver|radioman|loader)_/,'')
-  const aliases={naturalCover:'camouflage',additionalInvisibilityDevice:'additInvisibilityDevice'}
-  return (Object.hasOwn(aliases,code)?aliases[code]:code)+'BattleBooster'
-}
-function Slots({items,labels=false,equipment=false,brief=false,directive=false}){
-  if(!items)return <span className="muted">Нет данных</span>
-  return <span className={'slots '+(labels?'labels':'')}>{Array.from({length:Math.max(labels?items.length:3,1)},(_,i)=>{
-    const item=items[i]
-    const variant=equipment&&item?equipmentType(item):undefined
-    const mark=equipmentMarks[variant]
-    const label=brief&&equipment&&Object.hasOwn(shortDeviceNames,item?.icon)?shortDeviceNames[item.icon]:item?.name
-    const title=mark?item.name+' · '+mark[1]:item?.name||'Пустой слот'
-    return <span className="slotWrap" key={i} title={title}>
-      <span className={'slot '+(!item?'vacant':'')} data-variant={variant} role="img" aria-label={title}>
-        <Art group="item" code={directive?directiveIcon(item?.icon):item?.icon}/>
-        <span>{item?.name?.slice(0,2)||'–'}</span>
-        {mark&&<b aria-hidden="true">{mark[0]}</b>}
-      </span>{labels&&<small>{label||'Пусто'}</small>}
-    </span>
-  })}</span>
-}
-function QuickSetup({setup,inline=false}){
-  if(!setup||!Object.values(setup).some(v=>v?.length))return <p>Комплектация не передана.</p>
-  return <div className="quick inlineKit">
-    {!!setup.optDevices?.length&&<div aria-label="Оборудование"><h4>Оборудование</h4><Slots items={setup.optDevices} equipment brief={inline} labels/></div>}
-    {!!setup.battleBoosters?.length&&<div className="booster"><h4>Инструкция</h4><Slots items={setup.battleBoosters} directive labels/></div>}
-    {!!setup.shells?.length&&<div><h4>Боекомплект</h4>
-    <div className="ammo">{setup.shells.map((s,i)=><span key={i} title={s.name}><Art group="shell" code={s.icon||({'ББ':'ARMOR_PIERCING','БП':'ARMOR_PIERCING_CR','ОФ':'HIGH_EXPLOSIVE','КС':'HOLLOW_CHARGE'})[s.name]}/><span className="ammoName">{s.name}</span> <strong>×{s.count??'—'}</strong></span>)}</div>
-    </div>}
-    {!!setup.consumables?.length&&<div aria-label="Снаряжение"><h4>Снаряжение</h4><Slots items={setup.consumables} labels/></div>}
-  </div>
-}
 function selectionLabel(p){
   if(p.stale)return 'Данные устарели'
   if(!p.liveAt&&!p.guest)return 'Нет сигнала от игрока'
@@ -163,20 +111,6 @@ function restriction(p,t){
   if(slot.length&&!slot.includes(t.cd))return 'Не подходит для места'
   if(blocked.includes(t.cd)||p.current===t.cd&&p.excluded)return 'Ограничение режима'
   return ''
-}
-function levelLabel(values){
-  const levels=[...new Set(values)].sort((a,b)=>a-b)
-  if(levels.length<2)return levels.length?roman(levels[0])+' уровень':''
-  const first=levels[0],last=levels[levels.length-1]
-  return last-first===levels.length-1?roman(first)+'–'+roman(last):levels.map(roman).join(', ')
-}
-function roomRules(room){
-  const rules=room.people.map(p=>p.rules).filter(Boolean)
-  if(!rules.length)return 'Условия не переданы'
-  const levels=new Set(rules.map(r=>levelLabel(r.levels)))
-  const common=levels.size===1&&[...levels][0]
-  return [common||(levels.size>1?'Разные уровни':''),rules.some(r=>r.slot.length)?'По местам':'',
-    rules.length<room.people.length?'Данные у '+rules.length+' из '+room.people.length:''].filter(Boolean).join(' · ')||'Правила режима'
 }
 function RoomHeading({room,catalog,enter}){
   return <h1 className="roomHeading">{roomTitle(room)}
@@ -254,76 +188,6 @@ function VehicleFilters({people,filters,filter,reset,active,team=false,children}
 const observer=p=>p.seen?.group==='observer'
 const reserve=p=>p.seen?.group==='reserve'
 const needsOptions=p=>reserve(p)||p.ready!==true||!p.current
-const previewKey=(p,t)=>p.id+':'+t.cd+'@'+(p.content??p.at)
-const knownSetup=(p,t)=>p.current===t.cd&&p.setup||t.setup||t.details?.loadout
-// Debounce filtering and cache by hangar snapshot. Live slots take precedence.
-const vehicleCache=new Map()
-function cached(key){
-  if(!vehicleCache.has(key)){
-    if(vehicleCache.size>=384)vehicleCache.delete(vehicleCache.keys().next().value)
-    vehicleCache.set(key,{})
-  }
-  return vehicleCache.get(key)
-}
-function loadDetails(key,url){
-  const entry=cached(key)
-  if(entry.promise&&Date.now()-entry.at<15000)return entry.promise
-  entry.at=Date.now()
-  entry.promise=get(url).then(data=>{
-    entry.details=data
-    if(data?.details?.loadout)entry.setup=data.details.loadout
-    return data
-  }).catch(err=>{entry.promise=null;throw err})
-  return entry.promise
-}
-function usePreviews(entries,refresh){
-  const [cache,save]=useState(()=>new Map())
-  const [failed,fail]=useState(false)
-  const missing=[],visible=new Set()
-  for(const {p,vehicles} of entries)for(const t of vehicles){
-    const key=previewKey(p,t)
-    if(!knownSetup(p,t))visible.add(key)
-    if(visible.has(key)&&!cache.has(key)&&!vehicleCache.get(key)?.setup)missing.push(key)
-  }
-  const request=missing.sort().join(',')
-  const [wake,resume]=useState(0)
-  useEffect(()=>{
-    const visible=()=>{if(!document.hidden)resume(n=>n+1)}
-    document.addEventListener('visibilitychange',visible)
-    return ()=>document.removeEventListener('visibilitychange',visible)
-  },[])
-  useEffect(()=>{
-    if(demo||!request||document.hidden)return
-    const controller=new AbortController()
-    fail(false)
-    const timer=setTimeout(async()=>{
-      const keys=request.split(',')
-      const updates=[]
-      try{
-        for(let i=0;i<keys.length;i+=48){
-          if(document.hidden)break
-          const batch=keys.slice(i,i+48)
-          const ids=batch.map(k=>k.split('@')[0])
-          const result=await get('./api/loadouts?items='+ids.join(','),controller.signal)
-          const found=new Map(result.map(data=>[data.id+':'+data.cd,data]))
-          batch.forEach((key,n)=>updates.push([key,found.get(ids[n])||null]))
-        }
-      }catch{if(controller.signal.aborted)return;fail(true)}
-      if(controller.signal.aborted||!updates.length)return
-      for(const [key,value] of updates)if(value)cached(key).setup??=value
-      save(prev=>{
-        const next=new Map([...prev,...updates])
-        for(const key of next.keys()){
-          if(next.size<=384)break
-          if(!visible.has(key))next.delete(key)
-        }
-        return next
-      })
-    },140)
-    return ()=>{clearTimeout(timer);controller.abort()}
-  },[request,refresh,wake])
-  return {cache,failed}
-}
 function EventMark({score}){
   if(!score?.bars)return <span aria-label={score?.label||'Нет отчёта'} className="eventMark noScore" title={score?.title||'Для обновления нажмите F9 в ангаре'}><Icon name="flag"/></span>
   return <span className={'eventMark '+score.state} title={score.title}><Icon name="flag"/>{score.label}</span>
@@ -338,9 +202,7 @@ function TaskBars({score}){
   </div>
 }
 function OptionKit({setup,pending}){
-  const previous=useRef(null)
-  useEffect(()=>{if(!pending)previous.current=setup},[setup,pending])
-  const kit=pending?previous.current:setup
+  const kit=setup
   if(!kit?.optDevices&&!kit?.consumables)return pending?<span className="kitPending artPending" aria-label="Загрузка"/>:<small>Нет комплектации</small>
   return <span className="optionKit" aria-busy={pending}>
     <span aria-label="Оборудование"><Slots items={kit.optDevices} equipment/></span>
@@ -361,8 +223,9 @@ function VehicleOptions({entry,open,cache:{cache,failed},more}){
     {vehicles.length<choices.length&&<button className="moreChoices" onClick={more}>Ещё {Math.min(24,choices.length-vehicles.length)} из {choices.length-vehicles.length}</button>}
   </div>
 }
-function TeamRow({clan,sorting,entry,pin,setPeek,toggle,cache,more,open,score}){
-  const {p,choices,opened}=entry
+const TeamRow=React.memo(function TeamRow({clan,sorting,p,choices,count,pin,setPeek,changeList,cache,open,score}){
+  const opened=count>0&&choices.length>0
+  const toggle=()=>changeList(p.id,opened?0:24)
   const t=chosenTank(p)
   const reason=restriction(p,t)
   const fault=issue(p,t)
@@ -381,9 +244,10 @@ function TeamRow({clan,sorting,entry,pin,setPeek,toggle,cache,more,open,score}){
       <button className="expandVehicles" disabled={!choices.length} aria-expanded={opened&&!!choices.length} aria-label={'Техника '+p.name+' · '+choices.length} title={p.tanks.length?'Подходящих машин · '+choices.length:'Нет ангара'} onClick={()=>{setPeek(null);toggle()}}><Icon name="tank"/>{p.tanks.length?choices.length:'—'}<Icon name="right"/></button>
     </div>
     {(sorting||needsOptions(p)||opened)&&<TaskBars score={score}/>}
-    {opened&&<VehicleOptions entry={entry} cache={cache} more={more} open={open}/>}
+    {opened&&<VehicleOptions entry={{p,choices,vehicles:choices.slice(0,count)}} cache={cache}
+      more={()=>changeList(p.id,count+24)} open={open}/>}
   </div>
-}
+})
 function progressRank(score,sort){
   const task=score?.priorities
   if(sort==='missing')return score?.bars?1:0
@@ -446,14 +310,14 @@ function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open,saved}){
     const page=available.length>8?6:24
     expand(allOpen?new Map():new Map(available.map(({p})=>[p.id,expanded.get(p.id)||page])))
   }
-  function changeList(id,count){
+  const changeList=React.useCallback((id,count)=>{
     expand(prev=>{
       const next=new Map(prev)
       if(count)next.set(id,count)
       else next.delete(id)
       return next
     })
-  }
+  },[])
   const cache=usePreviews(entries,refresh)
   const columns=[['main','Состав',entries.filter(({p})=>!reserve(p)&&!observer(p))],['reserve','Резерв',entries.filter(({p})=>reserve(p))],['observer','Наблюдатели',entries.filter(({p})=>observer(p))]].filter(([, ,team])=>team.length)
 
@@ -472,7 +336,7 @@ function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open,saved}){
     <div className="teamHead">
       <button className="backTeams" onClick={()=>enter('rooms')} aria-label="Все команды" title="Все команды"><Icon name="left"/></button>
       <ModeIcon kind={room.kind}/><RoomHeading room={room} catalog={catalog} enter={enter}/>
-      <span className="ruleHint">{roomRules(room)}</span>
+      <span className="ruleHint">{roomSummary(room)}</span>
       <div className="counts">{groups.filter(([id,,check])=>id===category||id==='all'||candidates.some(check)).map(([id,title,check])=><button key={id} className={'count '+id} title={id==='issues'?candidates.filter(check).map(p=>p.name+' · '+issue(p)).join('\n')||title:title+' · включая резерв'} aria-pressed={category===id} onClick={()=>show(category===id?'all':id)}>{title} <b>{candidates.filter(check).length}</b></button>)}</div>
     </div>
     <VehicleFilters team people={room.people} filters={filters} filter={(key,value)=>setFilters({...filters,[key]:value})} reset={reset} active={category!=='all'||!!sort}>
@@ -488,9 +352,8 @@ function RoomBoard({clan,live,room,catalog,enter,offline,refresh,open,saved}){
     <div className={'rosterColumns'+(columns.length>1?' split':'')}>
       {columns.map(([key,title,team])=><section className={'teamList '+key} aria-label={title} key={key}>
         <h2>{title} <b>{team.length}</b>{key!=='observer'&&<><ClassTotals people={team.map(entry=>entry.p)}/><small>Готовы {team.filter(({p})=>p.ready===true).length} / {team.length}</small></>}</h2>
-        {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} entry={entry} score={events[entry.p.id]||events.fallback}
-          pin={pin} setPeek={setPeek} open={open} cache={cache} more={()=>changeList(entry.p.id,entry.vehicles.length+24)}
-          toggle={()=>changeList(entry.p.id,entry.opened?0:24)}/>)}
+        {team.map(entry=><TeamRow clan={clan} sorting={!!sort} key={entry.p.id} p={entry.p} choices={entry.choices} count={expanded.get(entry.p.id)} score={events[entry.p.id]||events.fallback}
+          pin={pin} setPeek={setPeek} open={open} cache={entry.opened?cache:null} changeList={changeList}/>)}
       </section>)}
       {!rows.length&&<div id="empty">Нет подходящих игроков <button id="clear" onClick={reset}>Сбросить фильтры</button></div>}
     </div>
@@ -535,17 +398,17 @@ function CrewSkills({crew,folded=false}){
   </section>
 }
 function Details({p,t,compact=false,inline=false}){
-  const [data,update]=useState(()=>demo?t:vehicleCache.get(previewKey(p,t))?.details||null)
+  const key=previewKey(p,t)
+  const [loaded,update]=useState(null)
+  const data=demo?t:loaded?.key===key?loaded.value:vehicleCache.get(key)?.details
   const installed=p.current===t.cd&&p.setup
   const needDetails=!p.guest&&!!t.cd
   useEffect(()=>{
-    if(demo){update(t);return}
-    if(!needDetails){update(null);return}
+    if(demo||!needDetails)return
     let active=true
-    const key=previewKey(p,t)
-    const timer=setTimeout(()=>loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update(v)}).catch(()=>{if(active)update(old=>old||{})}),compact?160:0)
+    const timer=setTimeout(()=>loadDetails(key,'./api/tank/'+p.id+'/'+t.cd).then(v=>{if(active)update({key,value:v})}).catch(()=>{if(active)update({key,value:vehicleCache.get(key)?.details||{}})}),compact?160:0)
     return ()=>{active=false;clearTimeout(timer)}
-  },[p.id,t.cd,p.content??p.at,p.current,needDetails,compact])
+  },[key,needDetails,compact])
   const d=data?.details
   const setup=installed||d?.loadout||data?.setup||vehicleCache.get(previewKey(p,t))?.setup
   return <>
@@ -612,12 +475,12 @@ function RoomList({rooms,enter}){
     {rooms.map((r,index)=>{
       const main=r.people.filter(p=>!reserve(p)&&!observer(p))
       const reserves=r.people.filter(reserve).length
-      const rules=r.people.some(p=>p.rules)?roomRules(r):''
+      const summary=roomSummary(r)
       return <button className="roomCard" key={r.key} data-key={r.key} onClick={()=>enter(r.key)}>
         <span className={'roomCover '+r.kind}>
           <Picture v={covers[index]}/>
           <span className="roomName"><ModeIcon kind={r.kind}/>{modes[r.kind]}</span>
-          <span className="roomNumber">№ {r.id}{rules&&<b>{rules}</b>}</span>
+          <span className="roomNumber">№ {r.id}{summary&&<b title={summary}>{summary}</b>}</span>
           <span className="roomArrow"><Icon name="right"/></span>
         </span>
         <span className="roomSummary">
@@ -641,7 +504,7 @@ function App({clan}){
   const eventMemory=useRef({})
   const roomMemory=useRef(new Map())
   const rosterOnly=view==='progress'||view==='rooms'
-  const {rows,rooms,connection,refresh,live}=useDirectory(clan,rosterOnly,demo,sample,roomKey)
+  const {rows,rooms,connection,refresh,live}=useDirectory(clan,rosterOnly)
   const [paging,page]=useState(null)
   const offline=!demo&&!['На связи','Обновление каждые 5 с'].includes(connection)
   const [progressRefresh,refreshProgress]=useState(0)

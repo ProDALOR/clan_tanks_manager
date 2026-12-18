@@ -1,3 +1,5 @@
+import {demo,sample} from './demo'
+import {roomKey} from './rooms'
 import {useEffect,useMemo,useState,useRef} from 'react'
 
 export const get=async (url,signal)=>{
@@ -5,7 +7,7 @@ export const get=async (url,signal)=>{
   if(!res.ok)throw Error(res.status)
   return res.json()
 }
-export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
+export function useDirectory(clan,rosterOnly){
   const [players,setPlayers]=useState(()=>demo?sample():[])
   const [clock,tick]=useState(0)
   const [live,setLive]=useState(null)
@@ -172,7 +174,7 @@ export function useDirectory(clan,rosterOnly,demo,sample,roomKey){
     const byId=new Map(rows.map(p=>[p.id,p]))
     function add(group,player){
       const {kind,id}=group,key=roomKey(group)
-      if(!rooms.has(key))rooms.set(key,{kind,id,key,people:[]})
+      if(!rooms.has(key))rooms.set(key,{kind,id,key,description:group.description,people:[]})
       rooms.get(key).people.push(player)
     }
     if(demo)for(const p of rows)for(const group of p.rooms)add(group,p)

@@ -105,6 +105,17 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   assert.equal((await fetch(base+'/api/loadouts?items='+Array(49).fill(id1+':1').join(','))).status,400)
   assert.equal((await post('progress',{...progressReport,event:{...event,quests:null,level:null,start:0,end:0}})).status,400)
   assert.equal((await post('progress',{...progressReport,captured:2,event:{...event,stats:{coupons:1000000001}}})).status,400)
+  const skills=['loader','camouflage','repair','driver','brotherhood','fireFighting','alpha'].map((name,i)=>({name,level:[42,100,100,100,100,100,71][i]}))
+  const ordered=['brotherhood','repair','camouflage','fireFighting','driver','loader','alpha']
+  const testRoom={kind:'train',id:'9998'},crew=[{filled:true,skills}]
+  const orderedCard=await (await post('sync',{player:'9998',room:testRoom,card:{cd:1,body:'Sort',crew}})).json()
+  assert.deepEqual(orderedCard['9998'].crew[0].skills.map(s=>s.name),ordered)
+  await post('sync',{player:'9998',room:testRoom,card:null})
+  const sortedTank={cd:1,name:'Sort',type:'heavyTank',state:'ready',level:10,crew:'1/1',details:{crew}}
+  assert.equal((await post('hangars',{player:'9998',name:'Sort',clan:'CHECK',tanks:[sortedTank]})).status,200)
+  const sortedKits=await (await post('roster',{room:'hangar',players:{9998:''},kits:{9998:[1]}})).json()
+  assert.deepEqual(sortedKits['9998'].kits[1].crew[0].skills.map(s=>s.name),ordered)
+  await post('hangars',{player:'9998',tanks:null})
   const progressFor=await (await post('roster',{room:'hangar',players:{31:'',32:''}})).json()
   assert.equal(progressFor[31].progress.score.locked,true)
   assert.equal(progressFor[32].progress,null)
@@ -269,11 +280,16 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
     await p.waitForSelector('.roomCard')
     assert.equal(await p.locator('.roomCard').count(),1)
     assert.equal(await p.locator('button.teamRow').count(),0)
+    const describe=title=>post('sync',{player:'32',room:{kind:'squad',id:'4'},card:{cd:1,body:'Selected 1',description:{title}}})
+    await describe('Случайный бой')
+    await p.locator('.roomNumber').filter({hasText:'Случайный бой'}).waitFor()
     await p.locator('.roomCard').click()
     await p.waitForSelector('button.teamRow')
     assert.equal(await p.locator('.roomCard').count(),0)
     assert.equal(await p.locator('button.teamRow').count(),2)
     assert.match(await p.locator('.roomHeading').innerText(),/Взвод/)
+    await describe('Разведка боем')
+    await p.locator('.ruleHint').filter({hasText:'Разведка боем'}).waitFor()
     await p.reload()
     await p.waitForSelector('button.teamRow')
     assert.match(await p.locator('.selection').first().innerText(),/Объект 140/)
@@ -540,16 +556,31 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   // when the other client changes readiness or reports only a partial list.
   for(const kind of ['special','train','fort','squad','comp7']){
     const room={kind,id:'221'}
-    const update=async(player,rows)=>{
-      const r=await post('sync',{player,room,card:{cd:1,body:'test',roster:rows}})
+    const update=async(player,rows,description,descriptionVersion)=>{
+      const r=await post('sync',{player,room,card:{cd:1,body:'test',roster:rows,description,descriptionVersion}})
       assert.equal(r.status,200)
+      return r.json()
     }
     const layout=async()=>{
       const team=(await get('/api/presence?clan=ONE')).rooms.find(r=>r.kind===kind&&r.id===room.id)
       return team.members.map(id=>[team.roster[id].name,team.roster[id].slot])
     }
     const first=[{...one,slot:0},{...two,slot:1},{...guest,slot:2,group:'reserve'}]
-    await update('31',first)
+    const details=async()=>(await get('/api/presence?clan=ONE')).rooms.find(r=>r.kind===kind&&r.id===room.id).description
+    assert.equal((await update('31',first,undefined,1))._needDescription,true)
+    await update('31',first,{map:'A',side:'attack',title:'<invalid>'})
+    assert.deepEqual(await details(),{map:'A',side:'attack'})
+    await update('33',first,{map:'B',level:10})
+    await update('31',first,{map:'A',title:'Province'})
+    await update('33',first)
+    assert.deepEqual(await details(),{map:'B',level:10,side:'attack',title:'Province'})
+    const before=await directoryDelta(0)
+    await update('31',first,{title:'Province'},2)
+    assert.equal((await update('31',first,undefined,2))._needDescription,undefined)
+    const delta=await directoryDelta(before.cursor)
+    assert.deepEqual(delta.rooms.find(r=>r.kind===kind&&r.id===room.id).description,{map:'B',level:10,title:'Province'})
+    await update('33',first,{},3)
+    assert.deepEqual(await details(),{title:'Province'})
     await update('33',[{...two,slot:0},{...one,slot:1},first[2]])
     const expected=[['Gamma',0],['Aster',1],['Visitor',2]]
     assert.deepEqual(await layout(),expected)
@@ -690,7 +721,7 @@ test('SQLite restart, incremental merge, deletion and stale base',async t=>{
   assert.ok(base)
   const kits=async()=>Object.fromEntries((await (await send({room:'hangar'},'vehicles')).json()).tanks.map(t=>[t.cd,t.kit]))
   const priorKits=await kits()
-  const changed=await (await send({base,tanks:[{...tank,state:'repair',body:'new crew'}],removed:[2]})).json()
+  const changed=await (await send({base,tanks:[{...tank,state:'repair',details:{crew:[{filled:true,roleLevel:99}]}}],removed:[2]})).json()
   const nextKits=await kits()
   assert.notEqual(priorKits[1],nextKits[1])
   assert.equal(nextKits[2],undefined)

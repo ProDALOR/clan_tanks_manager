@@ -15,6 +15,7 @@ STATES = dict(ready=u'Готов', crew=u'Экипаж', repair=u'Ремонт',
 KIT_STRIP = 42
 KIT_GROUP_GAP = 10
 ROW_WIDTH = 516
+TASK_WIDTH = 72
 CREW_ROW = 20
 RED = '#FF7565'
 TASK_ICONS = {'experience':'experience', 'kills':'destroyed', 'damage':'damage'}
@@ -132,6 +133,14 @@ def show_launcher(callback):
         return False
 
 
+def reload_icons():
+    if _launcher:
+        try:
+            _launcher.flashObject.as_reloadIcon()
+        except Exception:
+            pass
+
+
 def hide_launcher():
     special_listener(None)
     global _launcher, _launcher_callback, _launcher_pending
@@ -164,6 +173,8 @@ def register():
                     self.owner.detach()
                 self.destroy()
                 return
+            self.owner.rows = []
+            self.owner.last = None
             self.owner.view = self
             if self.owner.parent:
                 self.owner.fetch()
@@ -250,6 +261,9 @@ class Panel(VehicleFilters):
         self.watch = None
         self.status = ''
         self.progress = {}
+        self.sort_column = -1
+        self.reverse_sort = False
+        self.sort_members = set()
         self.kits = {}
         self.queued = False
         self.expected = None
@@ -297,6 +311,7 @@ class Panel(VehicleFilters):
                     child.fetch(True)
             return
         child = self.children[pid] = Panel(self.mod, self.room, self, pid)
+        child.row_offset = 21
         for row in self.rows:
             if row['key']=='p:'+pid:
                 break
@@ -378,15 +393,17 @@ class Panel(VehicleFilters):
         if not (regular or self.changed_scores or kits):
             return
         visible = {r['key'][2:] for r in self.rows if r['key'].startswith('p:')}
+        visible.update(self.sort_members)
         members = ((visible & self.room.published) | set(self.children)) & set(self.room.names)
         if regular:
             self.next_check = now + 60
         else:
             members &= self.changed_scores | set(kits)
-        self.changed_scores.clear()
         if not members:
+            self.changed_scores.clear()
             return
-        people = sorted(members, key=lambda pid:(pid not in kits,pid not in self.children))[:64]
+        people = sorted(members, key=lambda pid:(pid not in kits,pid not in self.changed_scores,pid not in self.children))[:64]
+        self.changed_scores = members-set(people)
         known = {pid:self.versions.get(pid,'') for pid in people}
         for pid in set(self.progress)-set(self.room.names):
             self.progress.pop(pid,None)
@@ -550,7 +567,18 @@ class Panel(VehicleFilters):
             return
         if key.startswith('tasks:') and not self.progress.get(key[6:],{}).get('score'):
             key = 'p:'+key[6:]
-        if key.startswith(('v:','kit:')):
+        if self.directory and re.match(r'^sort:[0-5]$',key):
+            column = int(key[-1])
+            if column != self.sort_column:
+                self.sort_column = column
+                self.reverse_sort = column!=0
+            elif self.reverse_sort == (column!=0):
+                self.reverse_sort = not self.reverse_sort
+            else:
+                self.sort_column = -1
+            self.offset = 0
+            self.anchor_key = None
+        elif key.startswith(('v:','kit:')):
             if not any(row['key']==key for row in self.rows):
                 return
             _,pid,code = key.split(':')
@@ -616,17 +644,50 @@ class Panel(VehicleFilters):
             image = self.mod.font(u'◆',self.mod.MUTED,11)
         return pct,image
 
+    @staticmethod
+    def task_columns(score):
+        tasks = [t for t in score.get('metrics',()) if t.get('role') in ('task','repeatable')]
+        return tasks
+
+    def sort_headers(self):
+        labels = [u'Игрок',u'',u'',u'',u'',u'']
+        for pid,event in self.progress.iteritems():
+            if pid not in self.room.names:
+                continue
+            score = event.get('score') or {}
+            if any(t.get('role')=='summary' for t in score.get('metrics',())):
+                labels[5] = u'Итог'
+            tasks = self.task_columns(score)
+            for i,task in enumerate(tasks[:3 if len(tasks)>4 else 4],1):
+                name = task.get('label') or u'Задача %d'%i
+                if labels[i] and labels[i]!=name:
+                    name = u'Задача %d'%i
+                labels[i] = name
+        return labels
+
+    def sort_value(self, pid):
+        if self.sort_column==0:
+            return self.room.names[pid][0].lower()
+        score = self.progress.get(pid,{}).get('score') or {}
+        if self.sort_column==5:
+            metric = next((t for t in score.get('metrics',()) if t.get('role')=='summary'),None)
+        else:
+            tasks = self.task_columns(score)
+            metric = tasks[self.sort_column-1] if self.sort_column<=(3 if len(tasks)>4 else len(tasks)) else None
+        if metric:
+            value,goal = metric.get('value'),metric.get('goal')
+            return float(value)/goal if goal and value is not None else value if value is not None else metric.get('percent')
+
     def roster_progress(self, event):
-        # Four 54px task cells between the name and the rewards column.
         m = self.mod
         score = event.get('score') or {}
-        tasks = [t for t in score.get('metrics',()) if t.get('role') in ('task','repeatable')]
+        tasks = self.task_columns(score)
         if not tasks:
             label = u'Нет данных' if not score else u'Нет задач'
             if score.get('locked'):
                 date = re.match(ur'(\d\d\.\d\d)', event.get('dates') or '')
                 label = u'Старт '+date.group(1) if date else u'До старта'
-            return [m.font(label,m.MUTED,12)],[216],[]
+            return [m.font(label,m.MUTED,12)],[4*TASK_WIDTH],[]
         cells,widths,bars = [],[],[]
         for task in tasks[:3 if len(tasks)>4 else 4]:
             pct,image = self.task_indicator(task)
@@ -635,14 +696,14 @@ class Panel(VehicleFilters):
             if len(text)>9 and pct>=0:
                 text = u'%d%%'%pct
             cells.extend([icon,m.font(text,m.READY if pct==100 else m.WAITING if pct>0 else m.MUTED,11 if len(text)<8 else 10)])
-            widths.extend([18,36])
+            widths.extend([20,TASK_WIDTH-20])
             bars.append(pct)
         if len(tasks)>4:
             cells.append(m.font(u'+%d'%(len(tasks)-3),m.MUTED,12))
-            widths.append(54)
+            widths.append(TASK_WIDTH)
         elif len(tasks)<4:
             cells.append(u'')
-            widths.append(54*(4-len(tasks)))
+            widths.append(TASK_WIDTH*(4-len(tasks)))
         return cells,widths,bars
 
     @staticmethod
@@ -667,7 +728,7 @@ class Panel(VehicleFilters):
         for item in extra[:2]:
             cells.extend([self.task_indicator(item)[1],m.font(item['label']+u' '+self.metric_text(item,True),m.BRIGHT,13)])
             widths.extend([22,112])
-        widths[0]+=134*max(0,2-len(extra))
+        widths[0] = ROW_WIDTH-sum(widths[1:])
         rows = [('tasks',(cells,widths,[]))]
         tasks = extra[2:]+[t for t in metrics if t.get('role') in ('task','repeatable')]
         for i in range(0,len(tasks),2):
@@ -679,7 +740,7 @@ class Panel(VehicleFilters):
                     label = label[:10]+u'…'
                 counter = self.metric_text(task)
                 cells.extend([image,m.font(label,m.MUTED if pct==100 else m.BRIGHT,12),m.font(counter,m.READY if pct==100 else m.WAITING if pct>0 else m.MUTED,12)])
-                widths.extend([22,86,96] if i+1<len(tasks) else [22,182,204])
+                widths.extend([22,86,ROW_WIDTH//2-108] if i+1<len(tasks) else [22,182,ROW_WIDTH-204])
                 bars.append(pct)
             rows.append(('progress',(cells,widths,bars)))
         return rows
@@ -687,15 +748,7 @@ class Panel(VehicleFilters):
     def kit_data(self, card):
         if not isinstance(card,dict):
             return 24,[]
-        body = card.get('body') or u''
-        match = re.search(ur'^Экипаж (\d+)/(\d+)',body,re.M)
-        members = []
-        if match:
-            members = list(self.mod.crew_members(body[match.end():].splitlines()[1:]))
-            # A truncated card may list fewer members than the crew counter.
-            vacant = min(8,int(match.group(2)))-int(match.group(1))
-            missing = vacant-sum(level is None for _,level,_ in members)
-            members.extend([(u'',None,[])]*min(8-len(members),max(0,missing)))
+        members = list(self.mod.crew_members(card.get('crew') or []))
         return KIT_STRIP+CREW_ROW*len(members),members
 
     def summary(self, card, members):
@@ -706,53 +759,25 @@ class Panel(VehicleFilters):
             cells.append(text)
             rects.append([x,y,w,h])
 
-        shells = [a for a in (setup.get('shells') or []) if a and a.get('count')!=0][:6]
-        groups = [('optDevices',3),('battleBoosters',1),('shells',max(3,len(shells))),('consumables',3)]
-        n = sum(count for _,count in groups)
-        # Separate the four groups without adding headings or moving empty slots.
-        available = ROW_WIDTH-4-(len(groups)-1)*KIT_GROUP_GAP
-        index = 0
-        for section,(group,count) in enumerate(groups):
-            items = shells if group=='shells' else setup.get(group) or []
-            for j in xrange(count):
-                x = 2+section*KIT_GROUP_GAP+available*index//n
-                w = available*(index+1)//n-available*index//n
-                index += 1
-                slots.append([x,w])
-                item = (items[j] or {}) if j<len(items) else {}
-                code = item.get('icon')
-                name = item.get('name')
-                variant = item.get('variant')
-                badge = group=='optDevices' and variant in m.VARIANTS
-                size = min(available//n-4,34)
-                if group=='shells':
-                    icon = m.game_image('icons/shell/big',code,24,24)
-                    name = m.SHELL_LABELS.get(code,name)
-                elif group=='battleBoosters':
-                    icon = m.directive_image(code,size)
-                else:
-                    icon = m.game_image('icons/artefact',code,size,size)
-                amount = item.get('count') if group=='shells' else None
-                add(icon or m.font((name or u'—')[:3],m.MUTED,11),x,1,w,
-                    24 if amount is not None else 40)
-                if amount is not None:
-                    add(m.stat_value(str(amount)),x,24,w,16)
-                if badge:
-                    # The coloured part starts 4px below the transparent top edge.
-                    add(m.tile(variant,18,18),x+3,0,18,18)
+        for x,w,icon,_,name,badge,amount in m.kit_slots(setup,ROW_WIDTH,KIT_GROUP_GAP,34):
+            slots.append([x,w])
+            add(icon or m.font(name,m.MUTED,11),x,1,w,24 if amount is not None else 40)
+            if amount is not None:
+                add(m.stat_value(str(amount)),x,24,w,16)
+            if badge:
+                add(m.tile(badge,18,18),x+3,0,18,18)
 
         columns = max([8]+[len(perks) for _,_,perks in members])
         icons = m.perk_icons(19) if any(perks for _,_,perks in members) else {}
         for row,(role,level,perks) in enumerate(members):
             y = KIT_STRIP+row*CREW_ROW
-            code = m.ROLES.get(role.lower(),'common')
-            add(m.game_image('icons/tankmen/roles/30x30',code,17,17),2,y,42,CREW_ROW)
+            add(m.game_image('icons/tankmen/roles/30x30',role,17,17),2,y,42,CREW_ROW)
             for i,(name,_) in enumerate(perks):
                 x = 46+344*i//columns
                 width = 46+344*(i+1)//columns-x
                 add(icons.get(name) or m.font(name[:2],m.MUTED,11),x,y,width,CREW_ROW)
             if perks:
-                progress = next((v for _,v in reversed(perks) if v!='100%'),u'100%')
+                progress = m.training_percent(perks)
                 training.append(min(100,int(progress[:-1])))
                 add(m.font(progress,m.WAITING if progress!='100%' else '#87B580',12),
                     470,y,44,CREW_ROW)
@@ -761,7 +786,7 @@ class Panel(VehicleFilters):
                 add(m.font(u'—',RED if level is None else m.MUTED,13),46,y,43,CREW_ROW)
         return cells,rects,slots,training
 
-    def refresh(self):
+    def refresh(self,reload_icons=False):
         if not self.view or not self.active():
             return
         try:
@@ -769,10 +794,23 @@ class Panel(VehicleFilters):
                 if pid not in self.room.names:
                     child.close()
                 else:
-                    child.refresh()
-            self.render()
+                    child.refresh(reload_icons)
+            self.render(reload_icons)
         except Exception:
             self.close()
+
+    def team_summary(self, team):
+        data = getattr(self.room,'descriptions',{}).get(team,{})
+        level = data.get('level')
+        parts = [data.get('title'),data.get('map'),
+                 {'attack':u'Атака','defence':u'Оборона'}.get(data.get('side'))]
+        if data.get('opponent'):
+            parts.append(u'[%s]'%data['opponent'])
+        if data.get('startTime'):
+            parts.append(time.strftime('%H:%M',time.localtime(data['startTime'])))
+        if level and 0<level<len(self.mod.LEVELS):
+            parts.append(self.mod.LEVELS[level])
+        return u' · '.join(part for part in parts if part)
 
     def directory_entries(self, order):
         room = self.room
@@ -787,6 +825,7 @@ class Panel(VehicleFilters):
                 key = 'online' if online else 'offline'
             groups.setdefault(key,[]).append(pid)
         result = []
+        sorting = set()
         def group_order(key):
             kind,_,number = key.partition(':')
             active = self.mod._active
@@ -799,17 +838,80 @@ class Panel(VehicleFilters):
             if key in ('online','offline'):
                 members.sort(key=lambda pid:pid not in room.published)
             expanded = key not in self.collapsed
+            if expanded and self.sort_column>=0:
+                if self.sort_column:
+                    sorting.update(members)
+                values = {pid:self.sort_value(pid) for pid in members}
+                ranked = [pid for pid in members if values[pid] is not None]
+                ranked.sort(key=values.get,reverse=self.reverse_sort)
+                members = ranked+[pid for pid in members if values[pid] is None]
+                if key not in ('online','offline'):
+                    members.sort(key=lambda pid:room.roles.get(pid,{}).get('group')=='reserve')
             reserve = sum(room.roles.get(pid,{}).get('group')=='reserve' for pid in members)
             count = u'%d + %d резерв'%(len(members)-reserve,reserve) if reserve else unicode(len(members))
             result.append(('set:'+key,u'%s  (%s)'%(labels[key],count)))
             if expanded:
                 result.extend(('p:'+pid,pid) for pid in members)
+        self.changed_scores.update(sorting-self.sort_members)
+        self.sort_members = sorting
         if not result:
             message = u'Список загружается…' if room.clan else u'Нет клана'
             result.append(('',message))
         return result
 
-    def render(self):
+    def player_cells(self,value,players,roles):
+        m,room = self.mod,self.room
+        ready = players[value][2]
+        marked = value in self.children
+        event = self.progress.get(value,{})
+        summary = next((t for t in (event.get('score') or {}).get('metrics',()) if t.get('role')=='summary'),None)
+        meter = summary['percent'] if summary and summary.get('percent') is not None else -1
+        totals = self.metric_text(summary,True) if summary else u'—'
+        tasks,spans,bars = self.roster_progress(event)
+        reserve = roles.get(value,{}).get('group')=='reserve'
+        waiting = m.game_image('icons/library','clock',12,12) if reserve else u''
+        status = 'offline' if not ready else 'busy' if value in room.busy else 'online'
+        color = '#87B580' if value in room.signals else m.BRIGHT
+        cells = [m.game_image('icons/library/userStatus/small',status,24,24),
+                 m.font(players[value][0],color,14),waiting]
+        widths = [22,134,18]
+        if not event.get('score'):
+            tasks = [u'' if value in room.published or not room.updated else m.font(u'Нет ангара',m.MUTED,11)]
+            totals = u''
+        widths += spans+[54]
+        cells += tasks+[m.font(totals,m.READY if meter>=100 else m.ACCENT if meter>=0 else m.MUTED,12) if totals else u'']
+        return cells,widths,bars,meter,marked,reserve
+
+    def vehicle_cells(self,value,role,show_level,show_kind):
+        m = self.mod
+        t = value
+        status = t.get('state','unknown')
+        opened = t['cd'] in self.details
+        ready = status=='ready'
+        lamp = 'online' if ready else 'offline' if status=='unknown' else 'busy'
+        marked = opened
+        chosen = role.get('cd')==t['cd'] and bool(role.get('team'))
+        cells = [u'',m.game_image('icons/library/userStatus/small',lamp,24,24),
+                 m.game_image('shop/vehicles/180x135',t.get('art'),32,21)]
+        widths = [15,21,40]
+        if show_level:
+            cells.append(m.font(m.LEVELS[t['level']],'#8C8C7E',13))
+            widths.append(23)
+        if show_kind:
+            kind = t.get('type')
+            cells.append(m.game_image('icons/filters/tanks',kind,22,14) if kind in dict(TYPES) else u'')
+            widths.append(26)
+        left = len(cells)
+        status_width = 82
+        color = '#E9E2BF' if opened else m.BRIGHT
+        cells.append(m.font(t['name'],color,14))
+        widths.append(ROW_WIDTH-sum(widths)-status_width)
+        tone = '#87B580' if ready else m.MUTED if status=='unknown' else RED
+        cells.append(m.font(STATES.get(status,u'—'),tone,13))
+        widths.append(status_width)
+        return cells,widths,left,marked,chosen
+
+    def render(self,reload_icons=False):
         room, m = self.room, self.mod
         players = room.names
         if self.parent and self.expanded not in players:
@@ -821,7 +923,7 @@ class Panel(VehicleFilters):
             roles = {self.expanded:roles.get(self.expanded,{})}
         previews = {cd:self.kits[cd][1] if cd in self.kits else m.font(u'Загрузка…',m.MUTED) for cd in self.details}
         state = (players,roles,previews)
-        if self.last == state:
+        if not reload_icons and self.last == state:
             return
         self.last = state
         def member_order(pid):
@@ -863,7 +965,7 @@ class Panel(VehicleFilters):
             if not matches:
                 entries.append(('',u'Нет подходящих машин'))
             count = u'  ·  %d/%d'%(len(matches),len(tanks))
-        capacity = 20
+        capacity = 19
         if self.tasks_for:
             token = 'p:'+self.tasks_for
             for index,(key,_) in enumerate(entries):
@@ -928,34 +1030,20 @@ class Panel(VehicleFilters):
             rects,slots = [],[]
             height = 24 if key.startswith('v:') else 20
             training = []
-            marked = chosen = False
+            marked = chosen = reserve = False
             meter = -1
             signal = 0
             if key.startswith('set:'):
                 left = 1
-                cells,widths = [u'',m.font(value,'#8C8C7E',14)],[20,388]
+                kind,_,number = key[4:].partition(':')
+                summary = self.team_summary((kind,number)) if number else u''
+                label = m.font(value,'#8C8C7E',14)
+                if summary:
+                    label += m.font(u' · '+summary,'#C0B9A5',12)
+                cells,widths = [u'',label],[20,ROW_WIDTH-20]
             elif key.startswith('p:'):
-                ready = players[value][2]
-                signal = 1
-                marked = value in self.children
-                event = self.progress.get(value,{})
-                summary = next((t for t in (event.get('score') or {}).get('metrics',()) if t.get('role')=='summary'),None)
-                meter = summary['percent'] if summary and summary.get('percent') is not None else -1
-                totals = self.metric_text(summary,True) if summary else u'—'
-                tasks,spans,bars = self.roster_progress(event)
-                waiting = m.game_image('icons/library','clock',12,12) if roles.get(value,{}).get('group')=='reserve' else u''
-                status = 'offline' if not ready else 'busy' if value in room.busy else 'online'
-                color = '#87B580' if value in room.signals else m.BRIGHT
-                left = 1
-                cells = [m.game_image('icons/library/userStatus/small',status,24,24),
-                         m.font((u'› ' if value==room.player else u'')+players[value][0],color,14),waiting]
-                widths = [22,134,18]
-                spans = [{18:20,36:52}.get(w,w*4//3) for w in spans]
-                if not event.get('score'):
-                    tasks = [u'' if value in room.published or not room.updated else m.font(u'Нет ангара',m.MUTED,11)]
-                    totals = u''
-                widths += spans+[54]
-                cells += tasks+[m.font(totals,m.READY if meter>=100 else m.ACCENT if meter>=0 else m.MUTED,12) if totals else u'']
+                signal = left = 1
+                cells,widths,bars,meter,marked,reserve = self.player_cells(value,players,roles)
             elif key.startswith('kit:'):
                 if isinstance(value,dict):
                     height,members = kits[int(key.rsplit(':',1)[1])]
@@ -968,41 +1056,11 @@ class Panel(VehicleFilters):
                 key = ''
                 cells,widths,bars = value
             elif key:
-                t = value
-                status = t.get('state','unknown')
-                opened = t['cd'] in self.details
-                ready = status=='ready'
-                lamp = 'online' if ready else 'offline' if status=='unknown' else 'busy'
-                marked = opened
-                chosen = role.get('cd')==t['cd'] and bool(role.get('team'))
-                cells = [u'',m.game_image('icons/library/userStatus/small',lamp,24,24),
-                         m.game_image('shop/vehicles/180x135',t.get('art'),32,21)]
-                widths = [15,21,40]
-                if show_level:
-                    cells.append(m.font(m.LEVELS[t['level']],'#8C8C7E',13))
-                    widths.append(23)
-                if show_kind:
-                    kind = t.get('type')
-                    cells.append(m.game_image('icons/filters/tanks',kind,22,14) if kind in dict(TYPES) else u'')
-                    widths.append(26)
-                left = len(cells)
-                status_width = 82
-                color = '#E9E2BF' if opened else m.BRIGHT
-                cells.append(m.font(t['name'],color,14))
-                widths.append(ROW_WIDTH-sum(widths)-status_width)
-                tone = '#87B580' if ready else m.MUTED if status=='unknown' else RED
-                cells.append(m.font(STATES.get(status,u'—'),tone,13))
-                widths.append(status_width)
+                cells,widths,left,marked,chosen = self.vehicle_cells(value,role,show_level,show_kind)
             else:
                 cells = [m.font(value,m.MUTED if value.startswith(u'Событие') else m.ACCENT if value in (u'РЕЗЕРВ',u'Загрузка ангара…') else RED,13)]
-                widths = [408 if self.directory else ROW_WIDTH]
-            if self.directory and not key.startswith('p:'):
-                if len(widths)==6:
-                    widths[2] += 54
-                    widths[5] += 54
-                else:
-                    widths[-1] += 108
-            rows.append(dict(key=key,training=training,rects=rects,slots=slots,chosen=chosen,cells=cells,widths=widths,bars=bars,opened=key.startswith("set:") and key[4:] not in self.collapsed,left=left,marked=marked,meter=meter,signal=signal,height=height))
+                widths = [ROW_WIDTH]
+            rows.append(dict(key=key,own=signal==1 and value==room.player,reserve=reserve,training=training,rects=rects,slots=slots,chosen=chosen,cells=cells,widths=widths,bars=bars,opened=key.startswith("set:") and key[4:] not in self.collapsed,left=left,marked=marked,meter=meter,signal=signal,height=height))
         if self.parent:
             title = u'Техника  ·  '+players[self.expanded][0]+count
             tier = self.single_level or self.level
@@ -1012,18 +1070,21 @@ class Panel(VehicleFilters):
             labels = [level_label,FILTERS[self.status],u'Сброс']
         else:
             title = u'Игроки' + (u'  ·  '+room.clan if room.clan else u'')
-            labels = []
+            labels = self.sort_headers()
         if self.directory:
             old = {r['key'] for r in self.rows}
             if any(r['key'].startswith('p:') and r['key'] not in old for r in rows):
                 self.next_check = min(self.next_check,time.time()+0.4)
-        for i,row in enumerate(rows):
-            row['dirty'] = i>=len(self.rows) or any(row[k]!=self.rows[i].get(k) for k in row)
+        # A retained clip only needs its height to position the following rows.
+        patch = [dict(key=row['key'],height=row['height'],dirty=False)
+                 if not reload_icons and i<len(self.rows) and self.rows[i]==row else row
+                 for i,row in enumerate(rows)]
         self.rows = rows
         if self.parent and any(r['key'].startswith('kit:') and int(r['key'].rsplit(':',1)[1]) not in self.kits for r in rows):
             self.parent.queue_kits()
         occupied = [p.bounds for p in self.parent.children.values() if p.bounds] if self.parent and self.bounds is None else []
-        self.view.flashObject.as_setPanel(dict(title=title,directory=self.directory,labels=labels,rows=rows,
+        self.view.flashObject.as_setPanel(dict(title=title,directory=self.directory,labels=labels,rows=patch,reloadIcons=reload_icons,
+            sortColumn=self.sort_column,descending=self.reverse_sort,
             anchor=(self.parent.bounds or []) if self.parent else [],rowOffset=self.row_offset,
             position=_last_position if self.directory else [],offset=self.offset,limit=last,totalHeight=total_height,choices=self.filters,occupied=occupied,
             reset=bool(self.level or self.kinds or self.nation or self.status)))

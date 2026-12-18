@@ -109,6 +109,7 @@ fn delta<'a>(old: &'a api::Presence, new: &'a api::Presence) -> Delta<'a> {
         || old.rooms.iter().zip(&new.rooms).any(|(a, b)| {
             a.kind != b.kind
                 || a.id != b.id
+                || a.description != b.description
                 || a.members != b.members
                 || a.roster.keys().ne(b.roster.keys())
         })

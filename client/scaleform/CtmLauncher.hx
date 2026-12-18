@@ -253,6 +253,14 @@ class CtmLauncher extends LobbyView {
 
     private var host:flash.display.Stage;
 
+    public function as_reloadIcon():Void {
+        if(icon!=null){
+            icon.text="";
+            // Preserve the artwork's sand tones and leave room for the native bevel.
+            icon.htmlText='<img src="'+ICON+'" width="34" height="20"/>';
+        }
+    }
+
     private function attach(e:Event):Void {
         if(host!=null || stage==null) return;
         host=stage;
@@ -329,11 +337,10 @@ class CtmLauncher extends LobbyView {
             button.addChild(skin);
             icon=new TextField();
             icon.mouseEnabled=icon.selectable=false;
-            // Preserve the artwork's sand tones and leave room for the native bevel.
-            icon.htmlText='<img src="'+ICON+'" width="34" height="20"/>';
             icon.width=40; icon.height=26;
             button.addChild(icon);
         }
+        if(button.parent!=bar) as_reloadIcon();
         cellWidth=w;
         skin.width=w;
         skin.height=h;

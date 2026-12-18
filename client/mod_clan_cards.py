@@ -42,7 +42,7 @@ _start_timer = _batch_timer = None
 _events = []
 _last_upload = None
 _compress_upload = True
-VERSION = '0.7.1'
+VERSION = '0.7.2'
 _export_due = {}
 _room_signal = None
 _visit = 0
@@ -131,8 +131,7 @@ def loadout_info(group):
         return []
 
 
-GROUPS = (('optDevices', u'Оборудование'), ('consumables', u'Снаряжение'),
-          ('shells', u'Боекомплект'), ('battleBoosters', u'Инструкция'))
+GROUPS = (('optDevices',3),('battleBoosters',1),('shells',3),('consumables',3))
 
 
 def compact_setup(vehicle):
@@ -189,8 +188,7 @@ def complex_text(card):
 
 def quick_header(name, ready):
     state, color = ready_style(ready)
-    title = font(name, BRIGHT, 19) + u'     ' + font(state, color, 14)
-    return title
+    return font(name, BRIGHT, 16) + u'  ' + font(state, color, 12)
 
 
 SHELL_LABELS = {'ARMOR_PIERCING': u'ББ', 'ARMOR_PIERCING_CR': u'БП',
@@ -220,38 +218,67 @@ def directive_image(code, size):
     return game_image('icons/quests/bonuses/big', code, size, size)
 
 
-def setup_rows(setup):
-    for key, title in GROUPS:
-        items = setup.get(key)
-        if not isinstance(items, list):
-            continue
-        parts, notes = [], []
-        shell = key == 'shells'
-        for item in items[:6]:
-            if not isinstance(item, dict) or (shell and item.get('count') == 0):
-                continue
+def kit_slots(setup, width, gap, icon_size):
+    # Both renderers use the same positions, empty slots, badges and ammunition.
+    shells = [a for a in (setup.get('shells') or []) if a and a.get('count')!=0][:6]
+    n = 7+max(3,len(shells))
+    available = width-4-(len(GROUPS)-1)*gap
+    size = min(available//n-4,icon_size)
+    index = 0
+    for section,(group,count) in enumerate(GROUPS):
+        ammo = group=='shells'
+        items = shells if ammo else setup.get(group) or []
+        for j in xrange(max(count,len(shells)) if ammo else count):
+            x = 2+section*gap+available*index//n
+            w = available*(index+1)//n-available*index//n
+            index += 1
+            item = (items[j] or {}) if j<len(items) else {}
             code = item.get('icon')
-            icon = (directive_image(code, 42) if key == 'battleBoosters' else
-                    game_image('icons/shell/big' if shell else 'icons/artefact', code, 42, 42))
-            variant = item.get('variant') if key == 'optDevices' else None
-            if not icon:
-                name = clean(item.get('name') or u'—')
-                notes.append(u'%d. %s' % (len(parts) + 1, SHELL_LABELS.get(code, name) if shell else name))
-                icon = tile('blank', 42)
-            if shell and isinstance(item.get('count'), (int, long)):
-                # Keep the number in one text run, with remaining width after it.
-                count = unicode(item['count'])
-                badge = u' ' + stat_value(count) + tile('blank', max(1, 31 - 6 * len(count)))
+            name = item.get('name')
+            variant = item.get('variant') if group=='optDevices' else None
+            if ammo:
+                size_px = min(24,size)
+                icon = game_image('icons/shell/big',code,size_px,size_px)
+                name = SHELL_LABELS.get(code,name)
             else:
-                badge = tile(variant if variant in VARIANTS else 'blank', 34)
-            parts.append(icon + badge)
-        for start in range(0, len(parts), 3):
-            yield tile(key if not start else 'blank', 116) + u'  '.join(parts[start:start+3])
-        if notes:
-            yield font(u'    '.join(notes), MUTED, 13)
+                size_px = size
+                icon = directive_image(code,size) if group=='battleBoosters' else game_image('icons/artefact',code,size,size)
+            yield (x,w,icon,size_px,(name or u'—')[:3],variant if variant in VARIANTS else None,
+                   item.get('count') if ammo else None)
+
+
+def centered(content, size, width):
+    pad = max(0,width-size)
+    return ((tile('blank',pad//2,1) if pad>1 else u'') + content +
+            (tile('blank',(pad+1)//2,1) if pad else u''))
+
+
+def setup_rows(setup):
+    # The native tooltip accepts inline HTML only. Keep counters in a second band.
+    strip,counts = [],[]
+    has_counts = False
+    end = 0
+    for x,w,icon,size,name,badge,amount in kit_slots(setup,360,7,30):
+        if x>end:
+            strip.append(tile('blank',x-end,1))
+            counts.append(tile('blank',x-end,1))
+        end = x+w
+        strip.append(centered(icon or font(name,MUTED,11),size if icon else len(name)*7,w))
+        if amount is not None:
+            has_counts = True
+            counts.append(centered(stat_value(str(amount)),len(str(amount))*7,w))
+        elif badge:
+            has_counts = True
+            counts.append(centered(tile(badge,21,17),21,w))
+        else:
+            counts.append(tile('blank',w,1))
+    yield u''.join(strip)
+    if has_counts:
+        yield u''.join(counts)
 
 
 _perk_icons = None
+_reconnecting = False
 
 
 def perk_icons(size=28):
@@ -282,6 +309,8 @@ def perk_icons(size=28):
                     continue
         except (ImportError, AttributeError, TypeError):
             pass
+        if not icons:
+            return {}
         _perk_icons = {0:icons}
     if size not in _perk_icons:
         _perk_icons[size] = {name:game_image(folder,code,size,size)
@@ -289,89 +318,79 @@ def perk_icons(size=28):
     return _perk_icons[size]
 
 
+SKILL_IDS = {'repair':1,'camouflage':2,'fireFighting':3}
+SKILL_LABELS = {u'Ремонт':1,u'Маскировка':2,u'Пожаротушение':3}
+
+
+def skill_order(skill):
+    if (skill.get('level') or 0)<100:
+        return (5,u'')
+    key = skill.get('name') or u''
+    label = skill.get('userName') or u''
+    if key=='brotherhood' or key.endswith('_brotherhood') or label==u'Боевое братство':
+        return (0,key)
+    rank = SKILL_IDS.get(key) or SKILL_LABELS.get(label,4)
+    return (rank,key or label)
+
+
 def crew_members(rows):
-    # Both the native tooltip and the roster consume the same card body.
-    for line in rows[:8]:
-        if re.match(ur'^Место \d+ свободно$', line):
-            yield line, None, []
+    for member in rows[:8]:
+        if not member.get('filled'):
+            yield 'common', None, []
             continue
-        match = re.match(ur'^(.{1,40}) (\d{1,3})% — (.+)$', line)
-        if not match:
-            continue
-        role, level, skills = match.groups()
-        perks = []
-        for skill in skills.split(u', ')[:12]:
-            name, sep, progress = skill.rpartition(u' ')
-            if sep and re.match(ur'^\d{1,3}%$', progress):
-                perks.append((name,progress))
-        yield role, level, perks
+        role = member.get('role') or ROLES.get((member.get('roleUserName') or u'').lower(),'common')
+        skills = sorted(member.get('skills') or [],key=skill_order)
+        perks = [(skill.get('userName') or skill.get('name') or u'?',u'%d%%'%(skill.get('level') or 0))
+                 for skill in skills[:12]]
+        level = member.get('roleLevel')
+        yield role, str(int(level)) if level is not None else '', perks
+
+
+def training_percent(perks):
+    return next((v for _,v in perks if v!='100%'),u'100%' if perks else None)
 
 
 def crew_rows(rows):
-    for role, level, perks in crew_members(rows):
-        if level is None:
-            yield font(role, WAITING, 13)
-            continue
-        code = ROLES.get(role.lower())
-        label = tile(code, 116, 28) if code else font(role, BRIGHT, 14)
-        parts = []
-        width = 116
-        for name, progress in perks:
-            icon = perk_icons().get(name)
-            item = icon or font(name, MUTED, 13)
-            if progress != '100%':
-                item += u' ' + stat_value(progress)
-            size = (36 if icon else len(name) * 7 + 8) + (32 if progress != '100%' else 0)
-            if parts and width + size > 368:
-                yield label + u' '.join(parts)
-                label, parts, width = tile('blank', 116, 28), [], 116
-            width += size
-            parts.append(item)
-        if not parts:
-            parts.append(font(u'Без навыков', MUTED, 13))
-        if level != '100':
-            parts.append(font(u'Роль %s%%' % level, WAITING, 13))
-        yield label + u' '.join(parts)
+    icons = perk_icons(21) if any(row.get("skills") for row in rows) else {}
+    for role,level,perks in crew_members(rows):
+        parts = [game_image('icons/tankmen/roles/30x30',role,18,18),tile('blank',12,1)]
+        for name,_ in perks:
+            icon = icons.get(name)
+            parts.append(centered(icon or font(name[:5],MUTED,10),21 if icon else min(len(name),5)*5,25))
+        if not perks:
+            parts.append(font(u'—',WAITING if level is None else MUTED,12))
+        progress = training_percent(perks)
+        if progress and progress!='100%':
+            parts.append(u' '+stat_value(progress))
+        if level and level!='100':
+            parts.append(u' '+font(u'Роль '+level+u'%',MUTED,11))
+        yield u''.join(parts)
+
+
+def vehicle_title(card, model):
+    vehicle = model.get('vehicle') or (card.get('body') if usable_card(card) else None)
+    if not vehicle:
+        return u''
+    level = model.get('level',0)
+    tier = LEVELS[level] if isinstance(level,(int,long)) and 0<level<len(LEVELS) else u''
+    info = u' · '.join(x for x in (tier,CLASSES.get(model.get('type'))) if x)
+    return font(vehicle,BRIGHT,17)+(u'  '+font(info,ACCENT,13) if info else u'')
 
 
 def quick_text(card, model=None, age=None):
-    model = model or {}
-    body = card.get('body', u'').splitlines()
-    setup = card.get('setup')
     lines = []
-    vehicle = model.get('vehicle')
-    if not vehicle and body and card.get('cd', 1) and (len(body) > 1 or setup):
-        vehicle = body[0].split(u'  •  ')[0]
-    level = model.get('level', 0)
-    tier = LEVELS[level] if isinstance(level, (int, long)) and 0 < level < len(LEVELS) else u''
-    info = u' · '.join(x for x in (tier, CLASSES.get(model.get('type'))) if x)
-    if vehicle:
-        image = game_image('shop/vehicles/180x135', model.get('art'), 152, 114)
-        if image:
-            lines.append(image)
-        lines.append(font(vehicle, BRIGHT, 23) + (u'    ' + font(info, ACCENT, 16) if info else u''))
-    if card.get('excluded') is True:
-        warning = u'Не подходит по условиям команды'
-        lines.append(font(warning, WAITING, 14))
-    crew = re.search(ur'^Экипаж (\d+)/(\d+)', card.get('body', u''), re.M)
-    if crew:
-        color = READY if crew.group(1) == crew.group(2) else WAITING
-        lines.append(font(crew.group(), color, 15))
-    if isinstance(setup, dict) and setup:
-        lines.extend(setup_rows(setup))
-    elif len(body) == 1 and body[0] != vehicle:
-        lines.append(font(body[0], MUTED, 13))
-    else:
-        for line in body:
-            if line.startswith((u'Оборудование —', u'Снаряжение —')):
-                lines.append(font(line, MUTED, 13))
-    if crew:
-        roles = list(crew_rows(card['body'][crew.end():].splitlines()[1:]))
-        if roles:
-            lines.append(font(u'Навыки экипажа', ACCENT, 16))
-            lines.extend(roles)
+    if model:
+        lines.append(vehicle_title(card,model))
+    if card.get('excluded'):
+        lines.append(font(u'Не подходит по условиям команды',WAITING,13))
+    if card.get('setup'):
+        lines.extend(setup_rows(card['setup']))
+    elif not card.get('crew'):
+        lines.append(font(card.get('body',u''),MUTED,13))
+    if card.get('crew'):
+        lines.extend(crew_rows(card['crew']))
     if age is not None:
-        lines.append(font(u'Обновлено %d с назад' % age, MUTED, 12))
+        lines.append(font(u'Обновлено %d с назад'%age,MUTED,11))
     return u'\n'.join(lines)
 
 
@@ -467,32 +486,20 @@ def compact_json(value):
 
 
 def snapshot(vehicle, selected, setup=None, encoded=None):
-    status = u'в комнате' if selected else u'в ангаре, выбор не подтверждён'
-    if selected is None:
-        status = u'в ангаре'
-    lines = [u'%s  •  %s ур.  •  %s' % (clean(vehicle.userName), vehicle.level, status)]
-    crew = '%d/%d' % (sum(t is not None for _, t in vehicle.crew), len(vehicle.crew))
-    lines.append(u'Экипаж ' + crew)
     rows = []
-    for idx, member in vehicle.crew:
-        if selected is None:
-            row = dict(filled=member is not None)
-            if member is not None:
-                row.update(fields(member, 'role roleUserName roleLevel'))
-                row['skills'] = [fields(skill, 'name userName level') for skill in member.skills]
-            rows.append(row)
-        if member is None:
-            lines.append(u'Место %d свободно' % (idx + 1))
-            continue
-        perks = u', '.join(u'%s %s%%' % (clean(s.userName), s.level) for s in member.skills)
-        lines.append(u'%s %s%% — %s' % (clean(member.roleUserName), member.roleLevel, perks or u'без навыков'))
-    card = dict(cd=int(vehicle.intCD), body=u'\n'.join(lines)[:2400])
+    for _,member in vehicle.crew:
+        row = dict(filled=member is not None)
+        if member is not None:
+            row.update(fields(member, 'role roleUserName roleLevel'))
+            row['skills'] = sorted((fields(skill, 'name userName level') for skill in member.skills),key=skill_order)
+        rows.append(row)
+    card = dict(cd=int(vehicle.intCD))
+    name = clean(vehicle.userName)
     if selected is not None:
-        card['setup'] = setup if setup is not None else compact_setup(vehicle)
-    if selected is None:
-        # Still required on the wire by deployed /v1/hangars servers.
-        card.update(schema=2, name=clean(vehicle.userName), level=int(vehicle.level), elite=bool(vehicle.isElite),
-                    state=readiness(vehicle), crew=crew,
+        card.update(body=name,crew=rows,setup=setup if setup is not None else compact_setup(vehicle))
+    else:
+        card.update(name=name,level=int(vehicle.level),state=readiness(vehicle),
+                    crew='%d/%d'%(sum(row['filled'] for row in rows),len(rows)),
                     type=clean(getattr(vehicle, 'type', ''))[:30],
                     art=clean(getattr(vehicle, 'name', '')).split(':')[-1])
         try:
@@ -852,6 +859,83 @@ def roster(view, kind, roles=None):
     return dict(kind=kind, id=str(number)), result
 
 
+def room_description(view, kind, levels):
+    # Read lobby state only. Never forward raw settings, invites or free-form comments.
+    data = {}
+    if len(levels) == 1 and levels[0] in range(1,len(LEVELS)):
+        data['level'] = levels[0]
+    try:
+        entity = view.prbEntity
+        if kind == 'squad':
+            from constants import QUEUE_TYPE
+            queue = entity.getQueueType()
+            for code,label in (('RANDOMS',u'Случайный бой'),('EPIC',u'Линия фронта'),
+                               ('EVENT_BATTLES',u'Событие'),('RANKED',u'Ранговый бой'),('MAPBOX',u'Разведка боем')):
+                if queue is not None and queue == getattr(QUEUE_TYPE,code,None):
+                    data['title'] = label
+                    break
+        if kind not in ('special','train'):
+            return data
+        from gui.prb_control.settings import PREBATTLE_SETTING_NAME as S
+        settings = entity.getSettings()
+        arena = settings[S.ARENA_TYPE_ID]
+        if arena:
+            try:
+                from gui.shared.utils.functions import getArenaShortName
+                name = getArenaShortName(arena)
+                if name:
+                    data['map'] = clean(name)[:64]
+            except Exception:
+                pass
+        if kind == 'special':
+            from gui.prb_control import formatters
+            extra = settings[S.EXTRA_DATA] or {}
+            start = settings[S.START_TIME]
+            if isinstance(start,(int,long,float)) and 1000000000 <= start < 4102444800:
+                data['startTime'] = int(start)
+            level = extra.get('front_level')
+            if level in range(1,len(LEVELS)):
+                data['level'] = int(level)
+            title = formatters.getPrebattleSessionName(extra)
+            if title:
+                data['title'] = re.sub(ur'^Бой за провинцию\s+',u'',clean(title))[:64]
+            from gui.clans.clan_cache import g_clanCache
+            own = clean(g_clanCache.clanAbbrev or '').strip('[]')
+            tags = [re.match(ur'^\[([\w-]{1,10})\]',clean(name or ''))
+                    for name in formatters.getPrebattleOpponents(extra)]
+            if len(tags)==2 and all(tags):
+                first,second = (tag.group(1) for tag in tags)
+                if own in (first,second) and first != second:
+                    data['opponent'] = second if first == own else first
+            # The game's draw indicator is meaningful only for defensive victories.
+            if u'победа команды обороны' in clean(formatters.getPrebattleDescription(extra)).lower():
+                winner = view._BattleSessionWindow__getWinnerIfDraw()
+                team = entity.getPlayerTeam()
+                if team in (1,2) and winner in (1,2):
+                    data['side'] = 'defence' if winner == team else 'attack'
+    except Exception:
+        # Settings may not be populated on the first frame.
+        pass
+    return data
+
+
+def team_levels(limits):
+    # TeamLimits resolves team-specific and shared values via __getitem__.
+    if not limits:
+        return []
+    bounds = limits['level']
+    try:
+        by_class = limits['classLevel'] or {}
+    except KeyError:
+        by_class = {}
+    # Class overrides can allow tiers outside the default range.
+    levels = set()
+    for pair in [bounds] + by_class.values():
+        if pair and 0 < pair[0] <= pair[1] <= 20:
+            levels.update(range(pair[0],pair[1]+1))
+    return sorted(levels)
+
+
 def room_rules(entity, kind):
     # Evaluate each player's own team and slot. Missing rules never ban a vehicle.
     levels, slot, checks = [], [], []
@@ -859,9 +943,7 @@ def room_rules(entity, kind):
         limits = entity.getTeamLimits()
         if not limits:
             return None
-        bounds = limits.get('level')
-        if bounds and 0 < bounds[0] <= bounds[1] <= 20:
-            levels = range(bounds[0], bounds[1] + 1)
+        levels = team_levels(limits)
         from prebattle_shared import isVehicleValid
         def team_check(v):
             ammo = []
@@ -987,7 +1069,7 @@ def lookup(text, names):
 
 
 def usable_card(card):
-    return card.get('setup') or u'\n' in card.get('body', u'')
+    return card.get('setup') or card.get('crew')
 
 
 def valid_card(card):
@@ -1009,6 +1091,8 @@ class Room(object):
         self.names, self.cards = {}, {}
         self.warned = False
         self.last = None
+        self.description = {}
+        self.description_version = self.description_ack = None
         self.sent = 0
         self.rules = self.rules_key = None
         self.rules_at = 0
@@ -1084,6 +1168,8 @@ class Room(object):
                 return
             self.roster_missing = None
             if room != self.room:
+                self.description = {}
+                self.description_version = self.description_ack = None
                 self.rules = self.rules_key = None
                 self.cards.clear()
                 self.vehicle_events.clear()
@@ -1125,9 +1211,13 @@ class Room(object):
             # Division settings can arrive after the initial roster, even
             # without a vehicle change. Only read the cheap level range here.
             division = ()
-            if self.kind == 'fort':
+            if self.kind in ('fort','special','train'):
                 try:
-                    division = tuple(sorted(set(self.view.prbEntity.getRosterSettings().getLevelsRange())))
+                    entity = self.view.prbEntity
+                    if self.kind == 'fort':
+                        division = tuple(sorted(set(entity.getRosterSettings().getLevelsRange())))
+                    else:
+                        division = tuple(team_levels(entity.getTeamLimits()))
                 except Exception:
                     pass
                 if not division:
@@ -1169,12 +1259,22 @@ class Room(object):
                             (vehicle and rules['levels'] and vehicle.level not in rules['levels'])))
                 except Exception:
                     pass
+                # Piggyback on roster updates rather than polling session metadata separately.
+                levels = division or (self.rules or {}).get('levels') or ()
+                description = room_description(self.view,self.kind,levels)
+                if description != self.description:
+                    self.description = description
+                    self.description_version = next_sequence()
+                if self.description_version:
+                    card['descriptionVersion'] = self.description_version
+                    if self.description_ack!=self.description_version:
+                        card['description'] = description
             self.last, self.sent = key, sent
             self.retry_after = sent + 6.0
             # A squad may report no local selection while a peer sees it.
             if not squad or cd or empty or self.player not in self.cards:
                 self.cards[self.player] = (sent, card)
-            self.request(card, lambda resp: self.receive(room, sent, resp))
+            self.request(card, lambda resp: self.receive(room, sent, resp, card.get("descriptionVersion")))
             # The observer's report can arrive before the owner's new selection.
             # Prefetch a change, never fan out on first entering a large room.
             for pid, (_, selected, _) in names.iteritems():
@@ -1185,13 +1285,15 @@ class Room(object):
             if not self.warned:
                 self.warned = True
 
-    def receive(self, room, sent, response):
+    def receive(self, room, sent, response, version=None):
         if self is not _active or room != self.room or sent != self.sent:
             return
         try:
             if response.responseCode != 200:
                 raise ValueError('HTTP %s' % response.responseCode)
             cards = json.loads(response.body)
+            if version:
+                self.description_ack = None if cards.pop('_needDescription',False) else version
             for pid, card in cards.iteritems():
                 if pid not in self.names or not isinstance(card, dict):
                     continue
@@ -1297,10 +1399,10 @@ class Room(object):
             self.waiting.pop(pid, None)
             if ready is None:
                 ready = card.get('ready')
-            return (name, cd, ready, card.get('body'), card.get('setup'), bool(card.get('excluded')), False)
+            return (name, cd, ready, card.get('body'), card.get('setup'), bool(card.get('excluded')), False, card.get('crew'))
         snapshot_at, snapshot = self.snapshots.get((pid, cd), (0, None))
         if snapshot and now-snapshot_at < 25:
-            return (name, cd, ready, snapshot['body'], snapshot.get('setup'), False, True)
+            return (name, cd, ready, snapshot['body'], snapshot.get('setup'), False, True, snapshot.get('crew'))
         if cd or infer:
             if self.waiting.get(pid, (None,))[0] != (cd or 0):
                 self.waiting[pid] = (cd or 0, now)
@@ -1309,7 +1411,7 @@ class Room(object):
         else:
             self.waiting.pop(pid, None)
             message = u'Танк не выбран'
-        return (name, cd, ready, message, None, False, False)
+        return (name, cd, ready, message, None, False, False, None)
 
     def refresh_tooltips(self):
         if self is not _active:
@@ -1348,15 +1450,18 @@ class Room(object):
             return
         if not persistent:
             self.lookup_card(pid)
-        name, cd, ready, body, setup, excluded, snapshot = self.state(pid)
-        fresh = not snapshot and (setup or u'\n' in body)
+        name, cd, ready, body, setup, excluded, snapshot, crew = self.state(pid)
+        fresh = not snapshot and (setup or crew)
         age = int(time.time()-self.cards[pid][0]) if fresh else None
         rows = visible_members({pid: (name, cd, ready)})
-        card = dict(cd=cd, body=body, setup=setup, excluded=excluded)
+        card = dict(cd=cd, body=body, setup=setup, excluded=excluded, crew=crew)
+        vehicle = vehicle_title(card,rows[0] if rows else {})
         header = quick_header(full_name or name, ready)
+        if vehicle:
+            header += u'    '+vehicle
         if snapshot:
             header += u'   ' + font(u'Снимок ангара', MUTED, 12)
-        return header, quick_text(card, rows[0] if rows else None, None if persistent else age)
+        return header, quick_text(card, age=None if persistent else age)
 
 
 def hook(cls, name, wrap):
@@ -1858,11 +1963,13 @@ class ClanRoom(object):
 
     def group_members(self):
         # Only show the selected clan, even when the reported platoon is mixed.
-        groups, assignments = {}, {}
+        groups, assignments, descriptions = {}, {}, {}
         for team in self.presence.get('rooms',()):
             kind,number = team.get('kind'),team.get('id')
             if kind not in _roster_ui.MODES or not str(number).isdigit():
                 continue
+            if team.get('description'):
+                descriptions[(kind,str(number))] = team['description']
             for key in team.get('members',()):
                 pid = self.public.get(key)
                 if pid:
@@ -1883,6 +1990,12 @@ class ClanRoom(object):
                     groups[pid] = (_active.kind,str(_active.room['id']))
                     if pid in _active.roles:
                         assignments[(pid, groups[pid])] = _active.roles[pid]
+            if getattr(_active,'description',None):
+                key = (_active.kind,str(_active.room['id']))
+                descriptions[key] = dict(_active.description,**descriptions.get(key,{}))
+        if descriptions != getattr(self,'descriptions',None):
+            self.descriptions = descriptions
+            self.panel.last = None
         published = {self.public[k] for k in self.presence.get('ids',()) if k in self.public}
         signals = {self.public[k] for k in self.presence.get('players',{}) if k in self.public}
         signals.add(self.player)
@@ -1909,6 +2022,10 @@ class ClanRoom(object):
                     divisions[team] = None
             if pid and groups.get(pid)==team:
                 personal[pid] = rules
+        for team,description in descriptions.iteritems():
+            level = description.get('level')
+            if team[0] in ('fort','special','train','comp7') and level and 0<level<len(LEVELS):
+                divisions.setdefault(team,[level])
         if _active and _active.room and _active.rules:
             team = (_active.kind,str(_active.room['id']))
             if _active.rules.get('levels'):
@@ -1975,7 +2092,7 @@ class ClanRoom(object):
         self.timer = BigWorld.callback(1.0,self.tick)
         now = time.time()
         try:
-            local = (_active.room,_active.names,_active.roles,_active.rules) if _active else None
+            local = (_active.room,_active.names,_active.roles,_active.rules,getattr(_active,"description",None)) if _active else None
             changed = local != self.local_state
             self.local_state = local
             if now>=self.next_members:
@@ -2177,7 +2294,22 @@ def battle_start(*args, **kwargs):
         pause()
 
 
+def reload_icons(epoch):
+    # The new lobby may initially see only part of the game resources.
+    global _perk_icons
+    if epoch != _epoch or not _running:
+        return
+    _perk_icons = None
+    if _roster_ui:
+        _roster_ui.reload_icons()
+    if _directory and _directory.panel:
+        _directory.panel.refresh(reload_icons=True)
+
+
 def disconnected(*args, **kwargs):
+    global _perk_icons, _reconnecting
+    _perk_icons = None
+    _reconnecting = True
     global _room_signal, _visit, _after_battle, _result_due
     _result_due = None
     _pending_battles[:] = []
@@ -2240,6 +2372,7 @@ def model_ready(*args, **kwargs):
 
 
 def activate(epoch):
+    global _reconnecting
     import BigWorld
     global _running, _start_timer, _selection_timer, _after_battle, _result_fallback
     if epoch != _epoch:
@@ -2269,6 +2402,9 @@ def activate(epoch):
         _selection_timer = BigWorld.callback(5.0, selection_heartbeat)
     if _config.get('enabled') is True:
         if _roster_ui:
+            if _reconnecting:
+                _reconnecting = False
+                BigWorld.callback(4.0,lambda:reload_icons(epoch))
             if _roster_ui.show_launcher(toggle_clan) is False:
                 # Retry only if the lobby loader was not ready on the first frame.
                 def retry_launcher():

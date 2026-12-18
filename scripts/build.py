@@ -67,8 +67,7 @@ try:
             out.write(path, 'res/scripts/client/gui/mods/'+module+'.pyc')
         out.writestr('res/gui/flash/ctmRoster.swf', panel_movie('ctm-roster.swf','CtmRoster',('as_setPanel','ctmAction','AbstractWindowView')))
         out.writestr('res/gui/flash/ctmLauncher.swf', panel_movie('ctm-launcher.swf','CtmLauncher',('ctmOpen','AbstractView')))
-        for label in sorted(os.listdir('client/tooltip')):
-            if label.endswith('.png'):
-                out.write('client/tooltip/' + label, 'res/gui/maps/ctm/' + label)
+        for key in ('bond', 'trophy', 'trophyUp', 'exp1', 'exp2', 'exp3', 'blank', 'tankSand'):
+            out.write('client/tooltip/' + key + '.png', 'res/gui/maps/ctm/' + key + '.png')
 finally:
     os.unlink(path)

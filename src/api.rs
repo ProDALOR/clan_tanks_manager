@@ -140,14 +140,11 @@ pub struct Summary {
     #[serde(flatten)]
     pub vehicle: Vehicle,
     pub crew: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub schema: Option<u32>,
 }
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct Tank {
     #[serde(flatten)]
     pub summary: Summary,
-    pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Details>,
 }
@@ -230,7 +227,7 @@ pub struct Directory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub players: Option<Map<String, DirectoryPlayer>>,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct DirectoryPlayer {
     pub room: Option<RoomKey>,
     pub cd: u64,
@@ -242,8 +239,28 @@ pub enum PresenceResult {
     Full(Presence),
     Compact(Directory),
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Description {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opponent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Время начала боя в секундах Unix.
+    pub start_time: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+}
+
+#[derive(Clone, Serialize, ToSchema)]
 pub struct Room {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Description>,
     pub kind: String,
     pub id: String,
     pub members: Vec<String>,
@@ -326,8 +343,13 @@ pub struct Uploaded {
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
+    /// Номер полного описания. При повторе достаточно номера без полей.
+    pub description_version: Option<u64>,
+    pub description: Option<Description>,
     pub cd: u64,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crew: Option<Vec<CrewMember>>,
     pub ready: Option<bool>,
     #[serde(default)]
     pub setup: Option<Setup>,
@@ -350,6 +372,8 @@ pub fn required_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 pub struct PlayerCard {
     pub cd: u64,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crew: Option<Vec<CrewMember>>,
     pub age: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<bool>,
@@ -362,6 +386,8 @@ pub struct PlayerCard {
 }
 #[derive(Serialize, ToSchema, Default)]
 pub struct SyncResult {
+    #[serde(rename = "_needDescription", skip_serializing_if = "Option::is_none")]
+    pub need_description: Option<bool>,
     #[serde(rename = "_needHangar", skip_serializing_if = "Option::is_none")]
     pub need_hangar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,7 +461,7 @@ impl Tank {
         self.details.as_ref()?.loadout.as_ref()
     }
 }
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CrewMember {
     pub filled: bool,
@@ -448,12 +474,54 @@ pub struct CrewMember {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<Skill>>,
 }
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Skill {
     pub name: Option<String>,
     pub user_name: Option<String>,
     pub level: Option<f64>,
+}
+impl Skill {
+    fn order(&self) -> (u8, &str) {
+        if self.level.unwrap_or_default() < 100.0 {
+            return (5, "");
+        }
+        let key = self.name.as_deref().unwrap_or_default();
+        let label = self.user_name.as_deref().unwrap_or_default();
+        if key == "brotherhood" || key.ends_with("_brotherhood") || label == "Боевое братство"
+        {
+            return (0, key);
+        }
+        let rank = match key {
+            "repair" => 1,
+            "camouflage" => 2,
+            "fireFighting" => 3,
+            _ => match label {
+                "Ремонт" => 1,
+                "Маскировка" => 2,
+                "Пожаротушение" => 3,
+                _ => 4,
+            },
+        };
+        (rank, if key.is_empty() { label } else { key })
+    }
+}
+
+// Stable sorting preserves the training order of unfinished skills.
+pub fn sort_skills(crew: &mut [CrewMember]) {
+    for member in crew {
+        if let Some(skills) = &mut member.skills {
+            skills.sort_by(|a, b| a.order().cmp(&b.order()));
+        }
+    }
+}
+
+impl Tank {
+    pub fn sort_skills(&mut self) {
+        if let Some(crew) = self.details.as_mut().and_then(|d| d.crew.as_mut()) {
+            sort_skills(crew)
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, ToSchema, PartialEq, Clone, Hash)]

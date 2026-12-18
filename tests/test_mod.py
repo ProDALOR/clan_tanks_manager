@@ -39,7 +39,9 @@ devices = [Obj(userName='Test', isTrophy=False, isDeluxe=True),
 kit = mod.compact_setup(Obj(optDevices=Obj(installed=devices)))
 assert [d.get('variant') for d in kit['optDevices']] == ['bond', 'trophy', 'trophyUp', 'exp3', None]
 equipment = mod.quick_text(dict(body='test', setup=kit))
-assert all('ctm/' + key + '.png' in equipment for key in ('optDevices','bond','trophy','trophyUp','exp3','blank'))
+assert all('ctm/' + key + '.png' in equipment for key in ('bond','trophy','trophyUp','blank'))
+assert 'ctm/exp3.png' in mod.quick_text(dict(setup=dict(optDevices=kit['optDevices'][3:])))
+assert 'ctm/optDevices.png' not in equipment
 shell = Obj(itemTypeName='shell', userName='ББ', kind='ARMOR_PIERCING', count=10)
 assert mod.item_info(shell)['icon'] == 'ARMOR_PIERCING'
 assert 'shell/big/ARMOR_PIERCING.png' in mod.quick_text(dict(body='test',setup=dict(shells=[mod.item_info(shell)])))
@@ -47,9 +49,10 @@ assert mod.READY in mod.quick_header('Player', True)
 assert mod.WAITING in mod.quick_header('Player', False)
 assert mod.MUTED in mod.quick_header('Player', None)
 assert not mod.game_image('icons/artefact', '../fake', 42, 42)
-preview = mod.quick_text(dict(body=u'ИС-7\nЭкипаж 5/5', setup=dict(shells=[mod.item_info(shell)])),
+preview = mod.quick_text(dict(body=u'ИС-7',crew=[dict(filled=True)]*5, setup=dict(shells=[mod.item_info(shell)])),
                          dict(vehicle=u'ИС-7', art='R45_IS-7', level=10, type='heavyTank'))
-assert all(x in preview for x in ('180x135/R45_IS-7.png', u'X · Тяжёлый', mod.font('10', mod.WAITING, 13), u'Экипаж 5/5', mod.ACCENT))
+assert all(x in preview for x in (u'ИС-7', u'X · Тяжёлый', mod.font('10', mod.WAITING, 13), mod.ACCENT))
+assert '180x135/' not in preview and u'Экипаж' not in preview
 shells = mod.quick_text(dict(body=u'Танк', setup=dict(optDevices=[], consumables=[], shells=[
     dict(name='Shell', icon='ARMOR_PIERCING', count=250), dict(name='Empty', count=0)])))
 assert mod.font('250', mod.WAITING, 13) in shells and 'Empty' not in shells and u'Пусто' not in shells
@@ -64,9 +67,18 @@ skills = dict(repair=Obj(userString=u'Ремонт', icon='repair.png'),
 sys.modules['items'] = Obj(tankmen=Obj(SKILL_NAMES=skills.keys(),
                                      getSkillsConfig=lambda: Obj(getSkill=skills.get)))
 sys.modules['ResMgr'] = Obj(isFile=lambda path: path.endswith(('medium/repair.png', 'medium/camouflage.png')))
-crew_preview = mod.quick_text(dict(body=u'Танк\nЭкипаж 2/2\nКомандир 100% — Ремонт 100%, Навык 89%\nМеханик-водитель 92% — без навыков'))
+def person(role,level=100,skills=()):
+    return dict(filled=True,roleUserName=role,roleLevel=level,skills=[dict(userName=n,level=v) for n,v in skills])
+commander=person(u'Командир',100,[(u'Ремонт',100),(u'Навык',89)])
+crew_preview = mod.quick_text(dict(body=u'Танк',crew=[commander,person(u'Механик-водитель',92)]))
 assert 'medium/repair.png' in crew_preview and '100%' not in crew_preview
-assert all(x in crew_preview for x in ('ctm/commander.png', 'ctm/driver.png', u'Без навыков', u'Навык', '89%', '92%'))
+assert all(x in crew_preview for x in ('roles/30x30/commander.png', 'roles/30x30/driver.png', u'Навык', '89%', '92%'))
+assert u'Без навыков' not in crew_preview
+mixed = [dict(name=k,userName=k,level=v) for k,v in [
+    ('loader',42),('camouflage',100),('repair',100),('driver',100),('brotherhood',100),('fireFighting',100),('alpha',71)]]
+assert [k for k,_ in list(mod.crew_members([dict(filled=True,skills=mixed)]))[0][2]]==[
+    'brotherhood','repair','camouflage','fireFighting','driver','loader','alpha']
+assert [x['userName'] for x in sorted(commander['skills'][::-1],key=mod.skill_order)]==[u'Ремонт',u'Навык']
 assert 'medium/camouflage.png' in mod.perk_icons()[u'Маскировка'] and u'Навык' not in mod.perk_icons()
 for key in ('items', 'ResMgr'):
     del sys.modules[key]
@@ -215,7 +227,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
     assert b.read('1')
     text = mod.complex_text(b.read('1')).decode('utf8')
     assert not hasattr(mod,'player_tooltip') and not hasattr(mod,'tooltip')
-    assert all(x in text for x in (u'Готов', u'Экипаж 1/2', u'Тест', u'rammer.png'))
+    assert all(x in text for x in (u'Готов', 'roles/30x30/commander.png', u'Тест', u'rammer.png'))
     assert u'Навык' in b.read('1')[1] and u'89%' in text
     assert not hasattr(b, 'open')
     assert u'Обновлено' in text
@@ -224,7 +236,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         source.append(dict(player=None))
         send = mod.fort_tooltips(lambda view, restricted, slots: slots)
         rendered = send(view, True, source)
-        assert all(u'Экипаж' in slot['player']['fullName'].decode('utf8') for slot in rendered[:2])
+        assert all('roles/30x30/commander.png' in slot['player']['fullName'].decode('utf8') for slot in rendered[:2])
         assert 'rammer.png' in rendered[0]['player']['fullName']
         assert source[0]['player']['fullName'] == 'Player' and rendered[-1]['player'] is None
         assert send(Obj(), True, source) is source
@@ -270,7 +282,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert 'Player [CLAN]' in own[0]['fullName'] and own[0]['userName'] == 'Player'
         assert 'rammer.png' in own[0]['fullName'] and '<img' in own[0]['fullName']
         assert u'Навык' in own[0]['fullName'].decode('utf8')
-        assert u'Экипаж' in own[1]['fullName'].decode('utf8')
+        assert 'roles/30x30/commander.png' in own[1]['fullName'].decode('utf8')
         assert own[2]['fullName'] == 'Guest'
         refreshed = []
         view._showRosters = lambda *a: refreshed.append(make_rows(view))
@@ -368,7 +380,7 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         event = Obj(contentID=51, getArgument={'slotId':'3.0'}.get)
         hover = create(panel, event).text
         assert len(loaded) == 1 and hover.startswith('{HEADER}<font') and 'Player [CLAN]' in hover
-        assert u'Экипаж 1/2' in hover and u'Тест' in hover and '<img' in hover and 'rammer.png' in hover
+        assert 'roles/30x30/commander.png' in hover and u'Тест' in hover and '<img' in hover and 'rammer.png' in hover
         assert 'WTR 8100' in hover and u'Навык' in hover and u'Модуль' not in hover
         populate = mod.enable_squad_hover(lambda *args: 7)
         common.setRating = lambda x: setattr(common, 'getRating', lambda: x)
@@ -381,11 +393,11 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         populate(panel, '1', False, {}, {}, slot)
         assert common.getRating() == 'CTM'
         no_rating = create(panel, event).text
-        assert 'WTR' not in no_rating and u'Экипаж' in no_rating
+        assert 'WTR' not in no_rating and 'roles/30x30/commander.png' in no_rating
         slot.player.getAccID = lambda: b.player
         common.getName = lambda: 'Player_2'
         mine = create(panel, Obj(contentID=51, getArgument={'slotId':3.0}.get)).text
-        assert 'Player_2' in mine and u'Экипаж' in mine and '<img' in mine
+        assert 'Player_2' in mine and 'roles/30x30/commander.png' in mine and '<img' in mine
         assert create(panel, Obj(contentID=50)) == 'original'
         assert create(panel, Obj(contentID=52, getArgument={'slotId':3}.get)).text == mine
         assert create(panel, Obj(contentID=53, getArgument={'accID':b.player}.get)).text == mine
@@ -629,7 +641,7 @@ room.published.add('1')
 messages=[]
 panel=show_child(views[0], messages)
 assert messages[-1]['anchor']==[500,30,508,556]
-assert messages[-1]['rowOffset']==42
+assert messages[-1]['rowOffset']==63
 assert len(requests)==1 and requests[0][0].endswith('/v1/vehicles')
 assert json.loads(requests[0][-1])==dict(player='2',room=room.room)
 tanks=[dict(name='Demo',kit=str(i),cd=1000+i,level=10 if i!=1 else 9,type='heavyTank',state='ready' if i%2 else 'repair') for i in range(24)]
@@ -649,7 +661,7 @@ assert 'clock.png' in root.rows[-1]['cells'][2] and root.rows[1]['cells'][2]==''
 assert sum(root.rows[-1]['widths'])==516 and not any('shop/vehicles' in c for c in root.rows[-1]['cells'])
 for n in (0,1,2,3,4,5,32):
     cells,widths,bars=root.roster_progress(dict(score=dict(metrics=[dict(role='task',label=u'Урон',percent=50,value=1,goal=2)]*n)))
-    assert len(cells)==len(widths) and sum(widths)==216 and bars==[50]*(n if n<=4 else 3)
+    assert len(cells)==len(widths) and sum(widths)==288 and bars==[50]*(n if n<=4 else 3)
 assert 'slot' not in messages[-1] and all(r['key'].startswith('v:') for r in panel.rows)
 assert '1/5' in root.rows[-1]['cells'][4]
 root.action('click','tasks:2')
@@ -704,7 +716,9 @@ assert front==views and panel.level==10 and panel.kinds=={0}
 assert len(requests)==1
 panel.action('click','v:2:1005')
 def expanded():
-    rows = messages[-1]['rows']
+    rows = panel.rows
+    for full,delta in zip(rows,messages[-1]['rows']):
+        assert delta==full or delta==dict(key=full['key'],height=full['height'],dirty=False)
     for r in rows:
         if r['rects']:
             assert len(r['rects'])==len(r['cells'])
@@ -714,14 +728,15 @@ def expanded():
     keys = [r['key'] for r in rows]
     return rows[keys.index('v:2:1005')+1]
 assert u'Загрузка' in expanded()['cells'][0]
-crew_body=u'Demo\nЭкипаж 4/5\nКомандир 100% — Ремонт 100%, Навык 89%\nНаводчик 100% — Маскировка 75%\nМеханик-водитель 100% — без навыков\nЗаряжающий 100% — Ремонт 100%\nМесто 5 свободно'
+demo_crew=[commander,person(u'Наводчик',100,[(u'Маскировка',75)]),person(u'Механик-водитель'),person(u'Заряжающий',100,[(u'Ремонт',100)]),dict(filled=False)]
 def answer_kits(codes):
     root.poll()
     assert json.loads(requests[-1][-1])['kits']=={'2':codes}
-    cards={str(cd):dict(cd=cd,age=0,body=crew_body,snapshot=True,setup=card['setup']) for cd in codes}
+    cards={str(cd):dict(cd=cd,age=0,body='Demo',crew=demo_crew,snapshot=True,setup=card['setup']) for cd in codes}
     answer(-1,**{'2':dict(version='v0',revision='rev',kits=cards)})
 answer_kits([1005])
 assert root.rows[-1]['bars']==[20,100,-1]
+assert any(r.get('dirty')==False for r in messages[-1]['rows'])
 assert expanded()['height']==142 and sum(r['height']+1 for r in messages[-1]['rows'])<=388
 assert any('width="34" height="34"' in cell for cell in expanded()['cells'])
 assert expanded()['key']=='kit:2:1005' and len(expanded()['slots'])==10
@@ -825,8 +840,7 @@ for variant in mod.VARIANTS:
         for i,k in enumerate((0,1,3)):
             x,w=positions[i]
             assert boxes[k]==[x,1,w,40]
-large_body=u'Demo\nЭкипаж 8/8'+(u'\nЗаряжающий 100% — '+u', '.join([u'Ремонт 100%']*12))*8
-large_card=dict(body=large_body,setup=dict(shells=[dict(name='AP',icon='ARMOR_PIERCING',count=25)]*6))
+large_card=dict(body='Demo',crew=[person(u'Заряжающий',100,[(u'Ремонт',100)]*12)]*8,setup=dict(shells=[dict(name='AP',icon='ARMOR_PIERCING',count=25)]*6))
 height,members=panel.kit_data(large_card)
 cells,rects,slots,training=panel.summary(large_card,members)
 assert len(slots)==13 and height+26<=388
@@ -868,7 +882,7 @@ assert len(callbacks)==1 and len(requests)==before
 callbacks.pop()()
 assert len(requests)==before+1 and json.loads(requests[-1][-1])['kits']=={'1':[1005],'2':[1000]}
 def kit_result(version,rev,cd):
-    return dict(version=version,revision=rev,kits={str(cd):dict(cd=cd,age=0,body=crew_body,setup=card['setup'])})
+    return dict(version=version,revision=rev,kits={str(cd):dict(cd=cd,age=0,body='Demo',crew=demo_crew,setup=card['setup'])})
 answer(-1,**{'1':kit_result('other-v','other',1005),'2':kit_result('v3','new',1000)})
 assert panel.kits[1000][1]['cd']==1000 and another.kits[1005][1]['cd']==1005
 assert root.progress['2']['score']['metrics'][0]['value']==6
@@ -891,6 +905,30 @@ def member(pid,name,online):
 sys.modules.setdefault('gui.clans',Obj(__path__=[]))
 sys.modules['gui.clans.clan_cache']=Obj(g_clanCache=Obj(clanAbbrev='[DEMO]',clanMembers=[
     member(1,'Alpha',True),member(2,'Alpha2',True),member(3,'Beta',True),member(4,'Gamma',False),member(5,'Delta',True)]))
+def check_room_description():
+    mocks = {
+        'gui.prb_control.settings':Obj(PREBATTLE_SETTING_NAME=Obj(ARENA_TYPE_ID='arena',EXTRA_DATA='extra',START_TIME='start')),
+        'gui.shared.utils.functions':Obj(getArenaShortName=lambda arena:u'Прохоровка'),
+        'gui.prb_control':Obj(formatters=Obj(getPrebattleSessionName=lambda d:u'Бой за провинцию Солёная',
+            getPrebattleOpponents=lambda d:('[DEMO] test','[TEST] test'),
+            getPrebattleDescription=lambda d:u'Ничья трактуется как победа команды обороны.')),
+        'constants':Obj(QUEUE_TYPE=Obj(RANDOMS=1))}
+    saved = dict(sys.modules)
+    sys.modules.update(mocks)
+    try:
+        view = Obj(prbEntity=Obj(getSettings=lambda:dict(arena=1,extra=dict(front_level=10),start=1797619518),
+                    getQueueType=lambda:1,getPlayerTeam=lambda:1),_BattleSessionWindow__getWinnerIfDraw=lambda:2)
+        assert mod.room_description(view,'special',())==dict(title=u'Солёная',opponent='TEST',map=u'Прохоровка',
+                level=10,startTime=1797619518,side='attack')
+        assert mod.room_description(view,'train',())==dict(map=u'Прохоровка')
+        assert mod.room_description(view,'squad',())==dict(title=u'Случайный бой')
+        assert mod.room_description(view,'fort',(8,))==dict(level=8)
+    finally:
+        for name in mocks:
+            sys.modules.pop(name,None)
+            if name in saved:
+                sys.modules[name]=saved[name]
+check_room_description()
 directory=mod._directory=mod.ClanRoom()
 directory.members()
 contacts=directory.panel
@@ -908,28 +946,47 @@ room.roles={'1':dict(group='main',slot=4,commander=True),'2':dict(group='main',s
 directory.group_members()
 contacts.refresh()
 assert [r['key'] for r in contacts.rows][1:3]==['p:2','p:1']
+contacts.progress['2']=dict(score=dict(metrics=[dict(role='task',label=u'Опыт',value=20,goal=100)]))
+contacts.progress['1']=dict(score=dict(metrics=[dict(role='task',label=u'Опыт',value=40,goal=500)]))
+normal=[r['key'] for r in contacts.rows]
+for expected in (['p:2','p:1'],['p:1','p:2'],normal[1:3]):
+    contacts.action('click','sort:1')
+    assert [r['key'] for r in contacts.rows][1:3]==expected
+assert contacts.sort_column==-1
 room.roles=saved_roles
 directory.group_members()
-contacts.refresh()
+contacts.action('click','sort:1')
+assert [r['key'] for r in contacts.rows][1:3]==['p:1','p:2']
+contacts.action('click','sort:1')
+contacts.action('click','sort:1')
+contacts.progress.clear()
 directory.roles['3']=dict(team=('fort','12'))
 assert [key for key,_ in contacts.directory_entries(sorted(directory.names))][:3]==['set:special:52','p:1','p:2']
 directory.group_members()
+directory.presence['rooms'][0]['description']=dict(title=u'Случайный бой',level=10)
+directory.group_members()
 contacts.action('click','set:online')
+assert any(u'Случайный бой · X' in row['cells'][1] for row in contacts.rows if row['key']=='set:squad:84')
 assert contacts.rows[0]['opened'] and not contacts.rows[-1]['opened']
 assert 'small/online.png' in contacts.rows[4]['cells'][0]
 assert all('tankSand.png' not in cell for row in contacts.rows for cell in row['cells'])
+assert [r['key'] for r in contacts.rows if r['own']]==['p:'+directory.player]
+assert all(u'›' not in row['cells'][1] for row in contacts.rows)
+contacts.refresh(reload_icons=True)
+assert frames[-1]['reloadIcons'] and all('dirty' not in row for row in frames[-1]['rows'])
 assert contacts.rows[4]['widths'][:3]==[22,134,18] and contacts.rows[4]['left']==1
 assert mod.BRIGHT in contacts.rows[4]['cells'][1] and mod.BRIGHT in contacts.rows[6]['cells'][1]
 assert '#87B580' in contacts.rows[2]['cells'][1]
 directory.presence['rooms'][0]['roster']={public:dict(group='reserve')}
 directory.group_members()
 contacts.refresh()
+assert contacts.rows[4]['reserve'] and not contacts.rows[0]['reserve']
 assert 'library/clock.png' in contacts.rows[4]['cells'][2]
 assert 'width="12" height="12"' in contacts.rows[4]['cells'][2]
 directory.presence['rooms'][0]['roster'][public]['group']='main'
 directory.group_members()
 contacts.refresh()
-assert contacts.rows[4]['cells'][2]==u''
+assert not contacts.rows[4]['reserve'] and contacts.rows[4]['cells'][2]==u''
 directory.busy.add('5')
 directory.presence['players']={public:{}}
 directory.group_members()
@@ -953,11 +1010,11 @@ directory.names = dict(original_names)
 directory.names.update({str(i):('Player_%03d'%i,None,True) for i in range(10,110)})
 contacts.refresh()
 def check_frame(rows,wide=True):
-    assert len(rows)<=(20 if wide else 15)
-    assert 8+(6 if wide else 38)+sum(r['height']+1 for r in rows)+32<=466
+    assert len(rows)<=(19 if wide else 15)
+    assert 8+(27 if wide else 38)+sum(r['height']+1 for r in rows)+32<=466
     assert all(sum(r['widths'])==516 and len(r['widths'])==len(r['cells']) for r in rows)
 check_frame(contacts.rows)
-assert len(contacts.rows)==20
+assert len(contacts.rows)==19
 last_player=contacts.rows[-1]['key'][2:]
 contacts.progress[last_player]=dict(score=dict(metrics=[dict(role='task',label='test',percent=0,value=0,goal=60000)]*4))
 contacts.action('click','tasks:'+last_player)
@@ -1000,6 +1057,11 @@ directory.group_members()
 contacts.refresh()
 assert len(child.rows)==1 and child.rows[0]['key'].startswith('v:5:')
 assert directory.roles['5']['rules']==dict(levels=[9])
+# A remote special battle can have a description before personal rules arrive.
+directory.presence=dict(ids=[public],rooms=[dict(kind='special',id='301',members=[public],description=dict(level=9))])
+directory.group_members()
+contacts.refresh()
+assert directory.roles['5']['rules']==dict(levels=[9]) and len(child.matches)==1
 directory.presence=dict(ids=[public])
 directory.group_members()
 contacts.refresh()
@@ -1056,7 +1118,12 @@ old_inventory = mod.inventory
 mod.inventory = lambda: {1:Obj(intCD=1,level=10,descriptor=1,shells=Obj(installed=Obj(getItems=lambda:[]))),
                          2:Obj(intCD=2,level=9,descriptor=2,shells=Obj(installed=Obj(getItems=lambda:[])))}
 sys.modules['prebattle_shared'] = Obj(isVehicleValid=lambda desc, ammo, limits:(desc!=1,None))
-rule_entity = Obj(getTeamLimits=lambda:dict(level=[9,10]), getRosterSettings=lambda:Obj(getLevelsRange=lambda:[10]),
+class TeamLimits(object):
+    def __getitem__(self,key):
+        return {'level':(9,10),'classLevel':{}}[key]
+
+assert mod.team_levels(dict(level=(10,10),classLevel={'lightTank':(8,9)}))==[8,9,10]
+rule_entity = Obj(getTeamLimits=TeamLimits, getRosterSettings=lambda:Obj(getLevelsRange=lambda:[10]),
                   getSlotFilters=lambda:{3:dict(vehicle_cds=[1])},getPlayerInfo=lambda:Obj(slotIdx=3),
                   _vehicleStateCondition=lambda v:v.intCD!=2)
 for mode in ('train','special'):
@@ -1086,7 +1153,7 @@ try:
     assert updates[0][2] == updates[1][2] == ':'
     with open('mods/configs/clan_cards_hangar.json', 'rb') as f:
         data = json.load(f)
-        assert len(data) == 8 and u'Командир' in data[0]['body']
+        assert len(data) == 8 and data[0]['details']['crew'][0]['roleUserName']==u'Командир'
     mod._base = mod.server_base(sys.argv[1])
     mod._publishing = True
     def check_chunks():
@@ -1166,12 +1233,9 @@ try:
     detail = json.load(urllib2.urlopen(endpoint+'&name=Player_2'))['players'][0]['tanks'][0]
     assert len(updates)==2, 'automatic exports must stay silent'
     assert detail['state'] == 'ready' and 'progress' not in detail and 'elite' not in detail
-    assert u'Командир' in detail['body']
-    assert u'элитная' not in detail['body'] and u'открыто' not in detail['body']
-    assert u'Элита' not in mod.quick_text(dict(body=u'Танк\nэлитная  •  открыто 4/4\nЭкипаж 4/4'))
-    assert detail['schema'] == 2 and detail['details']['crew'][0]['skills'][0]['level'] == 89
+    assert 'body' not in detail and 'schema' not in detail
+    assert detail['details']['crew'][0]['skills'][0]['level'] == 89
     assert set(detail['details']) == {'crew', 'loadout'}
-    assert u'Модуль' not in detail['body']
     assert detail['details']['loadout'] == mod.compact_setup(tank)
     assert public['timing']['start'] <= public['timing']['finish']
     assert public['version'] == mod.VERSION
@@ -1370,6 +1434,19 @@ try:
     mod.pause()
     retry()
     assert calls==[mod.toggle_clan]
+    mod.disconnected()
+    assert mod._perk_icons is None
+    mod._roster_ui.reload_icons=lambda:calls.append('icons')
+    queue[:]=[]
+    mod.milestone('hangar')
+    queue.pop()[1]()
+    restore,=[f for delay,f in queue if delay==4.0]
+    mod._perk_icons={0:{}}
+    restore()
+    assert mod._perk_icons is None and calls[-1]=='icons'
+    mod.pause()
+    restore()
+    assert calls.count('icons')==1
     print 'Public hangar simulation OK'
 finally:
     os.chdir(cwd)
