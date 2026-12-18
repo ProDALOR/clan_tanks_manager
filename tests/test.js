@@ -536,6 +536,33 @@ test('Rust API, Python mod, simultaneous rooms and SSE',{timeout:45000},async t=
   }
   const one={player:'31',name:'Aster',cd:1},two={player:'33',name:'Gamma',cd:2}
   const guest={player:'91',name:'Visitor',cd:1,vehicle:'First'}
+  // Different clients can sort their own row first. Keep a single layout even
+  // when the other client changes readiness or reports only a partial list.
+  for(const kind of ['special','train','fort','squad','comp7']){
+    const room={kind,id:'221'}
+    const update=async(player,rows)=>{
+      const r=await post('sync',{player,room,card:{cd:1,body:'test',roster:rows}})
+      assert.equal(r.status,200)
+    }
+    const layout=async()=>{
+      const team=(await get('/api/presence?clan=ONE')).rooms.find(r=>r.kind===kind&&r.id===room.id)
+      return team.members.map(id=>[team.roster[id].name,team.roster[id].slot])
+    }
+    const first=[{...one,slot:0},{...two,slot:1},{...guest,slot:2,group:'reserve'}]
+    await update('31',first)
+    await update('33',[{...two,slot:0},{...one,slot:1},first[2]])
+    const expected=[['Gamma',0],['Aster',1],['Visitor',2]]
+    assert.deepEqual(await layout(),expected)
+    await update('31',[{...first[0],ready:true},first[1],first[2]])
+    assert.deepEqual(await layout(),expected)
+    await update('31',[{...one,slot:0}])
+    assert.deepEqual(await layout(),expected)
+    // Two partial snapshots claim slot zero. Keep the unmatched player,
+    // but do not invent a position in the game for them.
+    await update('31',[{...one,slot:0},{...guest,slot:1}])
+    await update('33',[{...two,slot:0},{...guest,slot:1}])
+    assert.deepEqual(await layout(),[['Gamma',0],['Visitor',1],['Aster',null]])
+  }
   await report('31',1,[one,two,guest,{player:'95',name:'Other',cd:2}])
   const reply=await report('33',0,[{...two,cd:null},{...one,cd:2,vehicle:'Wrong'},{...guest,cd:null,ready:true,vehicle:null}])
   assert.equal(reply['91'].cd,1)

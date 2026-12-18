@@ -40,6 +40,31 @@ def accepting_keys():
     return _launcher is None or bool(_launcher.flashObject.as_acceptKeys())
 
 
+_special_listener = None
+
+def special_listener(callback):
+    global _special_listener
+    if callback == _special_listener:
+        return
+    if _launcher:
+        try:
+            _launcher.flashObject.as_specialEnabled(bool(callback))
+        except Exception:
+            if callback:
+                return
+    _special_listener = callback
+
+
+def special_tip(pid, html):
+    if _launcher and _special_listener:
+        try:
+            _launcher.flashObject.as_specialTip(pid, html.encode('utf-8'))
+            return True
+        except Exception:
+            pass
+    return False
+
+
 def expire_launcher(name):
     global _launcher_pending
     if _launcher_pending == name:
@@ -71,6 +96,15 @@ def show_launcher(callback):
                         self.destroy()
                         return
                     _launcher = self
+                    if _special_listener:
+                        self.flashObject.as_specialEnabled(True)
+
+                def ctmHover(self, pid):
+                    if self is _launcher and _special_listener:
+                        try:
+                            _special_listener(str(pid))
+                        except Exception:
+                            pass
 
                 def ctmOpen(self):
                     if self is _launcher and _launcher_callback:
@@ -99,6 +133,7 @@ def show_launcher(callback):
 
 
 def hide_launcher():
+    special_listener(None)
     global _launcher, _launcher_callback, _launcher_pending
     view = _launcher
     _launcher = _launcher_callback = None

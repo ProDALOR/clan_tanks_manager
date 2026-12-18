@@ -818,7 +818,7 @@ def roster(view, kind, roles=None):
                     role = None
                     try:
                         from gui.prb_control.settings import PREBATTLE_ROSTER as R
-                        if key == R.UNASSIGNED:
+                        if key in (R.UNASSIGNED, R.UNASSIGNED_IN_TEAM1, R.UNASSIGNED_IN_TEAM2):
                             role = 'reserve'
                         elif key in (R.ASSIGNED_IN_TEAM1, R.ASSIGNED_IN_TEAM2):
                             role = 'main'
@@ -827,6 +827,20 @@ def roster(view, kind, roles=None):
                     if vehicle and player_flag(vehicle, 'isObserver'):
                         role = 'observer'
                     roles[str(p.dbID)] = dict(commander=player_flag(p, 'isCommander'), group=role, slot=len(result)-1)
+        if kind == 'special' and roles is not None:
+            # The game's comparator is applied only when it builds the Flash rows.
+            shown = getattr(view, '_ctm_order', {})
+            ordered = []
+            for assigned in (True, False):
+                for pid in shown.get(assigned, ()):
+                    if pid in roles and pid not in ordered:
+                        if roles[pid]['group'] != 'observer':
+                            roles[pid]['group'] = 'main' if assigned else 'reserve'
+                        ordered.append(pid)
+            if ordered:
+                ordered.extend(sorted(set(roles)-set(ordered), key=lambda pid:roles[pid]['slot']))
+                for index,pid in enumerate(ordered):
+                    roles[pid]['slot'] = index
     if not number:
         return None, {}
     return dict(kind=kind, id=str(number)), result
@@ -1000,6 +1014,16 @@ class Room(object):
         self.roles = {}
         self.retry_after = 0
         self.roster_missing = None
+        self.hovered = None
+
+    def special_hover(self, pid):
+        if self is not _active or self.kind != 'special':
+            return
+        self.hovered = pid if pid in self.names else None
+        self.tooltip_state = ()
+        if self.hovered:
+            self.lookup_card(pid)
+            self.refresh_tooltips()
 
     def wake(self):
         import BigWorld
@@ -1014,6 +1038,8 @@ class Room(object):
         import BigWorld
         if self.timer is not None:
             BigWorld.cancelCallback(self.timer)
+        if self.kind == 'special' and _roster_ui:
+            _roster_ui.special_listener(None)
         if self.room:
             self.request(None, lambda response: None)
 
@@ -1035,6 +1061,8 @@ class Room(object):
                     return
             roles = {}
             room, names = roster(self.view, self.kind, roles)
+            if self.kind == 'special' and _roster_ui:
+                _roster_ui.special_listener(self.special_hover)
             if not room or self.player not in names:
                 # A roster can be empty for a frame when the game rebuilds slots.
                 self.last = None
@@ -1280,7 +1308,16 @@ class Room(object):
     def refresh_tooltips(self):
         if self is not _active:
             return
-        renderer = {'train': '_showRosters', 'fort': '_updateMembersData', 'special':'_setRosterList'}.get(self.kind)
+        if self.kind == 'special':
+            pid = self.hovered
+            if pid and _roster_ui:
+                state = self.state(pid) if pid in self.names else None
+                if state != self.tooltip_state:
+                    card = self.read(pid, persistent=True) if state else None
+                    if _roster_ui.special_tip(pid, u'\n'.join(card) if card else u''):
+                        self.tooltip_state = state
+            return
+        renderer = {'train': '_showRosters', 'fort': '_updateMembersData'}.get(self.kind)
         if not renderer or not hasattr(self.view, renderer):
             return
         state = {pid: self.state(pid) for pid in self.names}
@@ -1291,8 +1328,6 @@ class Room(object):
             if self.kind == 'train':
                 entity = self.view.prbEntity
                 self.view._showRosters(entity, entity.getRosters())
-            elif self.kind=='special':
-                self.view._setRosterList(self.view.prbEntity.getRosters())
             else:
                 self.view._updateMembersData()
         except Exception:
@@ -1406,13 +1441,27 @@ def tooltip_row(room, row):
     return dict(row, fullName=(header + u'\n' + body).encode('utf-8'))
 
 
+def special_order(original):
+    def send(view, team, assigned, rosters):
+        result = original(view, team, assigned, rosters)
+        try:
+            order = tuple(str(row['dbID']) for row in rosters if row.get('dbID'))
+            if not hasattr(view, '_ctm_order'):
+                view._ctm_order = {}
+            view._ctm_order[bool(assigned)] = order
+        except Exception:
+            pass
+        return result
+    return send
+
+
 def account_tooltips(original):
     # TrainingPlayerItemRendererBase calls the local Flash show(fullName)
     # directly, bypassing both Python tooltip creation callbacks.
     def make(view, *args, **kwargs):
         result = original(view, *args, **kwargs)
         room = _active
-        if room and room.view is view and room.kind in ('train','special'):
+        if room and room.view is view and room.kind == 'train':
             try:
                 if isinstance(result,list):
                     return [tooltip_row(room,row) for row in result]
@@ -2319,8 +2368,8 @@ def configure():
         bind(TrainingRoomBase, 'train')
         if hasattr(TrainingRoomBase, '_makeAccountsData'):
             hook(TrainingRoomBase, '_makeAccountsData', account_tooltips)
-        if hasattr(BattleSessionWindow, '_makeAccountsData'):
-            hook(BattleSessionWindow, '_makeAccountsData', account_tooltips)
+        if hasattr(BattleSessionWindow, 'as_setRosterListS'):
+            hook(BattleSessionWindow, 'as_setRosterListS', special_order)
         bind(BattleSessionWindow, 'special')
         bind(StrongholdBattleRoom, 'fort')
         if hasattr(StrongholdBattleRoom, 'as_setMembersS'):

@@ -229,10 +229,33 @@ for mode in ('train', 'special', 'fort','comp7','squad'):
         assert source[0]['player']['fullName'] == 'Player' and rendered[-1]['player'] is None
         assert send(Obj(), True, source) is source
     if mode == 'special':
-        raw=[dict(dbID=1,userName='Player',fullName='Player')]
-        make_rows=mod.account_tooltips(lambda v:raw)
-        assert make_rows(Obj()) is raw and 'rammer.png' in make_rows(view)[0]['fullName']
-        assert raw[0]['fullName']=='Player'
+        send=mod.special_order(lambda v,t,a,rows:rows)
+        raw=[dict(dbID=2),dict(dbID=1)]
+        assert send(view,1,True,raw) is raw
+        positions={}
+        mod.roster(view,mode,positions)
+        assert positions['2']['slot']==0 and positions['1']['slot']==1
+        send(view,1,True,[dict(dbID=1)])
+        send(view,1,False,[dict(dbID=2)])
+        mod.roster(view,mode,positions)
+        assert positions['2']['group']=='reserve' and positions['2']['slot']==1
+        del view._ctm_order
+        tips=[]
+        mod._roster_ui=Obj(special_tip=lambda pid,html:tips.append((pid,html)) or True)
+        b.special_hover('1')
+        b.refresh_tooltips()
+        assert len(tips)==1 and 'rammer.png' in tips[0][1]
+        previous_name=b.names['1']
+        b.names['1']=('Player',None,False)
+        b.refresh_tooltips()
+        assert len(tips)==2 and u'Танк не выбран' in tips[-1][1]
+        b.names['1']=previous_name
+        b.refresh_tooltips()
+        assert len(tips)==3 and 'rammer.png' in tips[-1][1]
+        b.special_hover('')
+        b.refresh_tooltips()
+        assert len(tips)==3
+        mod._roster_ui=None
     if mode == 'train':
         def training_rows(view):
             return dict(listData=[dict(dbID=1, userName='Player', fullName='Player [CLAN]'),

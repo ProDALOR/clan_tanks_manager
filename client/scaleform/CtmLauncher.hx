@@ -24,7 +24,73 @@ extern class LobbyView extends flash.display.MovieClip {
 @:keep
 class CtmLauncher extends LobbyView {
     public var ctmOpen:haxe.Constraints.Function;
+    public var ctmHover:haxe.Constraints.Function;
+    private var hovered:DisplayObject;
+    private var account:String;
     private var button:Sprite;
+
+    // BattleSession uses TeamMemberRenderer.showToolTips, which never reads fullName.
+    // Observe only its own roll events. Never change the native row or consume input.
+    public function as_specialEnabled(enabled:Bool):Void {
+        if(host==null)return;
+        if(enabled)host.addEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
+        else {
+            host.removeEventListener(MouseEvent.MOUSE_OVER,enterMember,true);
+            leaveMember(null);
+        }
+    }
+
+    private function enterMember(e:MouseEvent):Void {
+        try {
+            var row:DisplayObject=cast e.target;
+            while(row!=null && row!=host){
+                if(row==hovered)return;
+                var name:String=untyped __global__["flash.utils.getQualifiedClassName"](row);
+                if(name=="TeamMemberRendererUI" || name=="net.wg.gui.prebattle.controls::TeamMemberRenderer")break;
+                row=row.parent;
+            }
+            if(row==null || row==host)return;
+            leaveMember(null);
+            hovered=row;
+            row.addEventListener(MouseEvent.ROLL_OUT,leaveMember);
+            row.addEventListener(Event.REMOVED_FROM_STAGE,leaveMember);
+            // Let the game finish its own tooltip first.
+            addEventListener(Event.ENTER_FRAME,requestMember);
+        }catch(_:Dynamic){}
+    }
+
+    private function memberId():String {
+        if(hovered==null || hovered.stage==null)return "";
+        var data:Dynamic=untyped hovered.data;
+        return data==null || data.dbID==null ? "" : Std.string(data.dbID);
+    }
+
+    private function requestMember(e:Event):Void {
+        removeEventListener(Event.ENTER_FRAME,requestMember);
+        try {
+            account=memberId();
+            if(account!="" && ctmHover!=null)ctmHover(account);
+        }catch(_:Dynamic){}
+    }
+
+    private function leaveMember(e:Event):Void {
+        if(hovered==null)return;
+        removeEventListener(Event.ENTER_FRAME,requestMember);
+        hovered.removeEventListener(MouseEvent.ROLL_OUT,leaveMember);
+        hovered.removeEventListener(Event.REMOVED_FROM_STAGE,leaveMember);
+        hovered=null;
+        account=null;
+        if(e!=null && ctmHover!=null)try {ctmHover("");}catch(_:Dynamic){}
+    }
+
+    public function as_specialTip(pid:String,html:String):Void {
+        try {
+            if(pid!=account || pid!=memberId())return;
+            var app:Dynamic=untyped __global__["App"];
+            if(html=="")app.toolTipMgr.hide();
+            else app.toolTipMgr.show(html);
+        }catch(_:Dynamic){}
+    }
 
     public function new() {
         super();
@@ -203,6 +269,7 @@ class CtmLauncher extends LobbyView {
         host.removeEventListener(Event.RESIZE,schedule);
         host.removeEventListener(Event.ADDED_TO_STAGE,findBar,true);
         check.removeEventListener(flash.events.TimerEvent.TIMER,checkBar);
+        as_specialEnabled(false);
         host=null;
         detachButton();
     }

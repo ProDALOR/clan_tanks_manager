@@ -127,6 +127,21 @@ struct Observed {
 
 type Claim<'a> = (&'a str, &'a Member, Observed);
 
+// A position only makes sense relative to the other rows in the same snapshot.
+// Prefer the most complete ordering, then the last actual assignment change.
+// Partial reports can fill gaps but must never displace a higher-ranked row.
+fn room_assignments<'a>(members: &Map<String, Vec<Claim<'a>>>) -> Map<&'a str, (usize, u64)> {
+    let mut ranks = Map::new();
+    for &(src, row, stamp) in members.values().flatten() {
+        if row.slot.is_some() || row.group.is_some() {
+            let rank = ranks.entry(src).or_insert((0, 0));
+            rank.0 += 1;
+            rank.1 = rank.1.max(stamp.assignment);
+        }
+    }
+    ranks
+}
+
 fn roster(card: &api::Card, owner: &str) -> Result<Vec<MemberReport>, Code> {
     let Some(rows) = card.roster.as_ref() else {
         return Ok(vec![]);
@@ -441,6 +456,8 @@ impl Store {
         let mut reports = Map::new();
         for (key, members) in claims {
             let mut rows = Map::new();
+            let ranks = room_assignments(&members);
+            let mut positions = Vec::new();
             for (pid, mut observations) in members {
                 observations.sort_by_key(|(src, _, stamp)| (*src == pid, stamp.selection, *src));
                 let own = self
@@ -449,14 +466,17 @@ impl Store {
                     .filter(|s| s.room.as_ref() == Some(&key));
                 let mut row = observations.last().unwrap().1.clone();
                 row.commander = observations.iter().rev().find_map(|(_, m, _)| m.commander);
-                // Slot changes are independent of vehicle changes and readiness.
-                if let Some((_, assignment, _)) = observations
+                row.slot = None;
+                row.group = None;
+                if let Some(&(src, assignment, _)) = observations
                     .iter()
                     .filter(|(_, m, _)| m.group.is_some() || m.slot.is_some())
-                    .max_by_key(|(src, _, stamp)| (*src == pid, stamp.assignment, *src))
+                    .max_by_key(|(src, _, _)| (ranks[src], *src))
                 {
                     row.group = assignment.group.clone();
-                    row.slot = assignment.slot;
+                    if let Some(slot) = assignment.slot {
+                        positions.push((std::cmp::Reverse((ranks[src], src)), slot, pid.clone()));
+                    }
                 }
                 let confirmed = own.filter(|s| s.cd > 0 || s.unselected);
                 let pick = if let Some(s) = confirmed {
@@ -489,6 +509,13 @@ impl Store {
                 row.level = matching().find_map(|(_, m, _)| m.level);
                 row.class = matching().find_map(|(_, m, _)| m.class.clone());
                 rows.insert(pid, row);
+            }
+            positions.sort_unstable();
+            let mut used = [false; 64];
+            for (_, slot, pid) in positions {
+                if !std::mem::replace(&mut used[slot as usize], true) {
+                    rows.get_mut(&pid).unwrap().slot = Some(slot);
+                }
             }
             reports.insert(key, rows);
         }
