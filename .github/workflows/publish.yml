@@ -52,8 +52,12 @@ jobs:
         run: |
           docker run -d --name smoke -p 127.0.0.1:8787:8787 -v cards-test:/data --read-only --tmpfs /tmp "$IMAGE:sha-$GITHUB_SHA"
           trap 'docker logs smoke; docker rm -f smoke' EXIT
-          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/healthz
-          curl -fsS http://127.0.0.1:8787/api/mod/file -o "$RUNNER_TEMP/ctm.mtmod"
+          # Docker can reset accepted connections before the server starts listening.
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 30 --max-time 3 \
+            http://127.0.0.1:8787/healthz -o "$RUNNER_TEMP/healthz"
+          grep -qx 'ok' "$RUNNER_TEMP/healthz"
+          curl -fsS --retry 2 --retry-all-errors --retry-delay 1 --max-time 10 \
+            http://127.0.0.1:8787/api/mod/file -o "$RUNNER_TEMP/ctm.mtmod"
           python3 - "$RUNNER_TEMP/ctm.mtmod" "$VERSION" <<'PY'
           import sys, zipfile, xml.etree.ElementTree as ET
           with zipfile.ZipFile(sys.argv[1]) as mod:
